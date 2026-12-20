@@ -266,11 +266,18 @@ def test_a_subclass_must_declare_its_hash_again() -> None:
             label: str = ""
 
 
-@pytest.mark.parametrize("annotation", [_Bag, tuple[_Bag | None, ...]])
+class _Generic[T](Contract):
+    mutable_fields: ClassVar[frozenset[str]] = frozenset({"counts"})  # a test payload
+    __hash__: ClassVar[None]
+
+    counts: dict[str, T]
+
+
+@pytest.mark.parametrize("annotation", [_Bag, tuple[_Bag | None, ...], _Generic[int]])
 def test_a_contract_holding_an_unhashable_contract_must_declare_its_hash(
     annotation: Any,
 ) -> None:
-    with pytest.raises(TypeError, match=r"Probe holds the unhashable .*_Bag.* but no __hash__"):
+    with pytest.raises(TypeError, match=r"Probe holds the unhashable .* but no __hash__"):
         _define(annotation)
 
 
@@ -282,13 +289,6 @@ def test_a_contract_holding_an_unhashable_contract_may_declare_its_hash() -> Non
     probe = _define(_Bag, __hash__=None)
     with pytest.raises(TypeError, match="unhashable"):
         hash(probe.model_validate({"x": _Bag()}))
-
-
-class _Generic[T](Contract):
-    mutable_fields: ClassVar[frozenset[str]] = frozenset({"counts"})  # a test payload
-    __hash__: ClassVar[None]
-
-    counts: dict[str, T]
 
 
 def test_a_parametrised_generic_contract_shares_its_classs_hash_declaration() -> None:

@@ -140,6 +140,9 @@ _JSON: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
 
 def _declares_unhashable(cls: type[BaseModel]) -> bool:
     """Whether ``cls`` says it is unhashable: ``__hash__: ClassVar[None]`` or ``None``."""
+    origin = cls.__pydantic_generic_metadata__["origin"]
+    if origin is not None:  # G[int] says what G says
+        return _declares_unhashable(origin)
     hash_func: Any = cls.__hash__  # pyright types BaseModel's as None
     return "__hash__" in inspect.get_annotations(cls) or hash_func is None
 
