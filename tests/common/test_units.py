@@ -29,7 +29,7 @@ def test_convert_between_units_of_one_dimension(
 
 def test_convert_to_the_same_unit_returns_the_magnitude_unchanged() -> None:
     assert convert(0.1, "ms", "ms") == 0.1
-    assert convert(0.7, "%", "%") == 0.7
+    assert convert(3.3, "%", "%") == 3.3  # 3.3 * 0.01 / 0.01 is not exactly 3.3
 
 
 def test_convert_round_trip_returns_the_magnitude() -> None:
