@@ -91,6 +91,15 @@ def test_a_peak_must_be_a_compute_rate() -> None:
         PeakCompute(precision=Precision.FP8, rate=_v(1, Unit.TFLOP))
 
 
+def test_an_int8_peak_is_integer_ops_per_second_and_a_float_peak_is_not() -> None:
+    int8 = PeakCompute(precision=Precision.INT8, rate=_v(1979, Unit.TOP_PER_S))
+    assert int8.rate.to(Unit.OP_PER_S).magnitude == pytest.approx(1.979e15)
+    with pytest.raises(ValidationError, match="int8 peak compute must measure op_rate"):
+        PeakCompute(precision=Precision.INT8, rate=_v(1979, Unit.TFLOP_PER_S))
+    with pytest.raises(ValidationError, match="fp8 peak compute must measure compute_rate"):
+        PeakCompute(precision=Precision.FP8, rate=_v(1979, Unit.TOP_PER_S))
+
+
 @pytest.mark.parametrize(
     ("bandwidth", "latency", "problem"),
     [
