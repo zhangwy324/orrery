@@ -99,6 +99,37 @@ def test_every_fixture_hardware_number_is_assumed_with_a_source_and_formula(
         assert value.derivation.formula
 
 
+def test_the_desktop_gpu_has_a_cited_peak_for_each_float_precision_the_host_runs() -> None:
+    gpu = fixtures.desktop_cluster().node.accelerator
+    host = fixtures.desktop_host_profile().accelerator
+    assert host is not None
+    floats = [p for p in host.precisions if p is not Precision.INT8]
+    assert len(floats) == 6
+    for precision in floats:
+        peak = gpu.peak(precision)
+        assert peak is not None, precision
+        assert peak.provenance is Provenance.ASSUMED
+        assert peak.derivation is not None
+        assert peak.derivation.source is not None
+        assert "NVIDIA" in peak.derivation.source
+        assert peak.derivation.formula
+
+
+def test_the_desktop_tensor_peaks_scale_the_blackwell_rates_per_sm() -> None:
+    gpu = fixtures.desktop_cluster().node.accelerator
+    expected = {
+        Precision.TF32: 19.2,
+        Precision.BF16: 38.4,
+        Precision.FP16: 38.4,
+        Precision.FP8: 76.8,
+        Precision.FP4: 307.2,
+    }
+    for precision, tflops in expected.items():
+        peak = gpu.peak(precision)
+        assert peak is not None, precision
+        assert peak.to(Unit.TFLOP_PER_S).magnitude == pytest.approx(tflops), precision
+
+
 def test_fixture_numbers_follow_their_datasheets() -> None:
     h100 = fixtures.h100_accelerator()
     assert h100.memory.to(Unit.B).magnitude == 80 * 2**30
@@ -113,6 +144,10 @@ def test_fixture_numbers_follow_their_datasheets() -> None:
     host_fp32 = host.peak(Precision.FP32)
     assert host_fp32 is not None
     assert host_fp32.magnitude == pytest.approx(19.2)
+    host_fp4 = host.peak(Precision.FP4)
+    assert host_fp4 is not None
+    # NVIDIA's 614 AI TOPS for the RTX 5060 is the FP4 rate with sparsity, twice the dense.
+    assert host_fp4.magnitude * 2 == pytest.approx(614, abs=0.5)
     mtbf = fixtures.one_node_cluster().failures.components[0].mtbf
     assert mtbf.derivation is not None
     assert mtbf.derivation.formula == "illustrative"
