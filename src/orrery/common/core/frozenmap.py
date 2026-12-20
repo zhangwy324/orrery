@@ -21,9 +21,10 @@ class FrozenMap[V](Mapping[str, V]):
     its values are parsed by the field's value type, which the field must name
     (``FrozenMap[int]``; a bare ``FrozenMap`` raises ``TypeError`` when the model is built).
     It is final: a subclass fixing the value type would not work as a field type. Pydantic
-    writes a field's default into a JSON schema through the default's bare class, so a
-    ``FrozenMap()`` default warns and is left out; a field defaulting to an empty map
-    declares ``Field(default_factory=FrozenMap, json_schema_extra={"default": {}})``.
+    writes a field's default into a validation-mode JSON schema through the default's bare
+    class, so there a ``FrozenMap()`` default warns and is left out (a serialization-mode
+    schema writes it as ``{}``); a field defaulting to an empty map declares
+    ``Field(default_factory=FrozenMap, json_schema_extra={"default": {}})``.
 
     Read-only as far as its public API goes, as a frozen pydantic model is: private routes
     (``_items``, calling ``__init__`` again, ``object.__setattr__``) can still change it,
