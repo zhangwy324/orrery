@@ -1,5 +1,6 @@
 """Typed IDs, minted in order so the same lab history gives the same IDs (NFR-1)."""
 
+import re
 from typing import NewType
 
 from pydantic import Field
@@ -11,6 +12,15 @@ JobId = NewType("JobId", int)
 
 RunId = NewType("RunId", str)
 """A run's ID, ``"run-<n>"``: it names the run's directory in the lab (``LabDir``)."""
+
+_RUN_ID = re.compile(r"run-[1-9][0-9]*")
+
+
+def check_run_id(run_id: str) -> RunId:
+    """``run_id`` as a ``RunId``. Raises ``ValueError`` unless it is ``run-<n>``, n >= 1."""
+    if not _RUN_ID.fullmatch(run_id):
+        raise ValueError(f"not a run ID: {run_id!r}")
+    return RunId(run_id)
 
 
 class IdsIssued(Contract):
