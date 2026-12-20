@@ -1,3 +1,4 @@
+import pickle
 from pathlib import Path
 
 import pytest
@@ -91,3 +92,44 @@ def test_load_config_does_not_construct_arbitrary_python_objects(tmp_path: Path)
     path = _write(tmp_path, "nodes: !!python/object/apply:os.getcwd []\n")
     with pytest.raises(ConfigError, match="invalid YAML"):
         load_config(path, Cluster)
+
+
+def test_load_config_supports_yaml_merge_keys(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "nodes:\n  - &n0 {gpus: 8, name: n0}\n  - {<<: *n0, name: n1}\n  - <<: *n0\n    gpus: 4\n",
+    )
+    assert load_config(path, Cluster).nodes == (
+        Node(gpus=8, name="n0"),
+        Node(gpus=8, name="n1"),
+        Node(gpus=4, name="n0"),
+    )
+
+
+def test_load_config_rejects_text_that_is_not_utf8(tmp_path: Path) -> None:
+    path = tmp_path / "cluster.yaml"
+    path.write_text("nodes: []\n", encoding="utf-16")
+    with pytest.raises(ConfigError, match="not UTF-8 text"):
+        load_config(path, Cluster)
+
+
+def test_load_config_accepts_a_utf8_byte_order_mark(tmp_path: Path) -> None:
+    path = tmp_path / "cluster.yaml"
+    path.write_text("nodes: []\n", encoding="utf-8-sig")
+    assert load_config(path, Cluster) == Cluster(nodes=())
+
+
+def test_load_config_rejects_an_unhashable_key(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="unhashable key"):
+        load_config(_write(tmp_path, "? [1, 2]\n: x\n"), Cluster)
+
+
+def test_config_error_survives_pickling(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as caught:
+        load_config(tmp_path / "absent.yaml", Cluster)
+    back = pickle.loads(pickle.dumps(caught.value))
+    assert (back.path, back.problems, str(back)) == (
+        caught.value.path,
+        caught.value.problems,
+        str(caught.value),
+    )

@@ -21,7 +21,7 @@ class Sample(Contract):
     name: str
     layers: tuple[Layer, ...]
     scale: float = 1.0
-    tags: frozenset[str] = frozenset()
+    tags: tuple[str, ...] = ()
     note: str | None = None
 
 
@@ -30,7 +30,7 @@ def _sample() -> Sample:
         name="tiny",
         layers=(Layer(width=64), Layer(width=128, kind=Kind.MOE)),
         scale=0.5,
-        tags=frozenset({"a", "b"}),
+        tags=("a", "b"),
     )
 
 
