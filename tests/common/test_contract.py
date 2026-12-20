@@ -1,6 +1,9 @@
+import collections
 import json
 import math
+from collections.abc import Mapping, MutableSequence, Sequence
 from enum import StrEnum
+from typing import Annotated, Any, ClassVar
 
 import pytest
 from pydantic import JsonValue, ValidationError
@@ -111,6 +114,8 @@ def test_from_json_data_parses_decoded_json_strictly() -> None:
 
 
 class _Bag(Contract):
+    mutable_fields: ClassVar[frozenset[str]] = frozenset({"counts"})  # a test payload
+
     counts: dict[str, int] = {}  # noqa: RUF012  (a test contract; copied by pydantic)
     sizes: tuple[int, ...] = ()
 
@@ -120,3 +125,74 @@ def test_from_json_data_rejects_data_that_is_not_json(data: object) -> None:
     # json.dumps would quietly turn these into {"1": 2}, {"null": 2} and [1, 2].
     with pytest.raises(ValidationError):
         _Bag.from_json_data(data)  # pyright: ignore[reportArgumentType]
+
+
+def _define(annotation: Any, **namespace: Any) -> type[Contract]:
+    """A Contract subclass with one field ``x`` of type ``annotation``."""
+    return type("Probe", (Contract,), {"__annotations__": {"x": annotation}, **namespace})
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        list[int],
+        set[int],
+        frozenset[int],
+        dict[str, int],
+        collections.deque[int],
+        Sequence[int],
+        MutableSequence[int],
+        Mapping[str, int],
+        JsonValue,
+        tuple[list[int], ...],
+        tuple[int, set[str]],
+        list[int] | None,
+        Annotated[dict[str, int], "note"],
+        tuple[Annotated[list[int], "note"], ...],
+    ],
+)
+def test_a_contract_with_a_mutable_field_type_is_refused_when_defined(annotation: Any) -> None:
+    with pytest.raises(TypeError, match=r"Probe\.x has the mutable type"):
+        _define(annotation)
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        int,
+        str,
+        bytes,
+        float,
+        tuple[int, ...],
+        tuple[str, int],
+        tuple[Layer, ...] | None,
+        Kind,
+        Layer,
+    ],
+)
+def test_a_contract_with_immutable_field_types_is_accepted(annotation: Any) -> None:
+    _define(annotation)
+
+
+def test_mutable_fields_lets_a_named_field_hold_a_mapping() -> None:
+    probe = _define(dict[str, int], mutable_fields=frozenset({"x"}))
+    assert probe.model_validate_json('{"x": {"a": 1}}').model_dump() == {"x": {"a": 1}}
+
+
+def test_mutable_fields_must_name_fields_of_the_contract() -> None:
+    with pytest.raises(TypeError, match=r"mutable_fields names no field: \['y'\]"):
+        _define(int, mutable_fields=frozenset({"y"}))
+
+
+def test_a_subclass_keeps_its_parents_mutable_fields() -> None:
+    class Child(_Bag):
+        label: str = ""
+
+    assert Child(counts={"a": 1}).counts == {"a": 1}
+
+
+def test_a_subclass_cannot_add_a_mutable_field_unlisted() -> None:
+    with pytest.raises(TypeError, match=r"Child\.extra has the mutable type"):
+
+        class Child(_Bag):  # pyright: ignore[reportUnusedClass]
+            extra: list[int] = []  # noqa: RUF012
