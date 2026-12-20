@@ -1,12 +1,13 @@
 """A read-only mapping that hashes, pickles and serializes as a JSON object."""
 
 from collections.abc import Iterator, Mapping
-from typing import Any, Final, Self
+from typing import Any, Final, Self, final
 
 from pydantic import GetCoreSchemaHandler
 from pydantic_core import core_schema
 
 
+@final
 class FrozenMap[V](Mapping[str, V]):
     """A mapping from names to values that cannot change after it is made.
 
@@ -19,6 +20,7 @@ class FrozenMap[V](Mapping[str, V]):
     field takes a ``FrozenMap``, not a ``dict`` (nothing is coerced, ARCHITECTURE P9), and
     its values are parsed by the field's value type, which the field must name
     (``FrozenMap[int]``; a bare ``FrozenMap`` raises ``TypeError`` when the model is built).
+    It is final: a subclass fixing the value type would not work as a field type.
 
     Read-only as far as its public API goes, as a frozen pydantic model is: private routes
     (``_items``, calling ``__init__`` again, ``object.__setattr__``) can still change it,

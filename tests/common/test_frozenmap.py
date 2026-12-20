@@ -143,3 +143,11 @@ def test_a_frozen_map_field_reads_strictly(text: str) -> None:
 def test_a_frozen_map_field_parses_strictly_in_python(counts: Any) -> None:
     with pytest.raises(ValidationError, match="counts"):
         _Counts(counts=counts)
+
+
+def test_a_frozen_map_cannot_be_subclassed() -> None:
+    # Checked by pyright: a subclass fixing the value type would not work as a field type.
+    class _Ints(FrozenMap[int]):  # pyright: ignore[reportGeneralTypeIssues]
+        pass
+
+    assert issubclass(_Ints, FrozenMap)
