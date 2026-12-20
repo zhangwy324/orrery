@@ -65,12 +65,17 @@ class Contract(BaseModel, metaclass=_ContractMeta):
     and ``FrozenMap`` fields as a ``FrozenMap``; a nested contract may be given as an
     instance or as a dict, which is parsed by the same strict rules (pyright accepts only
     an instance in a constructor call). JSON gives them as strings and objects, which
-    ``model_validate_json()`` and ``from_json_data()`` parse. Unknown fields are rejected,
-    and fields cannot be reassigned (pyright reports it too). Instances hash over their
-    fields, so equal contracts hash equal and can go in sets. ``model_dump_json()`` writes
-    an instance and ``model_validate_json()`` reads it back to an equal one. Infinities and
-    NaN are written as ``Infinity`` and ``NaN``, which Python and pydantic read back but
-    strict JSON parsers do not (NaN, as always, is not equal to itself).
+    ``model_validate_json()`` and ``from_json_data()`` parse. An instance of a nested
+    contract's declared type is kept as given; an instance of a subclass is parsed again
+    as the declared type, like a dict of its fields: extra fields are refused, and without
+    any it becomes an instance of the declared type, which is what its JSON reads back as.
+    Unknown fields are rejected, and fields cannot be reassigned (pyright reports it too).
+    Instances hash over their fields, so equal contracts hash equal and can go in sets.
+    ``model_dump_json()`` writes an instance and ``model_validate_json()`` reads it back
+    to an equal one. Infinities and NaN are written as ``Infinity`` and ``NaN``, which
+    Python and pydantic read back but strict JSON parsers do not (NaN, as always, is not
+    equal to itself). ``model_copy(update=...)`` and ``model_construct()`` skip parsing,
+    so none of this holds for what they build: use the constructor instead.
 
     Fields have immutable types, checked when a subclass is defined: tuples rather than
     lists, so an instance cannot change in place and stays hashable; no sets, whose JSON
@@ -81,8 +86,7 @@ class Contract(BaseModel, metaclass=_ContractMeta):
     ``JsonValue`` raises ``TypeError`` at import.
 
     The one exception is a field named in ``mutable_fields``, a frozenset the subclass sets
-    with a comment saying why the field is safe: a mapping sorted when captured
-    (``SoftwareVersions.packages``), or a JSON payload stored as given
+    with a comment saying why the field is safe, such as a JSON payload stored as given
     (``RunRecord.config``).
     Such a field must not be changed in place, and makes the contract unhashable unless
     it defines ``__hash__`` (or inherits one a class defined). Without one, the class must
@@ -106,6 +110,7 @@ class Contract(BaseModel, metaclass=_ContractMeta):
         frozen=True,
         extra="forbid",
         strict=True,
+        revalidate_instances="subclass-instances",
         ser_json_inf_nan="constants",
     )
 

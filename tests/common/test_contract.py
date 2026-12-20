@@ -141,6 +141,34 @@ def test_a_nested_contract_given_as_a_dict_in_python_is_parsed_strictly() -> Non
             Sample(name="x", layers=(bad,))  # pyright: ignore[reportArgumentType]
 
 
+class _Holder(Contract):
+    layer: Layer
+
+
+def test_a_subclass_instance_with_extra_fields_is_refused_for_a_contract_field() -> None:
+    class Deep(Layer):
+        depth: int
+
+    with pytest.raises(ValidationError, match=r"layer\.depth"):
+        _Holder(layer=Deep(width=8, depth=5))
+
+
+def test_a_subclass_instance_without_extra_fields_is_read_as_the_declared_type() -> None:
+    class Named(Layer):
+        def label(self) -> str:
+            return f"{self.kind}-{self.width}"
+
+    holder = _Holder(layer=Named(width=8, kind=Kind.MOE))
+    assert type(holder.layer) is Layer
+    assert holder.layer == Layer(width=8, kind=Kind.MOE)
+    assert _Holder.model_validate_json(holder.model_dump_json()) == holder
+
+
+def test_an_instance_of_the_declared_type_is_kept_as_given() -> None:
+    layer = Layer(width=8)
+    assert _Holder(layer=layer).layer is layer
+
+
 def test_from_json_data_parses_decoded_json_strictly() -> None:
     data: JsonValue = {"name": "x", "layers": [{"width": 8, "kind": "moe"}]}
     assert Sample.from_json_data(data).layers == (Layer(width=8, kind=Kind.MOE),)
