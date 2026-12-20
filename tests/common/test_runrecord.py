@@ -96,3 +96,21 @@ def test_a_config_loaded_from_yaml_is_recorded_stored_and_read_back(tmp_path: Pa
     assert back == record
     assert TrainConfig.model_validate(back.config) == config
     assert Rng(back.seed).stream("data").random() == Rng(42).stream("data").random()
+
+
+@pytest.mark.parametrize("seed", ['"5"', "5.0", "true"])
+def test_record_rejects_a_seed_that_is_not_an_integer(seed: str) -> None:
+    text = RunRecord.capture(RunId("run-1"), 5, {}).model_dump_json()
+    with pytest.raises(ValidationError, match="seed"):
+        RunRecord.model_validate_json(text.replace('"seed":5', f'"seed":{seed}'))
+
+
+def test_record_rejects_a_malformed_run_id() -> None:
+    with pytest.raises(ValidationError, match="not a run ID"):
+        RunRecord.capture(RunId("../x"), 0, {})
+
+
+def test_two_captures_of_the_same_run_serialize_to_the_same_bytes() -> None:
+    a = RunRecord.capture(RunId("run-2"), 9, _config(), host_profile={"cpus": 16})
+    b = RunRecord.capture(RunId("run-2"), 9, _config(), host_profile={"cpus": 16})
+    assert a.model_dump_json() == b.model_dump_json()

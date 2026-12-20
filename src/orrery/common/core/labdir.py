@@ -1,11 +1,8 @@
 """The lab directory layout: where each run's record, checkpoints and artifacts live."""
 
-import re
 from pathlib import Path
 
-from orrery.common.core.ids import RunId
-
-_RUN_ID = re.compile(r"run-[1-9][0-9]*")
+from orrery.common.core.ids import RunId, check_run_id
 
 
 class RunDir:
@@ -44,6 +41,4 @@ class LabDir:
 
     def run(self, run_id: RunId) -> RunDir:
         """The directory of the run ``run_id``. Raises ``ValueError`` for a malformed ID."""
-        if not _RUN_ID.fullmatch(run_id):
-            raise ValueError(f"not a run ID: {run_id!r}")
-        return RunDir(self.runs / run_id)
+        return RunDir(self.runs / check_run_id(run_id))
