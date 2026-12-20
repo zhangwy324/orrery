@@ -70,6 +70,18 @@ def test_capture_skips_a_distribution_whose_metadata_has_no_name(
     assert versions.packages["pydantic"] == importlib.metadata.version("pydantic")
 
 
+def test_capture_skips_a_distribution_whose_metadata_has_no_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install(tmp_path, "orrery_no_version_test", "Name: orrery-no-version-test\n")
+    monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        versions = SoftwareVersions.capture()
+    assert "orrery-no-version-test" not in versions.packages
+    assert versions.packages["pydantic"] == importlib.metadata.version("pydantic")
+
+
 def test_capture_keeps_the_first_copy_of_a_package_on_the_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -178,3 +190,16 @@ def test_a_record_refuses_a_host_profile_that_is_not_one() -> None:
     data["host_profile"] = {"gpu": "RTX 5060"}
     with pytest.raises(ValidationError, match="host_profile"):
         RunRecord.from_json_data(data)
+
+
+@pytest.mark.parametrize("shadowed", ["Orrery-Shadow-Test", "orrery_shadow.test"])
+def test_capture_treats_names_that_normalize_alike_as_one_package(
+    shadowed: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = tmp_path / "first", tmp_path / "second"
+    _install(first, "orrery_shadow_test-1.0", "Name: orrery-shadow-test\nVersion: 1.0\n")
+    _install(second, "orrery_shadow_test-2.0", f"Name: {shadowed}\nVersion: 2.0\n")
+    monkeypatch.setattr(sys, "path", [str(first), str(second), *sys.path])
+    packages = SoftwareVersions.capture().packages
+    assert packages["orrery-shadow-test"] == "1.0"  # recorded as written
+    assert shadowed not in packages

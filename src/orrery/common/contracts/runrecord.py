@@ -2,6 +2,7 @@
 
 import importlib.metadata
 import platform
+import re
 from typing import ClassVar, Self
 
 from pydantic import BaseModel, JsonValue
@@ -25,12 +26,17 @@ class SoftwareVersions(Contract):
     def capture(cls) -> Self:
         """The versions of the running interpreter and its installed packages."""
         packages: dict[str, str] = {}
+        seen: set[str] = set()  # PEP 503 normalized names
         for dist in importlib.metadata.distributions():
-            # None for broken metadata, such as a half-removed install. Not dist.name,
-            # which warns on a missing Name and is to raise KeyError in later Pythons.
-            name = dist.metadata.get("Name")
-            if name is not None and name not in packages:  # the first copy is the one imported
-                packages[name] = dist.version
+            # None for broken metadata, such as a half-removed install. Not dist.name or
+            # dist.version, which warn on a missing field and are to raise KeyError later.
+            name, version = dist.metadata.get("Name"), dist.metadata.get("Version")
+            if name is None or version is None:
+                continue
+            normalized = re.sub(r"[-_.]+", "-", name).lower()
+            if normalized not in seen:  # the first copy is the one imported
+                seen.add(normalized)
+                packages[name] = version
         return cls(
             orrery=importlib.metadata.version("orrery-lab"),
             python=platform.python_version(),
