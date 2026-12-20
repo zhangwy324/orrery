@@ -1,7 +1,7 @@
 """Loading YAML config files into validated schemas."""
 
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import yaml
 from pydantic import BaseModel, ValidationError
@@ -31,29 +31,39 @@ _MERGE_TAG = "tag:yaml.org,2002:merge"
 
 
 def _construct_unique_mapping(loader: yaml.SafeLoader, node: yaml.MappingNode) -> dict[Any, Any]:
+    _check_keys(loader, node)
+    return loader.construct_mapping(node)
+
+
+def _check_keys(loader: yaml.SafeLoader, node: yaml.MappingNode) -> None:
+    """Raise if ``node`` repeats a key, or a mapping merged into it in place does."""
     seen: set[Any] = set()
-    for key_node, _ in node.value:
+    merges = 0
+    for key_node, value_node in node.value:
         if key_node.tag == _MERGE_TAG:
+            merges += 1
+            if merges > 1:
+                _key_error(node, key_node, "found duplicate key '<<'")
+            # A mapping written in place after << is flattened without its own constructor.
+            merged = value_node.value if isinstance(value_node, yaml.SequenceNode) else [value_node]
+            for item in merged:
+                if isinstance(item, yaml.MappingNode):
+                    _check_keys(loader, item)
             continue
         key = loader.construct_object(key_node)  # pyright: ignore[reportUnknownMemberType]
         try:
             repeated = key in seen
             seen.add(key)
         except TypeError:
-            raise yaml.constructor.ConstructorError(
-                "while constructing a mapping",
-                node.start_mark,
-                f"found an unhashable key {key!r}",
-                key_node.start_mark,
-            ) from None
+            _key_error(node, key_node, f"found an unhashable key {key!r}")
         if repeated:
-            raise yaml.constructor.ConstructorError(
-                "while constructing a mapping",
-                node.start_mark,
-                f"found duplicate key {key!r}",
-                key_node.start_mark,
-            )
-    return loader.construct_mapping(node)
+            _key_error(node, key_node, f"found duplicate key {key!r}")
+
+
+def _key_error(node: yaml.Node, key_node: yaml.Node, problem: str) -> NoReturn:
+    raise yaml.constructor.ConstructorError(
+        "while constructing a mapping", node.start_mark, problem, key_node.start_mark
+    )
 
 
 _UniqueKeyLoader.add_constructor(

@@ -133,3 +133,20 @@ def test_config_error_survives_pickling(tmp_path: Path) -> None:
         caught.value.problems,
         str(caught.value),
     )
+
+
+def test_load_config_rejects_a_repeated_key_in_a_mapping_merged_in_place(tmp_path: Path) -> None:
+    path = _write(tmp_path, "nodes:\n  - <<: {gpus: 1, gpus: 2}\n    name: n0\n")
+    with pytest.raises(ConfigError, match="duplicate key 'gpus'"):
+        load_config(path, Cluster)
+
+
+def test_load_config_rejects_two_merge_keys_in_one_mapping(tmp_path: Path) -> None:
+    path = _write(tmp_path, "nodes:\n  - <<: {gpus: 1}\n    <<: {name: n0}\n")
+    with pytest.raises(ConfigError, match="duplicate key '<<'"):
+        load_config(path, Cluster)
+
+
+def test_load_config_merges_a_list_of_mappings(tmp_path: Path) -> None:
+    path = _write(tmp_path, "nodes:\n  - <<: [{gpus: 1}, {name: n0}]\n")
+    assert load_config(path, Cluster).nodes == (Node(gpus=1, name="n0"),)
