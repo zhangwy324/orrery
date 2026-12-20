@@ -1,6 +1,5 @@
 """The base class of every type that crosses a box boundary."""
 
-import collections
 import collections.abc
 import json
 import typing
@@ -54,7 +53,7 @@ class Contract(BaseModel):
         for name, field in cls.model_fields.items():
             if name in cls.mutable_fields:
                 continue
-            found = _mutable_part(field.annotation, set())
+            found = _mutable_part(field.annotation)
             if found is not None:
                 raise TypeError(
                     f"{cls.__name__}.{name} has the mutable type {found}: use a tuple, "
@@ -75,40 +74,29 @@ class Contract(BaseModel):
 _JSON: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
 
 
-_MUTABLE: tuple[type, ...] = (
-    list,
-    set,
-    frozenset,  # immutable, but its JSON order varies between processes
-    dict,
-    collections.deque,
-    collections.abc.MutableSequence,
-    collections.abc.Sequence,  # pydantic keeps a list given for a Sequence
-    collections.abc.Set,
-    collections.abc.Mapping,
-)
+# Every list, set, frozenset, dict and deque is one of these. A Sequence is refused too:
+# pydantic keeps a list given for one. A frozenset's JSON order varies between processes.
+_MUTABLE = (collections.abc.Sequence, collections.abc.Set, collections.abc.Mapping)
 _IMMUTABLE = (str, bytes, tuple)  # Sequences, but immutable
 _ALIASES = (typing.TypeAliasType, typing_extensions.TypeAliasType)
 
 
-def _mutable_part(annotation: Any, seen: set[int]) -> str | None:
+def _mutable_part(annotation: Any) -> str | None:
     """The first mutable type inside ``annotation``, named for an error, or None.
 
     Unions, ``Annotated``, tuples and type aliases are searched; a forward reference that
-    is still a string cannot be, and is skipped.
+    is still a string cannot be, and is skipped (``JsonValue`` refers to itself that way).
     """
-    if id(annotation) in seen:  # a recursive alias such as JsonValue
-        return None
-    seen.add(id(annotation))
     if isinstance(annotation, _ALIASES):
-        return _mutable_part(annotation.__value__, seen)
+        return _mutable_part(annotation.__value__)
     origin = typing.get_origin(annotation)
     if origin is typing.Annotated:
-        return _mutable_part(typing.get_args(annotation)[0], seen)
+        return _mutable_part(typing.get_args(annotation)[0])
     base = origin if origin is not None else annotation
     if isinstance(base, type) and issubclass(base, _MUTABLE) and not issubclass(base, _IMMUTABLE):
         return str(annotation)
     for arg in typing.get_args(annotation):
-        found = _mutable_part(arg, seen)
+        found = _mutable_part(arg)
         if found is not None:
             return found
     return None
