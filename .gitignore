@@ -1,3 +1,4 @@
-# Never committed: personal Claude rules, Claude worktrees
+# Never committed: personal Claude rules and settings, Claude worktrees
 CLAUDE.local.md
+.claude/settings.local.json
 .claude/worktrees/
