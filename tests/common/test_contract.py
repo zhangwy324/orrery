@@ -10,7 +10,7 @@ import pytest
 import typing_extensions
 from pydantic import BaseModel, JsonValue, ValidationError
 
-from orrery.common import Contract
+from orrery.common import Contract, Derivation, Provenance, Unit, Value
 
 
 class Kind(StrEnum):
@@ -76,6 +76,29 @@ def test_contract_cannot_be_changed_after_construction() -> None:
 
 def test_equal_contracts_hash_equal() -> None:
     assert hash(_sample()) == hash(_sample())
+
+
+def _seconds(magnitude: float, formula: str | None = None) -> Value:
+    derivation = None if formula is None else Derivation(formula=formula)
+    return Value(
+        magnitude=magnitude, unit=Unit.S, provenance=Provenance.MODELED, derivation=derivation
+    )
+
+
+def test_a_set_of_values_type_checks_and_keeps_one_of_each_equal_value() -> None:
+    # Pyright checks this file: the set literal must type-check, not only run.
+    values: set[Value] = {_seconds(1.0), _seconds(1.0), _seconds(2.0), _seconds(1.0, "a + b")}
+    assert len(values) == 3
+    assert _seconds(1.0, "a + b") in values
+    assert _seconds(3.0) not in values
+
+
+def test_a_subclass_hashes_over_its_own_fields_too() -> None:
+    class Deep(Layer):
+        depth: int
+
+    assert hash(Deep(width=8, depth=1)) == hash(Deep(width=8, depth=1))
+    assert hash(Deep(width=8, depth=1)) != hash(Deep(width=8, depth=2))
 
 
 @pytest.mark.parametrize("width", ["64", True, 64.0])

@@ -4,13 +4,29 @@ import collections.abc
 import enum
 import json
 import typing
-from typing import Any, ClassVar, Self
+from typing import Any, ClassVar, Self, dataclass_transform
 
 import typing_extensions
-from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, TypeAdapter
+
+# Pyright reads dataclass behaviour, frozen included, from the metaclass and from class
+# keywords, never from model_config, so it took Contracts as mutable and unhashable. This
+# metaclass, seen only by pyright, tells it every Contract subclass is frozen: instances
+# hash, and reassigning a field is a type error. At runtime Contract keeps pydantic's own
+# metaclass, which gives each subclass a hash over its own fields (T21-D1).
+if typing.TYPE_CHECKING:
+    from pydantic._internal._model_construction import ModelMetaclass
+
+    # The same transform as ModelMetaclass's, with frozen_default added.
+    @dataclass_transform(
+        kw_only_default=True, frozen_default=True, field_specifiers=(Field, PrivateAttr)
+    )
+    class _ContractMeta(ModelMetaclass): ...
+else:
+    _ContractMeta = type(BaseModel)
 
 
-class Contract(BaseModel):
+class Contract(BaseModel, metaclass=_ContractMeta):
     """A frozen, strictly parsed record that round-trips through JSON.
 
     Subclasses declare fields with type annotations. Construction parses them strictly
@@ -18,10 +34,11 @@ class Contract(BaseModel):
     ``5.0`` is not 5 (an int is still a float). In Python, nested contracts and enums must
     be given as instances; JSON gives them as objects and strings, which
     ``model_validate_json()`` and ``from_json_data()`` parse. Unknown fields are rejected,
-    and fields cannot be reassigned. ``model_dump_json()`` writes an instance and
-    ``model_validate_json()`` reads it back to an equal one. Infinities and NaN are written
-    as ``Infinity`` and ``NaN``, which Python and pydantic read back but strict JSON parsers
-    do not (NaN, as always, is not equal to itself).
+    and fields cannot be reassigned (pyright reports it too). Instances hash over their
+    fields, so equal contracts hash equal and can go in sets. ``model_dump_json()`` writes
+    an instance and ``model_validate_json()`` reads it back to an equal one. Infinities and
+    NaN are written as ``Infinity`` and ``NaN``, which Python and pydantic read back but
+    strict JSON parsers do not (NaN, as always, is not equal to itself).
 
     Fields have immutable types, checked when a subclass is defined: tuples rather than
     lists, so an instance cannot change in place and stays hashable; no sets, whose JSON
