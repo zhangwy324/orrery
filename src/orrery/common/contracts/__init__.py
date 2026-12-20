@@ -23,6 +23,7 @@ from orrery.common.contracts.host import (
     HostProfile,
     OpKind,
 )
+from orrery.common.contracts.preset import Preset
 from orrery.common.contracts.runrecord import RunRecord, SoftwareVersions
 from orrery.common.contracts.workload import (
     FactoryModel,
@@ -62,6 +63,7 @@ __all__ = [
     "PeakCompute",
     "Placement",
     "Precision",
+    "Preset",
     "Recompute",
     "RunRecord",
     "ScalingKnob",

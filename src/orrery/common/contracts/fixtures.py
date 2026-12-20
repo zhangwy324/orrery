@@ -21,7 +21,8 @@ from orrery.common.contracts.host import (
     HostAccelerator,
     HostProfile,
 )
-from orrery.common.contracts.workload import HuggingFaceModel, Precision
+from orrery.common.contracts.preset import Preset
+from orrery.common.contracts.workload import HuggingFaceModel, ParallelPlan, Precision
 from orrery.common.core import Derivation, Provenance, Unit, Value
 
 
@@ -283,4 +284,31 @@ def reference_host_profile() -> HostProfile:
             cuda_version="12.8",
         ),
         torch_version="2.9.0+cu128",
+    )
+
+
+def large_dense_preset() -> Preset:
+    """The large dense model on the multi-rack cluster for 15T tokens, under an example plan.
+
+    TP 8 within a node, PP 4 and DP 4 fill the 128 GPUs; the batch is 2048 sequences of
+    8192 tokens (about 16M tokens a step).
+    """
+    return Preset(
+        name="large-dense-multi-rack",
+        model=large_dense_model(),
+        model_source="meta-llama/Meta-Llama-3-70B config.json",
+        training_tokens=_assumed(
+            15e12, Unit.TOKENS, "Meta Llama 3 model card: pretrained on over 15T tokens"
+        ),
+        cluster=multi_rack_cluster(),
+        cluster_source=_ILLUSTRATIVE,
+        plan=ParallelPlan(
+            tensor_model_parallel_size=8,
+            pipeline_model_parallel_size=4,
+            data_parallel_size=4,
+            sequence_parallel=True,
+            micro_batch_size=1,
+            global_batch_size=2048,
+        ),
+        plan_source=_ILLUSTRATIVE,
     )
