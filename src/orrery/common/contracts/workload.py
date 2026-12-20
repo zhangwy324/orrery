@@ -22,6 +22,11 @@ class Precision(StrEnum):
     FP4 = "fp4"
     INT8 = "int8"
 
+    @property
+    def is_integer(self) -> bool:
+        """Whether this format is an integer one, counted in ops rather than FLOP."""
+        return self.value.startswith("int")
+
 
 _FACTORY = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*:[A-Za-z_]\w*", re.ASCII)
 

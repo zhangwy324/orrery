@@ -61,8 +61,10 @@ class Contract(BaseModel, metaclass=_ContractMeta):
 
     Subclasses declare fields with type annotations. Construction parses them strictly
     (ARCHITECTURE P9): nothing is coerced, so ``"8"`` is not 8, ``True`` is not 1 and
-    ``5.0`` is not 5 (an int is still a float). In Python, nested contracts and enums must
-    be given as instances; JSON gives them as objects and strings, which
+    ``5.0`` is not 5 (an int is still a float). In Python, enums must be given as members
+    and ``FrozenMap`` fields as a ``FrozenMap``; a nested contract may be given as an
+    instance or as a dict, which is parsed by the same strict rules (pyright accepts only
+    an instance in a constructor call). JSON gives them as strings and objects, which
     ``model_validate_json()`` and ``from_json_data()`` parse. Unknown fields are rejected,
     and fields cannot be reassigned (pyright reports it too). Instances hash over their
     fields, so equal contracts hash equal and can go in sets. ``model_dump_json()`` writes
