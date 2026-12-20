@@ -1,3 +1,4 @@
+import copy
 import pickle
 from typing import Any
 
@@ -69,12 +70,32 @@ def test_a_frozen_map_defaults_to_empty() -> None:
     assert len(FrozenMap[int]()) == 0
 
 
-def test_a_frozen_map_round_trips_through_pickle() -> None:
+@pytest.mark.parametrize("protocol", range(pickle.HIGHEST_PROTOCOL + 1))
+def test_a_frozen_map_round_trips_through_pickle(protocol: int) -> None:
     m = FrozenMap({"b": 2, "a": 1})
-    back: FrozenMap[int] = pickle.loads(pickle.dumps(m))
+    back: FrozenMap[int] = pickle.loads(pickle.dumps(m, protocol=protocol))
     assert type(back) is FrozenMap
     assert back == m
     assert list(back) == ["a", "b"]
+
+
+def test_a_frozen_map_deep_copies_equal() -> None:
+    m = FrozenMap({"a": (1, 2)})
+    assert copy.deepcopy(m) == m
+
+
+def test_a_frozen_map_of_a_narrower_value_type_is_a_frozen_map_of_a_wider_one() -> None:
+    # Checked by pyright: FrozenMap is covariant in its value type, like Mapping.
+    narrow = FrozenMap({"a": 1})
+    wide: FrozenMap[float] = narrow
+    assert wide == narrow
+
+
+def test_a_frozen_map_field_without_a_value_type_is_refused() -> None:
+    with pytest.raises(TypeError, match="must name its value type"):
+
+        class _Bare(Contract):  # pyright: ignore[reportUnusedClass]
+            counts: FrozenMap  # pyright: ignore[reportMissingTypeArgument]
 
 
 def test_a_frozen_map_shows_its_items() -> None:
