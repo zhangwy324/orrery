@@ -110,8 +110,9 @@ def _yaml12_scalar(kind: str) -> Any:
     """A constructor for ``!!<kind>`` that accepts only YAML 1.2 core-schema text.
 
     Plain scalars reach it only when they match; this stops an explicit tag (``!!int 010``,
-    ``!!bool yes``, ``!!null yes``) from bringing PyYAML's YAML 1.1 rules back. A float literal too large
-    to represent (``1e400``) is an error rather than infinity; write ``.inf`` for that.
+    ``!!bool yes``, ``!!null yes``) from bringing PyYAML's YAML 1.1 rules back. A float
+    literal too large to represent (``1e400``) is an error rather than infinity; write
+    ``.inf`` for that.
     """
     construct = getattr(yaml.SafeLoader, f"construct_yaml_{kind}")
 
