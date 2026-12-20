@@ -2,7 +2,7 @@
 
 import importlib.metadata
 import platform
-from typing import ClassVar, Self, cast
+from typing import ClassVar, Self
 
 from pydantic import BaseModel, JsonValue
 
@@ -26,8 +26,9 @@ class SoftwareVersions(Contract):
         """The versions of the running interpreter and its installed packages."""
         packages: dict[str, str] = {}
         for dist in importlib.metadata.distributions():
-            # Typed str, but None for broken metadata, such as a half-removed install.
-            name = cast("str | None", dist.name)
+            # None for broken metadata, such as a half-removed install. Not dist.name,
+            # which warns on a missing Name and is to raise KeyError in later Pythons.
+            name = dist.metadata.get("Name")
             if name is not None and name not in packages:  # the first copy is the one imported
                 packages[name] = dist.version
         return cls(
