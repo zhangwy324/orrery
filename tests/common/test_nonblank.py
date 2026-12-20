@@ -101,6 +101,9 @@ def _all_contracts(cls: type[Contract] = Contract) -> list[type[Contract]]:
 def test_every_str_field_is_a_name_or_source_or_a_version() -> None:
     # Guards _CASES: a field holding str anywhere in its type (a tuple, a union) must be
     # NonBlank and in _CASES, or be listed in _NOT_NAMES.
+    # It does not see FrozenMap keys, which are plain str: Derivation.inputs names are
+    # checked by hand in the tests below, and a map keyed by package names (versions, not
+    # names) needs no check.
     found: dict[str, set[tuple[str, str]]] = {"NonBlank": set(), "str": set()}
     for cls in _all_contracts():
         if not cls.__module__.startswith("orrery."):
@@ -166,3 +169,12 @@ def test_a_derivation_keeps_an_input_name_with_surrounding_whitespace() -> None:
 def test_a_name_field_writes_min_length_into_its_json_schema() -> None:
     schema = Placement.model_json_schema()
     assert schema["properties"]["cluster"] == {"minLength": 1, "title": "Cluster", "type": "string"}
+
+
+# The schema leaves out the FrozenMap() default, which a bare FrozenMap cannot serialize.
+@pytest.mark.filterwarnings("ignore:Default value FrozenMap")
+def test_a_derivation_writes_its_input_name_rule_into_its_json_schema() -> None:
+    schema = Derivation.model_json_schema()
+    assert schema["$ref"] == "#/$defs/Derivation"  # it holds Values, which hold Derivations
+    inputs = schema["$defs"]["Derivation"]["properties"]["inputs"]
+    assert inputs["propertyNames"] == {"minLength": 1}

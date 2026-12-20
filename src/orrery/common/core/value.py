@@ -49,7 +49,10 @@ class Derivation(Contract):
     """
 
     formula: NonBlank
-    inputs: FrozenMap["Value"] = FrozenMap()
+    # The names are checked below; JSON Schema can state only their minimum length.
+    inputs: FrozenMap["Value"] = Field(
+        default=FrozenMap(), json_schema_extra={"propertyNames": {"minLength": 1}}
+    )
     source: NonBlank | None = None
     _depth: int = PrivateAttr(default=1)
 
