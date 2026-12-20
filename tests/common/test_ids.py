@@ -99,6 +99,16 @@ def test_ids_stay_strict_inside_a_lax_model(text: str) -> None:
         _LaxJob.model_validate_json(text)
 
 
+def test_ids_keep_their_types_in_a_python_dump() -> None:
+    dumped = _Job(job=JobId(7), run=RunId("run-3")).model_dump()
+    assert (type(dumped["job"]), type(dumped["run"])) == (JobId, RunId)
+
+
+def test_a_job_id_takes_no_attributes() -> None:
+    with pytest.raises(AttributeError):
+        JobId(3).note = "x"  # pyright: ignore[reportAttributeAccessIssue]
+
+
 def test_a_run_id_is_not_read_from_bytes_inside_a_lax_model() -> None:
     with pytest.raises(ValidationError):
         _LaxJob(job=JobId(7), run=b"run-3")  # pyright: ignore[reportArgumentType]

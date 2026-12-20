@@ -108,3 +108,9 @@ def test_from_json_data_parses_decoded_json_strictly() -> None:
     assert Sample.from_json_data(data).layers == (Layer(width=8, kind=Kind.MOE),)
     with pytest.raises(ValidationError, match="width"):
         Sample.from_json_data({"name": "x", "layers": [{"width": "8"}]})
+
+
+@pytest.mark.parametrize("data", [{1: "x"}, {None: "x"}, {"name": ("x",)}])
+def test_from_json_data_rejects_data_that_is_not_json(data: object) -> None:
+    with pytest.raises(ValidationError):
+        Sample.from_json_data(data)  # pyright: ignore[reportArgumentType]

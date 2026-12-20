@@ -3,7 +3,7 @@
 import json
 from typing import Self
 
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
 
 
 class Contract(BaseModel):
@@ -38,6 +38,10 @@ class Contract(BaseModel):
         """Parse ``data``, already-decoded JSON such as a stored record's field, strictly.
 
         The same rules as ``model_validate_json()``: objects for nested contracts, strings
-        for enums, arrays for tuples.
+        for enums, arrays for tuples. ``data`` must itself be JSON data: a mapping key that
+        is not a string, or a tuple, raises ``ValidationError`` rather than being converted.
         """
-        return cls.model_validate_json(json.dumps(data))
+        return cls.model_validate_json(json.dumps(_JSON.validate_python(data, strict=True)))
+
+
+_JSON: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)

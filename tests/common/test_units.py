@@ -67,4 +67,4 @@ def test_a_unit_names_what_it_measures() -> None:
 def test_every_dimension_has_units_and_one_base_unit() -> None:
     assert {unit.dimension for unit in Unit} == set(Dimension)
     for dim in Dimension:
-        assert [u for u in Unit if u.dimension is dim and u.factor == 1.0] != []
+        assert len([u for u in Unit if u.dimension is dim and u.factor == 1.0]) == 1

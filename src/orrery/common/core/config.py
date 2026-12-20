@@ -1,6 +1,7 @@
 """Loading YAML config files into strictly parsed schemas."""
 
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any, NoReturn, cast
@@ -97,10 +98,41 @@ _IMPLICIT: list[tuple[str, str, list[str]]] = [
     ("null", r"~|null|Null|NULL|", ["~", "n", "N", ""]),
     ("merge", r"<<", ["<"]),
 ]
+_SCALAR: dict[str, re.Pattern[str]] = {}
 for _kind, _pattern, _first in _IMPLICIT:
+    _SCALAR[_kind] = re.compile(f"^(?:{_pattern})$")
     _UniqueKeyLoader.add_implicit_resolver(  # pyright: ignore[reportUnknownMemberType]
-        f"tag:yaml.org,2002:{_kind}", re.compile(f"^(?:{_pattern})$"), _first
+        f"tag:yaml.org,2002:{_kind}", _SCALAR[_kind], _first
     )
+
+
+def _yaml12_scalar(kind: str) -> Any:
+    """A constructor for ``!!<kind>`` that accepts only YAML 1.2 core-schema text.
+
+    Plain scalars reach it only when they match; this stops an explicit tag (``!!int 010``,
+    ``!!bool yes``) from bringing PyYAML's YAML 1.1 rules back. A float literal too large
+    to represent (``1e400``) is an error rather than infinity; write ``.inf`` for that.
+    """
+    construct = getattr(yaml.SafeLoader, f"construct_yaml_{kind}")
+
+    def _construct(loader: yaml.SafeLoader, node: yaml.ScalarNode) -> Any:
+        text = str(node.value)
+        if not _SCALAR[kind].match(text):
+            raise yaml.constructor.ConstructorError(
+                None, None, f"{text!r} is not a YAML 1.2 {kind}", node.start_mark
+            )
+        value = construct(loader, node)
+        if kind == "float" and math.isinf(value) and "inf" not in text.lower():
+            raise yaml.constructor.ConstructorError(
+                None, None, f"{text!r} is too large for a float", node.start_mark
+            )
+        return value
+
+    return _construct
+
+
+for _kind in ("bool", "int", "float"):
+    _UniqueKeyLoader.add_constructor(f"tag:yaml.org,2002:{_kind}", _yaml12_scalar(_kind))
 
 
 def load_config[S: BaseModel](path: str | Path, schema: type[S]) -> S:

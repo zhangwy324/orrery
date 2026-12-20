@@ -164,7 +164,7 @@ class Knobs(Contract):
     count: int = 0
     ratio: float = 0.0
     label: str = ""
-    on: bool = False
+    flag: bool = False
 
 
 @pytest.mark.parametrize(
@@ -177,14 +177,48 @@ class Knobs(Contract):
         "count: 010\n",
         "count: 1:30\n",
         "label: 5\n",
-        "on: yes\n",
-        "on: 1\n",
+        "flag: yes\n",
+        "flag: 1\n",
         "ratio: '0.5'\n",
     ],
 )
 def test_load_config_does_not_coerce(tmp_path: Path, text: str) -> None:
-    with pytest.raises(ConfigError):
+    field = text.split(":")[0]
+    with pytest.raises(ConfigError) as caught:
         load_config(_write(tmp_path, text), Knobs)
+    assert caught.value.problems[0].startswith(f"{field}: ")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "count: !!int 010\n",
+        "count: !!int 1:30\n",
+        "count: !!int 0b101\n",
+        "ratio: !!float 1:30\n",
+        "flag: !!bool yes\n",
+        "ratio: 1e400\n",
+    ],
+)
+def test_load_config_keeps_yaml_1_2_rules_for_explicit_tags_and_overflow(
+    tmp_path: Path, text: str
+) -> None:
+    with pytest.raises(ConfigError, match="invalid YAML"):
+        load_config(_write(tmp_path, text), Knobs)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("count: !!int 12\n", Knobs(count=12)),
+        ("count: !!int '8'\n", Knobs(count=8)),  # a tag the writer chose, valid YAML 1.2
+        ("ratio: !!float 2.5\n", Knobs(ratio=2.5)),
+    ],
+)
+def test_load_config_accepts_explicit_tags_on_yaml_1_2_text(
+    tmp_path: Path, text: str, expected: Knobs
+) -> None:
+    assert load_config(_write(tmp_path, text), Knobs) == expected
 
 
 @pytest.mark.parametrize(
@@ -194,7 +228,7 @@ def test_load_config_does_not_coerce(tmp_path: Path, text: str) -> None:
         ("label: 010\n", Knobs(label="010")),
         ("label: 1:30\n", Knobs(label="1:30")),
         ("label: 2026-12-20\n", Knobs(label="2026-12-20")),
-        ("on: true\ncount: -12\n", Knobs(on=True, count=-12)),
+        ("flag: true\ncount: -12\n", Knobs(flag=True, count=-12)),
         ("count: 0x1F\n", Knobs(count=31)),
         ("count: 0o17\n", Knobs(count=15)),
         ("ratio: 1e3\n", Knobs(ratio=1000.0)),
@@ -214,8 +248,15 @@ def test_load_config_reads_null_as_null_not_a_string(tmp_path: Path, text: str) 
         load_config(_write(tmp_path, text), Knobs)
 
 
-def test_load_config_reads_yaml_infinity(tmp_path: Path) -> None:
+def test_load_config_reads_yaml_infinity_and_nan(tmp_path: Path) -> None:
     assert load_config(_write(tmp_path, "ratio: .inf\n"), Knobs).ratio == math.inf
+    assert load_config(_write(tmp_path, "ratio: -.inf\n"), Knobs).ratio == -math.inf
+    assert math.isnan(load_config(_write(tmp_path, "ratio: .nan\n"), Knobs).ratio)
+
+
+def test_load_config_does_not_read_a_signed_hex_number(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="count"):
+        load_config(_write(tmp_path, "count: -0x1F\n"), Knobs)
 
 
 def test_load_config_rejects_a_key_that_is_not_a_string(tmp_path: Path) -> None:

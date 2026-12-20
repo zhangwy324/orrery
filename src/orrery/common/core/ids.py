@@ -16,6 +16,8 @@ class JobId(int):
     ``ValueError``, so a ``JobId`` is always well formed. In JSON it is a plain integer.
     """
 
+    __slots__ = ()
+
     def __new__(cls, value: int) -> Self:
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:  # pyright: ignore[reportUnnecessaryIsInstance]
             raise ValueError(f"not a job ID: {value!r}")
@@ -26,7 +28,7 @@ class JobId(int):
         return core_schema.no_info_after_validator_function(
             cls,
             core_schema.int_schema(strict=True),
-            serialization=core_schema.plain_serializer_function_ser_schema(int),
+            serialization=core_schema.plain_serializer_function_ser_schema(int, when_used="json"),
         )
 
 
@@ -52,7 +54,7 @@ class RunId(str):
         return core_schema.no_info_after_validator_function(
             cls,
             core_schema.str_schema(strict=True),
-            serialization=core_schema.plain_serializer_function_ser_schema(str),
+            serialization=core_schema.plain_serializer_function_ser_schema(str, when_used="json"),
         )
 
 
