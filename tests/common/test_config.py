@@ -197,6 +197,9 @@ def test_load_config_does_not_coerce(tmp_path: Path, text: str) -> None:
         "count: !!int 0b101\n",
         "ratio: !!float 1:30\n",
         "flag: !!bool yes\n",
+        'flag: !!bool "true\\n"\n',
+        'count: !!int "12\\n"\n',
+        "label: !!null yes\n",
         "ratio: 1e400\n",
     ],
 )
