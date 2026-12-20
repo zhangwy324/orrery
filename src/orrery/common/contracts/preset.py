@@ -25,6 +25,7 @@ def _max_context(model: ModelSpec) -> int | None:
             value = config.get(keys[0]) if keys else None
         case _:
             value = None
+    # Only an integer states a maximum: a float or a bool is not parsed as one (P9).
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
@@ -35,8 +36,10 @@ class Preset(Contract):
     ``plan_source``, and ``training_tokens`` through its own derivation; the tokens come
     from a catalogue or the user, so are Assumed. The plan is no larger than the cluster:
     its world size is at most the cluster's accelerator count, and its sequence length at
-    most the model's maximum where the model states one (a Hugging Face config's
-    ``max_position_embeddings``, or a factory config's value under its context knob).
+    most the model's maximum where the model states one as an integer (a Hugging Face
+    config's ``max_position_embeddings``, or a factory config's value under its context
+    knob). That bound is deliberately stricter than Megatron's, which enforces it only for
+    learned absolute positions and only warns for rotary ones.
     Whether it really fits (TP within a node, layers per stage, memory) is the performance
     model's call.
     """

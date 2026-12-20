@@ -85,14 +85,14 @@ def test_every_part_names_its_source(field: str) -> None:
 
 
 def _with_seq_length(seq_length: int) -> ParallelPlan:
-    return fixtures.large_dense_preset().plan.model_copy(update={"seq_length": seq_length})
+    plan = fixtures.large_dense_preset().plan
+    return ParallelPlan.model_validate({**plan.model_dump(), "seq_length": seq_length})
 
 
 def test_a_sequence_longer_than_the_models_context_is_refused() -> None:
     assert _preset(plan=_with_seq_length(4096)).plan.tokens_per_step == 2048 * 4096
-    plan = ParallelPlan.model_validate_json(_with_seq_length(16384).model_dump_json())
     with pytest.raises(ValidationError, match="16384 exceeds the model's maximum of 8192"):
-        _preset(plan=plan)
+        _preset(plan=_with_seq_length(16384))
 
 
 def _factory(knobs: tuple[ScalingKnob, ...]) -> FactoryModel:
@@ -108,15 +108,22 @@ def test_a_factory_models_context_knob_bounds_the_sequence() -> None:
     width = ScalingKnob(role=KnobRole.WIDTH, key="width")
     with pytest.raises(ValidationError, match="8192 exceeds the model's maximum of 2048"):
         _preset(model=_factory((width, context)))
+    at_maximum = _preset(model=_factory((width, context)), plan=_with_seq_length(2048))
+    assert at_maximum.plan.seq_length == 2048
     # Without a context knob the contract states no maximum, so none is checked.
     assert _preset(model=_factory((width,))).plan.seq_length == 8192
 
 
 def test_a_model_stating_no_maximum_context_takes_any_sequence() -> None:
-    plan = ParallelPlan.model_validate_json(_with_seq_length(1 << 20).model_dump_json())
+    plan = _with_seq_length(1 << 20)
     by_id = HuggingFaceModel.model_validate_json('{"model_id": "meta-llama/Meta-Llama-3-70B"}')
     assert _preset(model=by_id, plan=plan).plan.seq_length == 1 << 20
-    configs: tuple[JsonValue, ...] = ({"model_type": "llama"}, {"max_position_embeddings": True})
+    # Only an integer states a maximum: a float or a bool is not read as one.
+    configs: tuple[JsonValue, ...] = (
+        {"model_type": "llama"},
+        {"max_position_embeddings": True},
+        {"max_position_embeddings": 8192.0},
+    )
     for config in configs:
         model = HuggingFaceModel(config=config)
         assert _preset(model=model, plan=plan).plan.seq_length == 1 << 20

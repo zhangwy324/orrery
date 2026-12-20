@@ -177,10 +177,11 @@ class ParallelPlan(Contract):
     interleaving (Megatron's ``None``). ``zero_stage`` is the ZeRO / FSDP sharding stage,
     allowed with any pipeline size (FSDP composes with it; DeepSpeed's pipeline engine
     takes only 0 and 1, which is the runtime's check, not the plan's). ``seq_length`` is
-    the tokens in each sequence, split over the context-parallel ranks and, with sequence
-    parallelism, each rank's share over the tensor-parallel ranks, so both splits must be
-    even. The plan checks only its own consistency: whether it fits a model and a cluster
-    is the performance model's call.
+    the tokens in each sequence. With context parallelism it is cut into 2 * CP chunks for
+    load balancing, so it must be a multiple of 2 * CP (as Megatron's argument checks
+    require); with sequence parallelism, each context-parallel rank's share is split over
+    the tensor-parallel ranks, so it must split evenly too. The plan checks only its own
+    consistency: whether it fits a model and a cluster is the performance model's call.
     """
 
     tensor_model_parallel_size: int = Field(default=1, ge=1)
@@ -235,10 +236,11 @@ class ParallelPlan(Contract):
             )
         if self.sequence_parallel and self.tensor_model_parallel_size == 1:
             raise ValueError("sequence parallelism needs tensor parallelism")
-        if self.seq_length % self.context_parallel_size:
+        cp_chunks = 2 * self.context_parallel_size
+        if self.context_parallel_size > 1 and self.seq_length % cp_chunks:
             raise ValueError(
-                f"sequence length {self.seq_length} does not split over "
-                f"{self.context_parallel_size} context-parallel ranks"
+                f"sequence length {self.seq_length} is not a multiple of "
+                f"2 * context parallel = {cp_chunks}"
             )
         rank_tokens = self.seq_length // self.context_parallel_size
         if self.sequence_parallel and rank_tokens % self.tensor_model_parallel_size:

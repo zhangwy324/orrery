@@ -179,7 +179,11 @@ def test_a_plan_defaults_to_one_device_in_bf16() -> None:
         ({"tensor_model_parallel_size": 0}, "tensor_model_parallel_size"),
         ({"micro_batch_size": 0}, "micro_batch_size"),
         ({"seq_length": 0}, "seq_length"),
-        ({"context_parallel_size": 3}, "does not split over 3 context-parallel ranks"),
+        ({"context_parallel_size": 3}, "4096 is not a multiple of 2 \\* context parallel = 6"),
+        (
+            {"seq_length": 4098, "context_parallel_size": 2},
+            "4098 is not a multiple of 2 \\* context parallel = 4",
+        ),
         (
             {"seq_length": 4098, "tensor_model_parallel_size": 4, "sequence_parallel": True},
             "4098 tokens do not split over 4 tensor-parallel ranks",
@@ -187,11 +191,11 @@ def test_a_plan_defaults_to_one_device_in_bf16() -> None:
         (
             {
                 "seq_length": 4096,
-                "context_parallel_size": 2048,
-                "tensor_model_parallel_size": 4,
+                "context_parallel_size": 1024,
+                "tensor_model_parallel_size": 8,
                 "sequence_parallel": True,
             },
-            "2 tokens do not split over 4 tensor-parallel ranks",
+            "4 tokens do not split over 8 tensor-parallel ranks",
         ),
     ],
 )
@@ -215,6 +219,9 @@ def test_a_sequence_splits_over_context_ranks_then_tensor_ranks() -> None:
     assert plan.tokens_per_step == 8 * 4096
     # Without sequence parallelism, the tensor ranks each hold the whole sequence.
     assert _plan(seq_length=4097, tensor_model_parallel_size=2).seq_length == 4097
+    # Without context parallelism, the sequence is not cut into chunks.
+    assert _plan(seq_length=4097).seq_length == 4097
+    assert _plan(seq_length=4100, context_parallel_size=2).seq_length == 4100
 
 
 def test_experts_may_be_spread_over_data_and_context_ranks() -> None:
