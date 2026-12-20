@@ -1,10 +1,9 @@
 import typing
-from typing import Annotated
 
 import pytest
+import typing_extensions
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
-import orrery.common as common
 from orrery.common import (
     Calibration,
     Contract,
@@ -45,8 +44,7 @@ _CASES: list[tuple[Contract, str]] = [
     (Derivation(formula="a + b", source="a citation"), "source"),
 ]
 
-# Plain-str fields that are not names or sources: version strings captured from the
-# interpreter and the profiler.
+# Fields holding a plain str that are versions, not names or sources.
 _NOT_NAMES = {
     ("SoftwareVersions", "orrery"),
     ("SoftwareVersions", "python"),
@@ -54,6 +52,7 @@ _NOT_NAMES = {
     ("HostAccelerator", "driver_version"),
     ("HostAccelerator", "cuda_version"),
     ("HostProfile", "torch_version"),
+    ("SoftwareVersions", "packages"),  # package names to their versions
 }
 
 _BLANKS = ["", " ", "\t\n", "\u00a0", "\u3000", "\u0085", "\u2028 \u2029"]
@@ -73,40 +72,48 @@ def test_a_name_or_source_field_refuses_a_blank_string(
     assert [error["loc"][:1] for error in caught.value.errors()] == [(field,)]
 
 
-def _bare(annotation: object) -> object:
-    return (
-        typing.get_args(annotation)[0] if typing.get_origin(annotation) is Annotated else annotation
-    )
+def _strings(annotation: object) -> set[str]:
+    """Where ``annotation`` holds ``str``: as ``"NonBlank"``, or as a bare ``"str"``."""
+    if annotation == NonBlank:
+        return {"NonBlank"}
+    if annotation is str:
+        return {"str"}
+    if annotation is JsonValue:  # a JSON payload, stored as given
+        return set()
+    if isinstance(annotation, typing.TypeAliasType | typing_extensions.TypeAliasType):
+        return _strings(annotation.__value__)
+    held: set[str] = set()
+    for arg in typing.get_args(annotation):
+        held |= _strings(arg)
+    return held
 
 
-def _str_or_optional_str(annotation: object) -> bool:
-    members = {_bare(a) for a in typing.get_args(annotation)}
-    return annotation is str or members == {str, type(None)}
+def _all_contracts(cls: type[Contract] = Contract) -> list[type[Contract]]:
+    below = cls.__subclasses__()
+    return below + [c for sub in below for c in _all_contracts(sub)]
 
 
-def test_every_plain_str_field_is_a_name_or_source_or_a_version() -> None:
-    # Guards _CASES: a new str field must be added to it (as NonBlank) or to _NOT_NAMES.
-    contracts = [
-        obj
-        for obj in vars(common).values()
-        if isinstance(obj, type) and issubclass(obj, Contract) and obj is not Contract
-    ]
-    plain = {
-        (cls.__name__, name)
-        for cls in contracts
-        for name, info in cls.model_fields.items()
-        if _str_or_optional_str(info.annotation)
-    }
-    covered = {(type(c).__name__, f) for c, f in _CASES}
-    assert plain == covered | _NOT_NAMES
+def test_every_str_field_is_a_name_or_source_or_a_version() -> None:
+    # Guards _CASES: a field holding str anywhere in its type (a tuple, a union) must be
+    # NonBlank and in _CASES, or be listed in _NOT_NAMES.
+    found: dict[str, set[tuple[str, str]]] = {"NonBlank": set(), "str": set()}
+    for cls in _all_contracts():
+        if not cls.__module__.startswith("orrery."):
+            continue  # contracts defined by tests
+        for name, info in cls.model_fields.items():
+            for kind in _strings(info.rebuild_annotation()):
+                found[kind].add((cls.__name__, name))
+    assert found["NonBlank"] == {(type(c).__name__, f) for c, f in _CASES}
+    assert found["str"] == _NOT_NAMES
 
 
 def test_non_blank_keeps_surrounding_whitespace_and_refuses_non_strings() -> None:
     adapter: TypeAdapter[str] = TypeAdapter(NonBlank)
     assert adapter.validate_python(" a name ") == " a name "
     assert adapter.validate_python("\u200b") == "\u200b"  # not whitespace to str.isspace
-    with pytest.raises(ValidationError):
-        adapter.validate_python(5, strict=True)
+    for not_a_str in (b"a name", 5):
+        with pytest.raises(ValidationError, match="Input should be a valid string"):
+            adapter.validate_python(not_a_str)
 
 
 def test_derivation_source_may_still_be_absent() -> None:

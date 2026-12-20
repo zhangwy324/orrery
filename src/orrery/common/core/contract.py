@@ -46,12 +46,13 @@ def _non_blank(value: str) -> str:
     return value
 
 
-NonBlank = Annotated[str, StringConstraints(min_length=1), AfterValidator(_non_blank)]
+NonBlank = Annotated[str, StringConstraints(min_length=1, strict=True), AfterValidator(_non_blank)]
 """A contract field's name or source: a string that is neither empty nor only whitespace.
 
 Whitespace is what ``str.isspace()`` says it is: spaces, tabs and line breaks, the
 Unicode spaces (no-break, ideographic and the rest) and NEL, LS and PS. Leading and
-trailing whitespace is kept as given. The field's type is still ``str``.
+trailing whitespace is kept as given. It parses strictly on its own, outside a Contract
+too: only a ``str`` is accepted (not ``bytes``). The field's type is still ``str``.
 """
 
 
