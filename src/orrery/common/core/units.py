@@ -4,12 +4,17 @@ from enum import StrEnum
 
 
 class Dimension(StrEnum):
-    """What a unit measures. Values convert only between units of the same dimension."""
+    """What a unit measures. Values convert only between units of the same dimension.
+
+    ``COMPUTE_RATE`` counts floating-point operations; ``OP_RATE`` counts integer ones
+    (INT8 tensor peaks), so neither passes for the other.
+    """
 
     TIME = "time"
     DATA = "data"
     COMPUTE = "compute"
     COMPUTE_RATE = "compute_rate"
+    OP_RATE = "op_rate"
     DATA_RATE = "data_rate"
     TOKENS = "tokens"
     TOKEN_RATE = "token_rate"
@@ -53,6 +58,8 @@ class Unit(StrEnum):
     GFLOP_PER_S = "GFLOP/s"
     TFLOP_PER_S = "TFLOP/s"
     PFLOP_PER_S = "PFLOP/s"
+    OP_PER_S = "OP/s"
+    TOP_PER_S = "TOP/s"
     B_PER_S = "B/s"
     MB_PER_S = "MB/s"
     GB_PER_S = "GB/s"
@@ -105,6 +112,8 @@ _SCALE: dict[Unit, tuple[Dimension, float]] = {
     Unit.GFLOP_PER_S: (Dimension.COMPUTE_RATE, 1e9),
     Unit.TFLOP_PER_S: (Dimension.COMPUTE_RATE, 1e12),
     Unit.PFLOP_PER_S: (Dimension.COMPUTE_RATE, 1e15),
+    Unit.OP_PER_S: (Dimension.OP_RATE, 1.0),
+    Unit.TOP_PER_S: (Dimension.OP_RATE, 1e12),
     Unit.B_PER_S: (Dimension.DATA_RATE, 1.0),
     Unit.MB_PER_S: (Dimension.DATA_RATE, 1e6),
     Unit.GB_PER_S: (Dimension.DATA_RATE, 1e9),

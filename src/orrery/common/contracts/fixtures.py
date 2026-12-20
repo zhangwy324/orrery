@@ -111,11 +111,11 @@ _DGX = "NVIDIA DGX H100 datasheet"
 _BINARY = "size, read as binary"
 
 
-def _h100_dense(with_sparsity: float) -> Value:
+def _h100_dense(with_sparsity: float, unit: Unit = Unit.TFLOP_PER_S) -> Value:
     return _assumed(
         with_sparsity / 2,
-        Unit.TFLOP_PER_S,
-        f"{_H100}: {with_sparsity:g} TFLOP/s with sparsity",
+        unit,
+        f"{_H100}: {with_sparsity:g} {unit.value} with sparsity",
         formula="with_sparsity / 2",
     )
 
@@ -132,6 +132,7 @@ def h100_accelerator() -> AcceleratorSpec:
             PeakCompute(precision=Precision.BF16, rate=_h100_dense(1979)),
             PeakCompute(precision=Precision.FP16, rate=_h100_dense(1979)),
             PeakCompute(precision=Precision.FP8, rate=_h100_dense(3958)),
+            PeakCompute(precision=Precision.INT8, rate=_h100_dense(3958, Unit.TOP_PER_S)),
         ),
     )
 
@@ -192,21 +193,23 @@ _RTX5060_CORES = _RTX5060 + ": 3840 CUDA cores, 2.50 GHz boost"
 _DESKTOP = "RTX 5060 desktop preset: Ryzen 7 9700X, 32 GB RAM"
 # NVIDIA publishes no per-precision table for the RTX 5060, so tensor rates per SM per
 # cycle come from the same-generation RTX 5070's table (48 SMs at 2512 MHz, 128 CUDA cores
-# per SM), FP16, BF16 and FP8 with FP32 accumulate (T24-D1, T24-D2).
+# per SM), FP16, BF16 and FP8 with FP32 accumulate (T24-D1, T24-D2); INT8 in TOP/s (T29-D3).
 _RTX5070 = "NVIDIA RTX Blackwell GPU Architecture whitepaper, Table 6, RTX 5070 at 48 SMs, 2512 MHz"
 
 
-def _rtx5060_tensor(precision: Precision, flop_per_sm_cycle: int, rtx5070: str) -> PeakCompute:
+def _rtx5060_tensor(precision: Precision, per_sm_cycle: int, rtx5070: str) -> PeakCompute:
     sms = 3840 / 128
+    unit = Unit.TOP_PER_S if precision.is_integer else Unit.TFLOP_PER_S
+    per = "op_per_sm_cycle" if precision.is_integer else "flop_per_sm_cycle"
     return PeakCompute(
         precision=precision,
         rate=_assumed(
-            sms * flop_per_sm_cycle * 2.50e9 / 1e12,
-            Unit.TFLOP_PER_S,
+            sms * per_sm_cycle * 2.50e9 / unit.factor,
+            unit,
             f"{_RTX5060_CORES}; {_RTX5070}: {rtx5070} dense",
             formula=(
-                "cuda_cores / 128 * flop_per_sm_cycle * boost_clock, flop_per_sm_cycle = "
-                f"round(rtx5070_dense / (48 * 2.512 GHz)) = {flop_per_sm_cycle}"
+                f"cuda_cores / 128 * {per} * boost_clock, {per} = "
+                f"round(rtx5070_dense / (48 * 2.512 GHz)) = {per_sm_cycle}"
             ),
         ),
     )
@@ -215,8 +218,7 @@ def _rtx5060_tensor(precision: Precision, flop_per_sm_cycle: int, rtx5070: str) 
 def desktop_cluster() -> ClusterSpec:
     """A desktop as a one-node cluster: an RTX 5060 and a Ryzen 7 9700X with 32 GiB of RAM.
 
-    The GPU has a dense peak for each floating-point precision it runs natively; INT8 is
-    left out, as there is no unit for integer operations per second (T24-D3).
+    The GPU has a dense peak for each precision it runs natively, INT8 in TOP/s.
     """
     gpu = AcceleratorSpec(
         name="RTX-5060",
@@ -239,6 +241,7 @@ def desktop_cluster() -> ClusterSpec:
             _rtx5060_tensor(Precision.FP16, 512, "FP16 61.7 TFLOP/s with FP32 accumulate"),
             _rtx5060_tensor(Precision.FP8, 1024, "FP8 123.5 TFLOP/s with FP32 accumulate"),
             _rtx5060_tensor(Precision.FP4, 4096, "FP4 493.9 TFLOP/s with FP32 accumulate"),
+            _rtx5060_tensor(Precision.INT8, 2048, "INT8 246.9 TOPS"),
         ),
     )
     node = NodeSpec(
