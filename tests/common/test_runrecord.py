@@ -23,6 +23,7 @@ class TrainConfig(Contract):
     tokens: int
     lr: float
     budget: Value
+    out: Path = Path("out")  # not JSON: recorded as its JSON form, "out"
 
 
 def _config() -> TrainConfig:
@@ -35,6 +36,8 @@ def test_capture_records_the_seed_config_and_software_versions() -> None:
     assert record.run_id == "run-1"
     assert record.seed == 42
     assert record.config == _config().model_dump(mode="json")
+    assert isinstance(record.config, dict)
+    assert record.config["out"] == "out"
     assert record.versions.orrery == importlib.metadata.version("orrery-lab")
     assert record.versions.python == platform.python_version()
     assert record.versions.platform == platform.platform()
