@@ -45,8 +45,8 @@ def test_a_cpu_only_host_has_no_accelerator() -> None:
     check_round_trip(host)
 
 
-def test_the_reference_host_profile_round_trips() -> None:
-    host = fixtures.reference_host_profile()
+def test_the_desktop_host_profile_round_trips() -> None:
+    host = fixtures.desktop_host_profile()
     assert host.accelerator is not None
     assert host.accelerator.compute_capability == (12, 0)
     assert Precision.FP4 in host.accelerator.precisions

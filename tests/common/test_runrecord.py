@@ -53,11 +53,11 @@ def test_capture_stores_the_host_profile_and_the_resolved_request() -> None:
         RunId("run-1"),
         0,
         {"model": "tiny"},
-        host_profile=fixtures.reference_host_profile(),
+        host_profile=fixtures.desktop_host_profile(),
         resolved_request=_config(),
     )
     assert record.config == {"model": "tiny"}
-    assert record.host_profile == fixtures.reference_host_profile()
+    assert record.host_profile == fixtures.desktop_host_profile()
     assert record.resolved_request == _config().model_dump(mode="json")
 
 
@@ -68,7 +68,7 @@ def test_capture_leaves_unknown_host_profile_and_request_empty() -> None:
 
 def test_record_round_trips_through_json() -> None:
     record = RunRecord.capture(
-        RunId("run-3"), 7, _config(), host_profile=fixtures.reference_host_profile()
+        RunId("run-3"), 7, _config(), host_profile=fixtures.desktop_host_profile()
     )
     assert RunRecord.model_validate_json(record.model_dump_json()) == record
 
@@ -124,21 +124,21 @@ def test_record_reads_its_run_id_as_a_run_id() -> None:
 
 def test_two_captures_of_the_same_run_serialize_to_the_same_bytes() -> None:
     a = RunRecord.capture(
-        RunId("run-2"), 9, _config(), host_profile=fixtures.reference_host_profile()
+        RunId("run-2"), 9, _config(), host_profile=fixtures.desktop_host_profile()
     )
     b = RunRecord.capture(
-        RunId("run-2"), 9, _config(), host_profile=fixtures.reference_host_profile()
+        RunId("run-2"), 9, _config(), host_profile=fixtures.desktop_host_profile()
     )
     assert a.model_dump_json() == b.model_dump_json()
 
 
 def test_a_stored_host_profile_reads_back_as_a_host_profile() -> None:
     record = RunRecord.capture(
-        RunId("run-4"), 1, _config(), host_profile=fixtures.reference_host_profile()
+        RunId("run-4"), 1, _config(), host_profile=fixtures.desktop_host_profile()
     )
     back = RunRecord.model_validate_json(record.model_dump_json())
     assert isinstance(back.host_profile, HostProfile)
-    assert back.host_profile == fixtures.reference_host_profile()
+    assert back.host_profile == fixtures.desktop_host_profile()
 
 
 def test_a_record_refuses_a_host_profile_that_is_not_one() -> None:
