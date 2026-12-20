@@ -6,13 +6,17 @@ readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.13"
-dependencies = []
+dependencies = [
+  "pydantic>=2.14.4",
+  "pyyaml>=6.0.5",
+]
 
 [dependency-groups]
 dev = [
   "pyright[nodejs]",
   "pytest",
   "ruff",
+  "types-pyyaml>=6.0.12.20261220",
 ]
 
 [build-system]
