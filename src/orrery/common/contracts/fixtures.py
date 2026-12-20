@@ -197,15 +197,14 @@ _DESKTOP = "RTX 5060 desktop preset: Ryzen 7 9700X, 32 GB RAM"
 _RTX5070 = "NVIDIA RTX Blackwell GPU Architecture whitepaper, Table 6, RTX 5070 at 48 SMs, 2512 MHz"
 
 
-def _rtx5060_tensor(
-    precision: Precision, per_sm_cycle: int, rtx5070: str, unit: Unit = Unit.TFLOP_PER_S
-) -> PeakCompute:
+def _rtx5060_tensor(precision: Precision, per_sm_cycle: int, rtx5070: str) -> PeakCompute:
     sms = 3840 / 128
-    per = "op_per_sm_cycle" if unit is Unit.TOP_PER_S else "flop_per_sm_cycle"
+    unit = Unit.TOP_PER_S if precision.is_integer else Unit.TFLOP_PER_S
+    per = "op_per_sm_cycle" if precision.is_integer else "flop_per_sm_cycle"
     return PeakCompute(
         precision=precision,
         rate=_assumed(
-            sms * per_sm_cycle * 2.50e9 / 1e12,
+            sms * per_sm_cycle * 2.50e9 / unit.factor,
             unit,
             f"{_RTX5060_CORES}; {_RTX5070}: {rtx5070} dense",
             formula=(
@@ -242,7 +241,7 @@ def desktop_cluster() -> ClusterSpec:
             _rtx5060_tensor(Precision.FP16, 512, "FP16 61.7 TFLOP/s with FP32 accumulate"),
             _rtx5060_tensor(Precision.FP8, 1024, "FP8 123.5 TFLOP/s with FP32 accumulate"),
             _rtx5060_tensor(Precision.FP4, 4096, "FP4 493.9 TFLOP/s with FP32 accumulate"),
-            _rtx5060_tensor(Precision.INT8, 2048, "INT8 246.9 TOPS", Unit.TOP_PER_S),
+            _rtx5060_tensor(Precision.INT8, 2048, "INT8 246.9 TOPS"),
         ),
     )
     node = NodeSpec(

@@ -130,7 +130,10 @@ def test_the_desktop_tensor_peaks_scale_the_blackwell_rates_per_sm() -> None:
     int8 = gpu.peak(Precision.INT8)
     assert int8 is not None
     # 2048 INT8 ops per SM per cycle: the RTX 5070's 246.9 dense TOPS / (48 SMs * 2.512 GHz).
-    assert int8.to(Unit.TOP_PER_S).magnitude == pytest.approx(153.6)
+    assert (int8.unit, int8.magnitude) == (Unit.TOP_PER_S, pytest.approx(153.6))
+    assert int8.derivation is not None and int8.derivation.source is not None
+    assert "op_per_sm_cycle = round(rtx5070_dense" in int8.derivation.formula
+    assert "INT8 246.9 TOPS dense" in int8.derivation.source
 
 
 def test_fixture_numbers_follow_their_datasheets() -> None:
@@ -146,7 +149,8 @@ def test_fixture_numbers_follow_their_datasheets() -> None:
     assert int8 is not None and int8.derivation is not None
     assert (int8.unit, int8.magnitude) == (Unit.TOP_PER_S, 1979)
     assert int8.derivation.formula == "with_sparsity / 2"
-    assert int8.derivation.source is not None and "3958" in int8.derivation.source
+    assert int8.derivation.source is not None
+    assert "3958 TOP/s with sparsity" in int8.derivation.source
     host = fixtures.desktop_cluster().node.accelerator
     assert host.memory_bandwidth.to(Unit.GB_PER_S).magnitude == 448
     host_fp32 = host.peak(Precision.FP32)

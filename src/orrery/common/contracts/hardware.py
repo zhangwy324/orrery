@@ -30,7 +30,7 @@ class PeakCompute(Contract):
 
     @model_validator(mode="after")
     def _a_rate(self) -> Self:
-        integer = self.precision is Precision.INT8
+        integer = self.precision.is_integer
         dimension = Dimension.OP_RATE if integer else Dimension.COMPUTE_RATE
         check_measure(self.rate, dimension, f"{self.precision} peak compute")
         return self
