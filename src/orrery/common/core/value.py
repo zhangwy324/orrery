@@ -6,7 +6,7 @@ from typing import Self
 
 from pydantic import Field, PrivateAttr, field_validator, model_validator
 
-from orrery.common.core.contract import Contract
+from orrery.common.core.contract import Contract, NonBlank
 from orrery.common.core.frozenmap import FrozenMap
 from orrery.common.core.units import Unit, convert
 
@@ -38,9 +38,9 @@ class Derivation(Contract):
     same bytes, and read-only. Derivations nest at most ``MAX_DERIVATION_DEPTH`` deep.
     """
 
-    formula: str
+    formula: NonBlank
     inputs: FrozenMap["Value"] = FrozenMap()
-    source: str | None = None
+    source: NonBlank | None = None
     _depth: int = PrivateAttr(default=1)
 
     @model_validator(mode="after")

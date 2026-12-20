@@ -8,7 +8,7 @@ from typing import Annotated, Any, ClassVar, Literal, Self
 from pydantic import Field, GetCoreSchemaHandler, JsonValue, model_validator
 from pydantic_core import CoreSchema, core_schema
 
-from orrery.common.core import Contract
+from orrery.common.core import Contract, NonBlank
 
 
 class Precision(StrEnum):
@@ -66,7 +66,7 @@ class ScalingKnob(Contract):
     """One config key a factory model is resized through: ``role`` names what it changes."""
 
     role: KnobRole
-    key: str = Field(min_length=1)
+    key: NonBlank
 
 
 # The Hub's rules for each part: 1 to 96 of [A-Za-z0-9._-], not starting or ending with
