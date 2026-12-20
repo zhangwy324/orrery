@@ -18,3 +18,8 @@
 *.pt binary
 *.safetensors binary
 *.parquet binary
+*.npy binary
+*.pth binary
+*.bin binary
+*.woff binary
+*.woff2 binary
