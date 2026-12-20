@@ -85,8 +85,7 @@ class Contract(BaseModel, metaclass=_ContractMeta):
     ``JsonValue`` raises ``TypeError`` at import.
 
     The one exception is a field named in ``mutable_fields``, a frozenset the subclass sets
-    with a comment saying why the field is safe: a mapping sorted when captured
-    (``SoftwareVersions.packages``), or a JSON payload stored as given
+    with a comment saying why the field is safe, such as a JSON payload stored as given
     (``RunRecord.config``).
     Such a field must not be changed in place, and makes the contract unhashable unless
     it defines ``__hash__`` (or inherits one a class defined). Without one, the class must
