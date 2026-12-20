@@ -112,7 +112,7 @@ def test_a_factory_models_context_knob_bounds_the_sequence() -> None:
     assert _preset(model=_factory((width,))).plan.seq_length == 8192
 
 
-def test_a_model_given_by_id_states_no_maximum_context() -> None:
+def test_a_model_stating_no_maximum_context_takes_any_sequence() -> None:
     plan = ParallelPlan.model_validate_json(_with_seq_length(1 << 20).model_dump_json())
     by_id = HuggingFaceModel.model_validate_json('{"model_id": "meta-llama/Meta-Llama-3-70B"}')
     assert _preset(model=by_id, plan=plan).plan.seq_length == 1 << 20
