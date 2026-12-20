@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 from orrery.common import (
     Contract,
+    HostProfile,
     IdMinter,
     LabDir,
     Provenance,
@@ -15,6 +16,7 @@ from orrery.common import (
     RunRecord,
     Unit,
     Value,
+    fixtures,
     load_config,
 )
 
@@ -46,16 +48,16 @@ def test_capture_records_the_seed_config_and_software_versions() -> None:
     assert list(record.versions.packages) == sorted(record.versions.packages)
 
 
-def test_capture_stores_the_host_profile_and_resolved_request_as_json() -> None:
+def test_capture_stores_the_host_profile_and_the_resolved_request() -> None:
     record = RunRecord.capture(
         RunId("run-1"),
         0,
         {"model": "tiny"},
-        host_profile={"gpu": "RTX 5060", "vram_gb": 8},
+        host_profile=fixtures.reference_host_profile(),
         resolved_request=_config(),
     )
     assert record.config == {"model": "tiny"}
-    assert record.host_profile == {"gpu": "RTX 5060", "vram_gb": 8}
+    assert record.host_profile == fixtures.reference_host_profile()
     assert record.resolved_request == _config().model_dump(mode="json")
 
 
@@ -65,7 +67,9 @@ def test_capture_leaves_unknown_host_profile_and_request_empty() -> None:
 
 
 def test_record_round_trips_through_json() -> None:
-    record = RunRecord.capture(RunId("run-3"), 7, _config(), host_profile={"cpus": 16})
+    record = RunRecord.capture(
+        RunId("run-3"), 7, _config(), host_profile=fixtures.reference_host_profile()
+    )
     assert RunRecord.model_validate_json(record.model_dump_json()) == record
 
 
@@ -119,6 +123,26 @@ def test_record_reads_its_run_id_as_a_run_id() -> None:
 
 
 def test_two_captures_of_the_same_run_serialize_to_the_same_bytes() -> None:
-    a = RunRecord.capture(RunId("run-2"), 9, _config(), host_profile={"cpus": 16})
-    b = RunRecord.capture(RunId("run-2"), 9, _config(), host_profile={"cpus": 16})
+    a = RunRecord.capture(
+        RunId("run-2"), 9, _config(), host_profile=fixtures.reference_host_profile()
+    )
+    b = RunRecord.capture(
+        RunId("run-2"), 9, _config(), host_profile=fixtures.reference_host_profile()
+    )
     assert a.model_dump_json() == b.model_dump_json()
+
+
+def test_a_stored_host_profile_reads_back_as_a_host_profile() -> None:
+    record = RunRecord.capture(
+        RunId("run-4"), 1, _config(), host_profile=fixtures.reference_host_profile()
+    )
+    back = RunRecord.model_validate_json(record.model_dump_json())
+    assert isinstance(back.host_profile, HostProfile)
+    assert back.host_profile == fixtures.reference_host_profile()
+
+
+def test_a_record_refuses_a_host_profile_that_is_not_one() -> None:
+    data = RunRecord.capture(RunId("run-5"), 1, _config()).model_dump(mode="json")
+    data["host_profile"] = {"gpu": "RTX 5060"}
+    with pytest.raises(ValidationError, match="host_profile"):
+        RunRecord.from_json_data(data)

@@ -6,8 +6,8 @@ from typing import ClassVar, Self, cast
 
 from pydantic import BaseModel, JsonValue
 
-from orrery.common.core.contract import Contract
-from orrery.common.core.ids import RunId
+from orrery.common.contracts.host import HostProfile
+from orrery.common.core import Contract, RunId
 
 
 class SoftwareVersions(Contract):
@@ -42,21 +42,19 @@ class RunRecord(Contract):
     """The reproducibility record of one run, stored with its results.
 
     ``seed`` is the root seed of the run's ``Rng``. ``config`` is the full config the run
-    was given. The host profile and resolved request are JSON until their contracts
-    exist (CROSS-3, CROSS-7). A record holds mappings, so it is not hashable. The same
-    inputs serialize to the same bytes; mappings keep the order they were given in.
+    was given, and the host profile the host it ran on. The resolved request is JSON until
+    its contract exists (CROSS-7). A record holds mappings, so it is not hashable. The
+    same inputs serialize to the same bytes; mappings keep the order they were given in.
     """
 
     # JSON payloads, stored as given.
-    mutable_fields: ClassVar[frozenset[str]] = frozenset(
-        {"config", "host_profile", "resolved_request"}
-    )
+    mutable_fields: ClassVar[frozenset[str]] = frozenset({"config", "resolved_request"})
 
     run_id: RunId
     seed: int
     versions: SoftwareVersions
     config: JsonValue
-    host_profile: JsonValue = None
+    host_profile: HostProfile | None = None
     resolved_request: JsonValue = None
 
     @classmethod
@@ -66,12 +64,12 @@ class RunRecord(Contract):
         seed: int,
         config: BaseModel | JsonValue,
         *,
-        host_profile: BaseModel | JsonValue = None,
+        host_profile: HostProfile | None = None,
         resolved_request: BaseModel | JsonValue = None,
     ) -> Self:
         """A record of this run, with the software versions of the running interpreter.
 
-        ``config``, ``host_profile`` and ``resolved_request`` may be contracts; they are
+        ``config`` and ``resolved_request`` may be contracts; they are
         stored as their JSON form.
         """
         return cls(
@@ -79,7 +77,7 @@ class RunRecord(Contract):
             seed=seed,
             versions=SoftwareVersions.capture(),
             config=_as_json(config),
-            host_profile=_as_json(host_profile),
+            host_profile=host_profile,
             resolved_request=_as_json(resolved_request),
         )
 
