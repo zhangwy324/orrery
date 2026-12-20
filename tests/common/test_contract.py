@@ -1,4 +1,5 @@
 import collections
+import enum
 import json
 import math
 from collections.abc import Iterable, Mapping, MutableSequence, Sequence
@@ -128,6 +129,11 @@ def test_from_json_data_rejects_data_that_is_not_json(data: object) -> None:
         _Bag.from_json_data(data)  # pyright: ignore[reportArgumentType]
 
 
+class _Flag(enum.Flag):  # its members are iterable, but immutable
+    A = 1
+    B = 2
+
+
 class _Plain(BaseModel):  # not frozen: a field of this type could change in place
     v: int = 0
 
@@ -185,6 +191,9 @@ def test_a_contract_with_a_mutable_field_type_is_refused_when_defined(annotation
         Kind,
         Layer,
         _Tree,
+        _Flag,
+        range,
+        _Bag,  # a contract with mutable_fields: its exception carries over
         tuple[Annotated[int, list], ...],  # pydantic strips a top-level Annotated
         type[list],  # pyright: ignore[reportMissingTypeArgument]
     ],

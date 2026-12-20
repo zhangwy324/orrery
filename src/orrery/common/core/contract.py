@@ -1,6 +1,7 @@
 """The base class of every type that crosses a box boundary."""
 
 import collections.abc
+import enum
 import json
 import typing
 from typing import Any, ClassVar, Self
@@ -35,7 +36,14 @@ class Contract(BaseModel):
     (``SoftwareVersions.packages``), or a JSON payload stored as given
     (``RunRecord.config``).
     Such a field makes the contract unhashable unless the subclass defines ``__hash__``,
-    and must not be changed in place.
+    and must not be changed in place. A field holding another contract is accepted even if
+    that contract has ``mutable_fields``: the exception, and its reason, carry over (a
+    ``Value`` holds a ``Derivation``, whose ``inputs`` are one).
+
+    The check runs at definition and again once pydantic completes the model (for forward
+    references). When it fails on completion, the ``TypeError`` is raised on first use;
+    pydantic has already marked the model complete, so code that catches the error could
+    still use the class. Nothing should catch it.
     """
 
     mutable_fields: ClassVar[frozenset[str]] = frozenset()
@@ -91,9 +99,11 @@ _JSON: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
 
 # Anything iterable holds other values: lists, sets, frozensets (whose JSON order varies
 # between processes), dicts, deques, abstract collections, iterators, and models that are
-# not Contracts. Strings, bytes, tuples and Contracts are iterable but immutable.
+# not Contracts. Strings, bytes, tuples, ranges, enum members (a Flag is iterable) and
+# Contracts are iterable but immutable. A Contract field is accepted even when that
+# contract has mutable_fields: its own check, and its reasons, cover them.
 _MUTABLE = (collections.abc.Iterable,)
-_IMMUTABLE = (str, bytes, tuple, Contract)
+_IMMUTABLE = (str, bytes, tuple, range, enum.Enum, Contract)
 _ALIASES = (typing.TypeAliasType, typing_extensions.TypeAliasType)
 # Their arguments describe a class or a signature, not values a field holds.
 _NOT_HOLDERS = (type, collections.abc.Callable)  # pyright: ignore[reportUnknownMemberType]
