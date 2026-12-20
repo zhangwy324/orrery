@@ -144,10 +144,12 @@ def load_config[S: BaseModel](path: str | Path, schema: type[S]) -> S:
     ``gpus: yes`` and ``gpus: 010`` are errors. Plain scalars follow YAML 1.2.
 
     Raises ``ConfigError`` naming the file and each problem: a missing or unreadable file,
-    text that is not UTF-8, invalid YAML, a repeated or unhashable key, a document that is
-    not a mapping, data JSON cannot hold (a non-string key, an explicitly tagged date,
-    binary or set, a value that contains itself), or fields that fail the schema (each
-    given by its dotted location).
+    text that is not UTF-8, a raw U+0085, U+2028 or U+2029 (YAML 1.1 line breaks, which
+    PyYAML would read as breaks even inside a quoted string; write ``\\N``, ``\\L`` or
+    ``\\P`` instead), invalid YAML, a repeated or unhashable key, a document that is not a
+    mapping, data JSON cannot hold (a non-string key, an explicitly tagged date, binary or
+    set, a value that contains itself), or fields that fail the schema (each given by its
+    dotted location).
     """
     path = Path(path)
     try:
@@ -156,6 +158,8 @@ def load_config[S: BaseModel](path: str | Path, schema: type[S]) -> S:
         raise ConfigError(path, [f"cannot read: {e.strerror or e}"]) from e
     except UnicodeDecodeError as e:
         raise ConfigError(path, [f"not UTF-8 text: {e.reason} at byte {e.start}"]) from e
+    if found := _YAML11_BREAK.search(text):
+        raise ConfigError(path, [_describe_break(text, found.start())])
     try:
         data = yaml.load(text, Loader=_UniqueKeyLoader)
     except yaml.YAMLError as e:
@@ -171,6 +175,25 @@ def load_config[S: BaseModel](path: str | Path, schema: type[S]) -> S:
         return schema.model_validate_json(text, strict=True)
     except ValidationError as e:
         raise ConfigError(path, [_describe(error) for error in e.errors()]) from e
+
+
+# Line breaks in YAML 1.1 only. PyYAML breaks lines at them even inside a quoted string or a
+# comment, so text holding one would load changed; the escapes \N, \L and \P still work.
+_YAML11_BREAKS = {"\x85": ("NEL", "\\N"), "\u2028": ("LS", "\\L"), "\u2029": ("PS", "\\P")}
+_YAML11_BREAK = re.compile(f"[{''.join(_YAML11_BREAKS)}]")
+
+
+def _describe_break(text: str, at: int) -> str:
+    char = text[at]
+    name, escape = _YAML11_BREAKS[char]
+    line = text.count("\n", 0, at) + 1
+    line_start = text.rfind("\n", 0, at) + 1
+    if line_start == 0 and text.startswith("\ufeff"):  # a byte order mark is not a column
+        line_start = 1
+    return (
+        f"line {line}, column {at - line_start + 1}: U+{ord(char):04X} ({name}) would be read "
+        f"as a line break; remove it, or write the escape {escape} in a double-quoted string"
+    )
 
 
 class _NotJson(Exception):
