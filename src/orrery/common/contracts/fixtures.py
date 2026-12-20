@@ -321,7 +321,7 @@ def large_dense_preset() -> Preset:
     """The large dense model on the multi-rack cluster for 15T tokens, under an example plan.
 
     TP 8 within a node, PP 4 and DP 4 fill the 128 GPUs; the batch is 2048 sequences of
-    8192 tokens (about 16M tokens a step).
+    8192 tokens, the model's full context (about 16M tokens a step).
     """
     return Preset(
         name="large-dense-multi-rack",
@@ -342,6 +342,7 @@ def large_dense_preset() -> Preset:
             sequence_parallel=True,
             micro_batch_size=1,
             global_batch_size=2048,
+            seq_length=8192,
         ),
         plan_source=_ILLUSTRATIVE,
     )
