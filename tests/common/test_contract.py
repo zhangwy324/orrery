@@ -131,6 +131,16 @@ def test_contract_requires_an_enum_member_in_python() -> None:
         Layer(width=8, kind="moe")  # pyright: ignore[reportArgumentType]
 
 
+def test_a_nested_contract_given_as_a_dict_in_python_is_parsed_strictly() -> None:
+    layers: Any = ({"width": 8, "kind": Kind.MOE}, Layer(width=16))  # pyright refuses a dict
+    sample = Sample(name="x", layers=layers)
+    assert sample.layers == (Layer(width=8, kind=Kind.MOE), Layer(width=16))
+    assert Sample.model_validate({"name": "x", "layers": layers}) == sample
+    for bad in ({"width": "8"}, {"width": 8, "kind": "moe"}, {"width": 8, "depth": 1}):
+        with pytest.raises(ValidationError, match=r"layers\.0\."):
+            Sample(name="x", layers=(bad,))  # pyright: ignore[reportArgumentType]
+
+
 def test_from_json_data_parses_decoded_json_strictly() -> None:
     data: JsonValue = {"name": "x", "layers": [{"width": 8, "kind": "moe"}]}
     assert Sample.from_json_data(data).layers == (Layer(width=8, kind=Kind.MOE),)

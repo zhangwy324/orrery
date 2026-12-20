@@ -17,6 +17,7 @@ from orrery.common import Dimension, Unit, UnitError, convert
         (1.0, Unit.GB, Unit.MB, 1000.0),
         (400.0, Unit.GBIT_PER_S, Unit.GB_PER_S, 50.0),
         (989.0, Unit.TFLOP_PER_S, Unit.PFLOP_PER_S, 0.989),
+        (1979.0, Unit.TOP_PER_S, Unit.OP_PER_S, 1.979e15),
         (3.0, Unit.EFLOP, Unit.FLOP, 3e18),
         (45.0, Unit.PERCENT, Unit.ONE, 0.45),
     ],
@@ -46,6 +47,19 @@ def test_convert_rejects_a_rate_for_its_amount() -> None:
         convert(1.0, Unit.FLOP_PER_S, Unit.FLOP)
 
 
+@pytest.mark.parametrize(
+    ("from_unit", "to_unit"),
+    [
+        (Unit.TOP_PER_S, Unit.TFLOP_PER_S),
+        (Unit.TFLOP_PER_S, Unit.TOP_PER_S),
+        (Unit.OP_PER_S, Unit.FLOP_PER_S),
+    ],
+)
+def test_integer_ops_and_flops_per_second_do_not_convert(from_unit: Unit, to_unit: Unit) -> None:
+    with pytest.raises(UnitError, match="op_rate"):
+        convert(1.0, from_unit, to_unit)
+
+
 def test_a_unit_parses_from_its_symbol() -> None:
     assert Unit("GB/s") is Unit.GB_PER_S
     assert Unit("%") is Unit.PERCENT
@@ -62,6 +76,7 @@ def test_a_unit_names_what_it_measures() -> None:
     assert Unit.MS.dimension is Dimension.TIME
     assert Unit.MIB.dimension is Dimension.DATA
     assert Unit.TOKENS_PER_S.dimension is Dimension.TOKEN_RATE
+    assert Unit("TOP/s").dimension is Dimension.OP_RATE
 
 
 def test_every_dimension_has_units_and_one_base_unit() -> None:

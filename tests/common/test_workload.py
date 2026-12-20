@@ -20,6 +20,10 @@ def test_precisions_are_named_as_datasheets_name_them() -> None:
     assert {p.value for p in Precision} == {"fp32", "tf32", "bf16", "fp16", "fp8", "fp4", "int8"}
 
 
+def test_only_int8_is_an_integer_precision() -> None:
+    assert [p for p in Precision if p.is_integer] == [Precision.INT8]
+
+
 @pytest.mark.parametrize("ref", ["models.tiny:build", "a:b", "pkg.sub_mod.m2:make_model"])
 def test_a_factory_reference_is_module_colon_function(ref: str) -> None:
     assert FactoryRef(ref) == ref
