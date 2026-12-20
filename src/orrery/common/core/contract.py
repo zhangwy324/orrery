@@ -26,11 +26,14 @@ class Contract(BaseModel):
     lists, so an instance cannot change in place and stays hashable; no sets, whose JSON
     order varies between processes, so the same contract would not serialize to the same
     bytes (NFR-1); no mappings. A field typed ``list``, ``set``, ``frozenset``, ``dict``,
-    a mutable or abstract collection, or ``JsonValue`` raises ``TypeError`` at import.
+    an iterator, any other iterable but a tuple, ``str`` or ``bytes``, a pydantic model that
+    is not a Contract, or ``JsonValue`` raises ``TypeError`` at import.
 
-    The one exception is a field named in ``mutable_fields``, which a subclass sets with a
-    comment saying why the field is safe: either a mapping it keeps sorted and hashes
-    itself (``Derivation.inputs``), or a JSON payload stored as given (``RunRecord.config``).
+    The one exception is a field named in ``mutable_fields``, a frozenset the subclass sets
+    with a comment saying why the field is safe: a mapping it keeps sorted and hashes
+    itself (``Derivation.inputs``), a mapping sorted when captured
+    (``SoftwareVersions.packages``), or a JSON payload stored as given
+    (``RunRecord.config``).
     Such a field makes the contract unhashable unless the subclass defines ``__hash__``,
     and must not be changed in place.
     """
@@ -47,13 +50,25 @@ class Contract(BaseModel):
     @classmethod
     def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
         super().__pydantic_init_subclass__(**kwargs)
+        cls._check_field_types()
+
+    @classmethod
+    def __pydantic_on_complete__(cls) -> None:
+        # Again once forward references are resolved, which may be after definition.
+        super().__pydantic_on_complete__()
+        cls._check_field_types()
+
+    @classmethod
+    def _check_field_types(cls) -> None:
+        if not isinstance(cls.mutable_fields, frozenset):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise TypeError(f"{cls.__name__}.mutable_fields must be a frozenset of field names")
         unknown = cls.mutable_fields - set(cls.model_fields)
         if unknown:
             raise TypeError(f"{cls.__name__}.mutable_fields names no field: {sorted(unknown)}")
         for name, field in cls.model_fields.items():
             if name in cls.mutable_fields:
                 continue
-            found = _mutable_part(field.annotation)
+            found = _mutable_part(field.annotation, frozenset())
             if found is not None:
                 raise TypeError(
                     f"{cls.__name__}.{name} has the mutable type {found}: use a tuple, "
@@ -74,29 +89,43 @@ class Contract(BaseModel):
 _JSON: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
 
 
-# Every list, set, frozenset, dict and deque is one of these. A Sequence is refused too:
-# pydantic keeps a list given for one. A frozenset's JSON order varies between processes.
-_MUTABLE = (collections.abc.Sequence, collections.abc.Set, collections.abc.Mapping)
-_IMMUTABLE = (str, bytes, tuple)  # Sequences, but immutable
+# Anything iterable holds other values: lists, sets, frozensets (whose JSON order varies
+# between processes), dicts, deques, abstract collections, iterators, and models that are
+# not Contracts. Strings, bytes, tuples and Contracts are iterable but immutable.
+_MUTABLE = (collections.abc.Iterable,)
+_IMMUTABLE = (str, bytes, tuple, Contract)
 _ALIASES = (typing.TypeAliasType, typing_extensions.TypeAliasType)
+# Their arguments describe a class or a signature, not values a field holds.
+_NOT_HOLDERS = (type, collections.abc.Callable)  # pyright: ignore[reportUnknownMemberType]
 
 
-def _mutable_part(annotation: Any) -> str | None:
+def _mutable_part(annotation: Any, aliases: frozenset[int]) -> str | None:
     """The first mutable type inside ``annotation``, named for an error, or None.
 
-    Unions, ``Annotated``, tuples and type aliases are searched; a forward reference that
-    is still a string cannot be, and is skipped (``JsonValue`` refers to itself that way).
+    Unions, ``Annotated``, tuples, type aliases (recursive ones included) and ``NewType``s
+    are searched. A forward reference not yet resolved is skipped here and checked once
+    the model is complete.
     """
     if isinstance(annotation, _ALIASES):
-        return _mutable_part(annotation.__value__)
+        if id(annotation) in aliases:  # a recursive alias, already being searched
+            return None
+        return _mutable_part(annotation.__value__, aliases | {id(annotation)})
+    if isinstance(annotation, typing.NewType):
+        return _mutable_part(annotation.__supertype__, aliases)
     origin = typing.get_origin(annotation)
     if origin is typing.Annotated:
-        return _mutable_part(typing.get_args(annotation)[0])
+        return _mutable_part(typing.get_args(annotation)[0], aliases)
+    if isinstance(origin, _ALIASES):  # a generic alias, such as GA[int] for type GA[T] = ...
+        found = _mutable_part(origin, aliases)
+        if found is not None:
+            return str(annotation)
+    if origin in _NOT_HOLDERS:
+        return None
     base = origin if origin is not None else annotation
     if isinstance(base, type) and issubclass(base, _MUTABLE) and not issubclass(base, _IMMUTABLE):
         return str(annotation)
     for arg in typing.get_args(annotation):
-        found = _mutable_part(arg)
+        found = _mutable_part(arg, aliases)
         if found is not None:
             return found
     return None

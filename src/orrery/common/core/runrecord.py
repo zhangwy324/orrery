@@ -13,7 +13,7 @@ from orrery.common.core.ids import RunId
 class SoftwareVersions(Contract):
     """The software a run used: Orrery, Python, the platform and every installed package."""
 
-    # packages is a mapping kept sorted by name (capture sorts it), not changed in place.
+    # packages is a mapping sorted by name when captured, not changed in place.
     mutable_fields: ClassVar[frozenset[str]] = frozenset({"packages"})
 
     orrery: str
