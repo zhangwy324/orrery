@@ -8,10 +8,14 @@ from orrery.common import (
     Calibration,
     Contract,
     Derivation,
+    FrozenMap,
     KnobRole,
     NonBlank,
     Placement,
+    Provenance,
     ScalingKnob,
+    Unit,
+    Value,
     fixtures,
 )
 
@@ -21,7 +25,8 @@ def _present[T](value: T | None) -> T:
     return value
 
 
-# Every name and source field of every contract, with a valid instance holding it.
+# Every name, source and optional version field of every contract, with a valid instance
+# holding it.
 _CASES: list[tuple[Contract, str]] = [
     (fixtures.h100_accelerator(), "name"),
     (_present(fixtures.dgx_h100_node().intra_node_link), "name"),
@@ -31,8 +36,11 @@ _CASES: list[tuple[Contract, str]] = [
     (fixtures.multi_rack_cluster(), "name"),
     (Placement(cluster="c", nodes=(0,), accelerators_per_node=1), "cluster"),
     (_present(fixtures.desktop_host_profile().accelerator), "name"),
+    (_present(fixtures.desktop_host_profile().accelerator), "driver_version"),
+    (_present(fixtures.desktop_host_profile().accelerator), "cuda_version"),
     (fixtures.desktop_host_profile(), "cpu"),
     (fixtures.desktop_host_profile(), "os"),
+    (fixtures.desktop_host_profile(), "torch_version"),
     (Calibration(accelerator="gpu", source="a run"), "accelerator"),
     (Calibration(accelerator="gpu", source="a run"), "source"),
     (fixtures.large_dense_preset(), "name"),
@@ -44,14 +52,11 @@ _CASES: list[tuple[Contract, str]] = [
     (Derivation(formula="a + b", source="a citation"), "source"),
 ]
 
-# Fields holding a plain str that are versions, not names or sources.
+# Fields holding a plain str: the run record's software versions.
 _NOT_NAMES = {
     ("SoftwareVersions", "orrery"),
     ("SoftwareVersions", "python"),
     ("SoftwareVersions", "platform"),
-    ("HostAccelerator", "driver_version"),
-    ("HostAccelerator", "cuda_version"),
-    ("HostProfile", "torch_version"),
     ("SoftwareVersions", "packages"),  # package names to their versions
 }
 
@@ -62,7 +67,7 @@ _BLANKS = ["", " ", "\t\n", "\u00a0", "\u3000", "\u0085", "\u2028 \u2029"]
 @pytest.mark.parametrize(
     ("contract", "field"), _CASES, ids=[f"{type(c).__name__}.{f}" for c, f in _CASES]
 )
-def test_a_name_or_source_field_refuses_a_blank_string(
+def test_a_name_source_or_optional_version_field_refuses_a_blank_string(
     contract: Contract, field: str, blank: str
 ) -> None:
     data = contract.model_dump(mode="json")
@@ -120,6 +125,42 @@ def test_derivation_source_may_still_be_absent() -> None:
     assert Derivation(formula="a + b").source is None
     data: JsonValue = {"formula": "a + b", "source": None}
     assert Derivation.from_json_data(data).source is None
+
+
+def test_optional_versions_may_still_be_absent() -> None:
+    profile = fixtures.desktop_host_profile()
+    accelerator = _present(profile.accelerator)
+    bare = accelerator.model_copy(update={"driver_version": None, "cuda_version": None})
+    data = profile.model_copy(update={"accelerator": bare, "torch_version": None}).model_dump(
+        mode="json"
+    )
+    back = type(profile).from_json_data(data)
+    assert back.torch_version is None
+    assert _present(back.accelerator).driver_version is None
+    assert _present(back.accelerator).cuda_version is None
+
+
+_ONE = Value(magnitude=1.0, unit=Unit.S, provenance=Provenance.MODELED)
+
+
+@pytest.mark.parametrize("blank", _BLANKS, ids=ascii)
+def test_a_derivation_refuses_a_blank_input_name(blank: str) -> None:
+    with pytest.raises(ValidationError, match=r"inputs\n.*input name .* is blank"):
+        Derivation(formula="x", inputs=FrozenMap({"x": _ONE, blank: _ONE}))
+
+
+@pytest.mark.parametrize("blank", _BLANKS, ids=ascii)
+def test_a_derivation_refuses_a_blank_input_name_when_read(blank: str) -> None:
+    one: JsonValue = _ONE.model_dump(mode="json")
+    Derivation.from_json_data({"formula": "x", "inputs": {"x": one}})  # valid as it stands
+    with pytest.raises(ValidationError) as caught:
+        Derivation.from_json_data({"formula": "x", "inputs": {"x": one, blank: one}})
+    assert [error["loc"] for error in caught.value.errors()] == [("inputs",)]
+
+
+def test_a_derivation_keeps_an_input_name_with_surrounding_whitespace() -> None:
+    derivation = Derivation(formula="x", inputs=FrozenMap({" x ": _ONE}))
+    assert list(derivation.inputs) == [" x "]
 
 
 def test_a_name_field_writes_min_length_into_its_json_schema() -> None:
