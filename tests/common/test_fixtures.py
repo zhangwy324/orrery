@@ -132,7 +132,7 @@ def test_the_desktop_tensor_peaks_scale_the_blackwell_rates_per_sm() -> None:
     # 2048 INT8 ops per SM per cycle: the RTX 5070's 246.9 dense TOPS / (48 SMs * 2.512 GHz).
     assert (int8.unit, int8.magnitude) == (Unit.TOP_PER_S, pytest.approx(153.6))
     assert int8.derivation is not None and int8.derivation.source is not None
-    assert "op_per_sm_cycle = round(rtx5070_dense" in int8.derivation.formula
+    assert int8.derivation.formula.startswith("cuda_cores / 128 * op_per_sm_cycle *")
     assert "INT8 246.9 TOPS dense" in int8.derivation.source
 
 
