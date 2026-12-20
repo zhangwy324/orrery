@@ -1,5 +1,7 @@
 import importlib.metadata
 import platform
+import sys
+import warnings
 from pathlib import Path
 
 import pytest
@@ -14,6 +16,7 @@ from orrery.common import (
     Rng,
     RunId,
     RunRecord,
+    SoftwareVersions,
     Unit,
     Value,
     fixtures,
@@ -46,6 +49,64 @@ def test_capture_records_the_seed_config_and_software_versions() -> None:
     assert record.versions.platform == platform.platform()
     assert record.versions.packages["pydantic"] == importlib.metadata.version("pydantic")
     assert list(record.versions.packages) == sorted(record.versions.packages)
+
+
+def _install(site: Path, folder: str, metadata: str) -> None:
+    """A distribution's metadata on disk, as an installer leaves it."""
+    dist_info = site / f"{folder}.dist-info"
+    dist_info.mkdir(parents=True)
+    (dist_info / "METADATA").write_text(f"Metadata-Version: 2.1\n{metadata}", encoding="utf-8")
+
+
+def test_capture_skips_a_distribution_whose_metadata_has_no_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install(tmp_path, "half_removed-1.0", "Version: 9.9.1\n")  # no Name field
+    monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        versions = SoftwareVersions.capture()
+    assert "9.9.1" not in versions.packages.values()
+    assert versions.packages["pydantic"] == importlib.metadata.version("pydantic")
+
+
+def test_capture_skips_a_distribution_whose_metadata_has_no_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install(tmp_path, "orrery_no_version_test", "Name: orrery-no-version-test\n")
+    monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        versions = SoftwareVersions.capture()
+    assert "orrery-no-version-test" not in versions.packages
+    assert versions.packages["pydantic"] == importlib.metadata.version("pydantic")
+
+
+def test_capture_keeps_the_first_copy_of_a_package_on_the_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = tmp_path / "first", tmp_path / "second"
+    _install(first, "orrery_shadow_test-1.0", "Name: orrery-shadow-test\nVersion: 1.0\n")
+    _install(second, "orrery_shadow_test-2.0", "Name: orrery-shadow-test\nVersion: 2.0\n")
+    monkeypatch.setattr(sys, "path", [str(first), str(second), *sys.path])
+    assert SoftwareVersions.capture().packages["orrery-shadow-test"] == "1.0"
+
+
+@pytest.mark.parametrize(
+    "shadowed",
+    ["orrery_shadow.test", "Orrery-Shadow-Test"],  # differs in case only, separators only
+)
+def test_capture_treats_names_that_normalize_alike_as_one_package(
+    shadowed: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = tmp_path / "first", tmp_path / "second"
+    _install(first, "orrery_shadow_test-1.0", "Name: Orrery_Shadow.Test\nVersion: 1.0\n")
+    _install(second, "orrery_shadow_test-2.0", f"Name: {shadowed}\nVersion: 2.0\n")
+    monkeypatch.setattr(sys, "path", [str(first), str(second), *sys.path])
+    packages = SoftwareVersions.capture().packages
+    assert packages["Orrery_Shadow.Test"] == "1.0"  # recorded as written, not normalized
+    assert shadowed not in packages
+    assert "orrery-shadow-test" not in packages
 
 
 def test_capture_stores_the_host_profile_and_the_resolved_request() -> None:
