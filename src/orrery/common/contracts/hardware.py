@@ -19,14 +19,20 @@ def check_measure(value: Value, dimension: Dimension, what: str) -> None:
 
 
 class PeakCompute(Contract):
-    """An accelerator's dense (not sparse) peak throughput at one precision (PRD §6.2)."""
+    """An accelerator's dense (not sparse) peak throughput at one precision (PRD §6.2).
+
+    An integer precision's rate is integer operations per second (``TOP/s``); a
+    floating-point one's is FLOP per second.
+    """
 
     precision: Precision
     rate: Value
 
     @model_validator(mode="after")
     def _a_rate(self) -> Self:
-        check_measure(self.rate, Dimension.COMPUTE_RATE, "peak compute")
+        integer = self.precision is Precision.INT8
+        dimension = Dimension.OP_RATE if integer else Dimension.COMPUTE_RATE
+        check_measure(self.rate, dimension, f"{self.precision} peak compute")
         return self
 
 

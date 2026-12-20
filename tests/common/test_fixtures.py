@@ -99,13 +99,12 @@ def test_every_fixture_hardware_number_is_assumed_with_a_source_and_formula(
         assert value.derivation.formula
 
 
-def test_the_desktop_gpu_has_a_cited_peak_for_each_float_precision_the_host_runs() -> None:
+def test_the_desktop_gpu_has_a_cited_peak_for_each_precision_the_host_runs() -> None:
     gpu = fixtures.desktop_cluster().node.accelerator
     host = fixtures.desktop_host_profile().accelerator
     assert host is not None
-    floats = [p for p in host.precisions if p is not Precision.INT8]
-    assert len(floats) == 6
-    for precision in floats:
+    assert len(host.precisions) == 7
+    for precision in host.precisions:
         peak = gpu.peak(precision)
         assert peak is not None, precision
         assert peak.provenance is Provenance.ASSUMED
@@ -128,6 +127,10 @@ def test_the_desktop_tensor_peaks_scale_the_blackwell_rates_per_sm() -> None:
         peak = gpu.peak(precision)
         assert peak is not None, precision
         assert peak.to(Unit.TFLOP_PER_S).magnitude == pytest.approx(tflops), precision
+    int8 = gpu.peak(Precision.INT8)
+    assert int8 is not None
+    # 2048 INT8 ops per SM per cycle: the RTX 5070's 246.9 dense TOPS / (48 SMs * 2.512 GHz).
+    assert int8.to(Unit.TOP_PER_S).magnitude == pytest.approx(153.6)
 
 
 def test_fixture_numbers_follow_their_datasheets() -> None:
@@ -139,6 +142,11 @@ def test_fixture_numbers_follow_their_datasheets() -> None:
     fp32 = h100.peak(Precision.FP32)
     assert fp32 is not None and fp32.derivation is not None
     assert (fp32.magnitude, fp32.derivation.formula) == (67, "datasheet value")
+    int8 = h100.peak(Precision.INT8)
+    assert int8 is not None and int8.derivation is not None
+    assert (int8.unit, int8.magnitude) == (Unit.TOP_PER_S, 1979)
+    assert int8.derivation.formula == "with_sparsity / 2"
+    assert int8.derivation.source is not None and "3958" in int8.derivation.source
     host = fixtures.desktop_cluster().node.accelerator
     assert host.memory_bandwidth.to(Unit.GB_PER_S).magnitude == 448
     host_fp32 = host.peak(Precision.FP32)
