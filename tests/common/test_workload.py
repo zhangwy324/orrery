@@ -126,7 +126,7 @@ def test_a_model_spec_of_unknown_kind_is_refused() -> None:
 
 
 def _plan(**fields: object) -> ParallelPlan:
-    base: dict[str, object] = {"micro_batch_size": 1, "global_batch_size": 8}
+    base: dict[str, object] = {"micro_batch_size": 1, "global_batch_size": 8, "seq_length": 4096}
     return ParallelPlan.model_validate({**base, **fields})
 
 
@@ -142,11 +142,13 @@ def test_a_plan_counts_its_devices_and_accumulation_steps() -> None:
         zero_stage=1,
         micro_batch_size=2,
         global_batch_size=1024,
+        seq_length=8192,
         recompute_granularity=Recompute.SELECTIVE,
         precision=Precision.FP8,
     )
     assert plan.world_size == 8 * 4 * 2 * 16
     assert plan.gradient_accumulation_steps == 1024 // (2 * 16)
+    assert plan.tokens_per_step == 1024 * 8192
     check_round_trip(plan)
 
 
@@ -176,11 +178,43 @@ def test_a_plan_defaults_to_one_device_in_bf16() -> None:
         ),
         ({"tensor_model_parallel_size": 0}, "tensor_model_parallel_size"),
         ({"micro_batch_size": 0}, "micro_batch_size"),
+        ({"seq_length": 0}, "seq_length"),
+        ({"context_parallel_size": 3}, "does not split over 3 context-parallel ranks"),
+        (
+            {"seq_length": 4098, "tensor_model_parallel_size": 4, "sequence_parallel": True},
+            "4098 tokens do not split over 4 tensor-parallel ranks",
+        ),
+        (
+            {
+                "seq_length": 4096,
+                "context_parallel_size": 2048,
+                "tensor_model_parallel_size": 4,
+                "sequence_parallel": True,
+            },
+            "2 tokens do not split over 4 tensor-parallel ranks",
+        ),
     ],
 )
 def test_an_inconsistent_plan_is_refused(fields: dict[str, object], problem: str) -> None:
     with pytest.raises(ValidationError, match=problem):
         _plan(**fields)
+
+
+def test_a_plan_needs_a_sequence_length() -> None:
+    with pytest.raises(ValidationError, match="seq_length"):
+        ParallelPlan(micro_batch_size=1, global_batch_size=8)  # pyright: ignore[reportCallIssue]
+
+
+def test_a_sequence_splits_over_context_ranks_then_tensor_ranks() -> None:
+    plan = _plan(
+        seq_length=4096,
+        context_parallel_size=4,
+        tensor_model_parallel_size=8,
+        sequence_parallel=True,
+    )
+    assert plan.tokens_per_step == 8 * 4096
+    # Without sequence parallelism, the tensor ranks each hold the whole sequence.
+    assert _plan(seq_length=4097, tensor_model_parallel_size=2).seq_length == 4097
 
 
 def test_experts_may_be_spread_over_data_and_context_ranks() -> None:
@@ -191,11 +225,12 @@ def test_experts_may_be_spread_over_data_and_context_ranks() -> None:
 def test_a_plan_is_read_from_json_strictly() -> None:
     with pytest.raises(ValidationError, match="tensor_model_parallel_size"):
         ParallelPlan.model_validate_json(
-            '{"tensor_model_parallel_size": "8", "micro_batch_size": 1, "global_batch_size": 8}'
+            '{"tensor_model_parallel_size": "8", "micro_batch_size": 1, "global_batch_size": 8,'
+            ' "seq_length": 4096}'
         )
     plan = ParallelPlan.model_validate_json(
-        '{"micro_batch_size": 1, "global_batch_size": 8, "recompute_granularity": "full",'
-        ' "precision": "fp16"}'
+        '{"micro_batch_size": 1, "global_batch_size": 8, "seq_length": 4096,'
+        ' "recompute_granularity": "full", "precision": "fp16"}'
     )
     assert (plan.recompute_granularity, plan.precision) == (Recompute.FULL, Precision.FP16)
 

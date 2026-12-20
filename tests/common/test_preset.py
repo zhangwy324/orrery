@@ -3,9 +3,13 @@ from pydantic import ValidationError
 
 from orrery.common import (
     Derivation,
+    FactoryModel,
+    HuggingFaceModel,
+    KnobRole,
     ParallelPlan,
     Preset,
     Provenance,
+    ScalingKnob,
     Unit,
     Value,
     check_round_trip,
@@ -35,11 +39,14 @@ def test_the_preset_fixture_is_self_contained_and_round_trips() -> None:
     assert tokens.provenance is Provenance.ASSUMED
     assert tokens.derivation is not None
     assert tokens.derivation.source
+    assert plan.tokens_per_step == 2048 * 8192
     check_round_trip(preset)
 
 
 def test_a_plan_may_use_part_of_the_cluster() -> None:
-    plan = ParallelPlan(data_parallel_size=8, micro_batch_size=1, global_batch_size=8)
+    plan = ParallelPlan(
+        data_parallel_size=8, micro_batch_size=1, global_batch_size=8, seq_length=8192
+    )
     assert _preset(plan=plan).plan.world_size == 8
 
 
@@ -49,6 +56,7 @@ def test_a_plan_larger_than_the_cluster_is_refused() -> None:
         data_parallel_size=32,
         micro_batch_size=1,
         global_batch_size=32,
+        seq_length=8192,
     )
     with pytest.raises(ValidationError, match="needs 256 accelerators, but the cluster has 128"):
         _preset(plan=plan)
@@ -74,3 +82,40 @@ def test_training_tokens_are_tokens_with_a_source() -> None:
 def test_every_part_names_its_source(field: str) -> None:
     with pytest.raises(ValidationError, match=field):
         _preset(**{field: ""})
+
+
+def _with_seq_length(seq_length: int) -> ParallelPlan:
+    return fixtures.large_dense_preset().plan.model_copy(update={"seq_length": seq_length})
+
+
+def test_a_sequence_longer_than_the_models_context_is_refused() -> None:
+    assert _preset(plan=_with_seq_length(4096)).plan.tokens_per_step == 2048 * 4096
+    plan = ParallelPlan.model_validate_json(_with_seq_length(16384).model_dump_json())
+    with pytest.raises(ValidationError, match="16384 exceeds the model's maximum of 8192"):
+        _preset(plan=plan)
+
+
+def _factory(knobs: tuple[ScalingKnob, ...]) -> FactoryModel:
+    return FactoryModel(
+        factory="my_models.dense:build",  # pyright: ignore[reportArgumentType]
+        config={"width": 1024, "context": 2048},
+        scaling_knobs=knobs,
+    )
+
+
+def test_a_factory_models_context_knob_bounds_the_sequence() -> None:
+    context = ScalingKnob(role=KnobRole.CONTEXT, key="context")
+    width = ScalingKnob(role=KnobRole.WIDTH, key="width")
+    with pytest.raises(ValidationError, match="8192 exceeds the model's maximum of 2048"):
+        _preset(model=_factory((width, context)))
+    # Without a context knob the contract states no maximum, so none is checked.
+    assert _preset(model=_factory((width,))).plan.seq_length == 8192
+
+
+def test_a_model_given_by_id_states_no_maximum_context() -> None:
+    plan = ParallelPlan.model_validate_json(_with_seq_length(1 << 20).model_dump_json())
+    by_id = HuggingFaceModel.model_validate_json('{"model_id": "meta-llama/Meta-Llama-3-70B"}')
+    assert _preset(model=by_id, plan=plan).plan.seq_length == 1 << 20
+    for config in ({"model_type": "llama"}, {"max_position_embeddings": True}):
+        model = HuggingFaceModel(config=config)
+        assert _preset(model=model, plan=plan).plan.seq_length == 1 << 20

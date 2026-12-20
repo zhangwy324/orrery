@@ -5,8 +5,27 @@ from typing import ClassVar, Self
 from pydantic import Field, model_validator
 
 from orrery.common.contracts.hardware import ClusterSpec, check_measure
-from orrery.common.contracts.workload import ModelSpec, ParallelPlan
+from orrery.common.contracts.workload import (
+    FactoryModel,
+    HuggingFaceModel,
+    KnobRole,
+    ModelSpec,
+    ParallelPlan,
+)
 from orrery.common.core import Contract, Dimension, Provenance, Value
+
+
+def _max_context(model: ModelSpec) -> int | None:
+    """The longest sequence the model's contract states it takes, or None if it states none."""
+    match model:
+        case HuggingFaceModel(config=dict() as config):
+            value = config.get("max_position_embeddings")
+        case FactoryModel(config=dict() as config, scaling_knobs=knobs):
+            keys = [knob.key for knob in knobs if knob.role is KnobRole.CONTEXT]
+            value = config.get(keys[0]) if keys else None
+        case _:
+            value = None
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 class Preset(Contract):
@@ -15,8 +34,11 @@ class Preset(Contract):
     Each part names where it came from: ``model_source``, ``cluster_source`` and
     ``plan_source``, and ``training_tokens`` through its own derivation; the tokens come
     from a catalogue or the user, so are Assumed. The plan is no larger than the cluster:
-    its world size is at most the cluster's accelerator count. Whether it really fits (TP
-    within a node, layers per stage, memory) is the performance model's call.
+    its world size is at most the cluster's accelerator count, and its sequence length at
+    most the model's maximum where the model states one (a Hugging Face config's
+    ``max_position_embeddings``, or a factory config's value under its context knob).
+    Whether it really fits (TP within a node, layers per stage, memory) is the performance
+    model's call.
     """
 
     __hash__: ClassVar[None]  # for pyright: its model may be unhashable (T21-D3)
@@ -41,5 +63,11 @@ class Preset(Contract):
             raise ValueError(
                 f"the plan needs {self.plan.world_size} accelerators, but the cluster has "
                 f"{self.cluster.accelerator_count}"
+            )
+        max_context = _max_context(self.model)
+        if max_context is not None and self.plan.seq_length > max_context:
+            raise ValueError(
+                f"the plan's sequence length {self.plan.seq_length} exceeds the model's "
+                f"maximum of {max_context}"
             )
         return self
