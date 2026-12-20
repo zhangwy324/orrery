@@ -2,11 +2,12 @@
 
 import math
 from enum import StrEnum
-from typing import ClassVar, Self
+from typing import Self
 
 from pydantic import Field, PrivateAttr, field_validator, model_validator
 
 from orrery.common.core.contract import Contract
+from orrery.common.core.frozenmap import FrozenMap
 from orrery.common.core.units import Unit, convert
 
 
@@ -33,22 +34,14 @@ class Derivation(Contract):
     ``formula`` is written for a reader, in terms of the input names
     (``"compute + communication + bubble"``). ``source`` names what the number rests on
     when that is not another Value: a citation, a calibration run, a catalogue entry.
-    Inputs are kept sorted by name, so equal derivations serialize to the same bytes, and
-    must not be changed in place. Derivations nest at most ``MAX_DERIVATION_DEPTH`` deep.
+    ``inputs`` is a ``FrozenMap``, sorted by name, so equal derivations serialize to the
+    same bytes, and read-only. Derivations nest at most ``MAX_DERIVATION_DEPTH`` deep.
     """
 
-    # inputs is sorted by name and hashed by __hash__ (T7-D17).
-    mutable_fields: ClassVar[frozenset[str]] = frozenset({"inputs"})
-
     formula: str
-    inputs: dict[str, "Value"] = Field(default_factory=dict[str, "Value"])
+    inputs: FrozenMap["Value"] = FrozenMap()
     source: str | None = None
     _depth: int = PrivateAttr(default=1)
-
-    @field_validator("inputs")
-    @classmethod
-    def _sorted_inputs(cls, inputs: dict[str, "Value"]) -> dict[str, "Value"]:
-        return dict(sorted(inputs.items(), key=lambda item: item[0]))
 
     @model_validator(mode="after")
     def _limit_depth(self) -> Self:
@@ -58,9 +51,6 @@ class Derivation(Contract):
         if self._depth > MAX_DERIVATION_DEPTH:
             raise ValueError(f"derivations nest more than {MAX_DERIVATION_DEPTH} deep")
         return self
-
-    def __hash__(self) -> int:
-        return hash((self.formula, tuple(self.inputs.items()), self.source))
 
 
 class Value(Contract):

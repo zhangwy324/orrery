@@ -1,4 +1,5 @@
 import math
+import pickle
 
 import pytest
 from pydantic import JsonValue, ValidationError
@@ -7,6 +8,7 @@ from orrery.common import (
     MAX_DERIVATION_DEPTH,
     Contract,
     Derivation,
+    FrozenMap,
     Provenance,
     Unit,
     UnitError,
@@ -22,12 +24,14 @@ def _step_time() -> Value:
         provenance=Provenance.MODELED,
         derivation=Derivation(
             formula="bytes / bandwidth",
-            inputs={
-                "bytes": Value(magnitude=40.0, unit=Unit.GB, provenance=Provenance.MODELED),
-                "bandwidth": Value(
-                    magnitude=50.0, unit=Unit.GB_PER_S, provenance=Provenance.ASSUMED
-                ),
-            },
+            inputs=FrozenMap(
+                {
+                    "bytes": Value(magnitude=40.0, unit=Unit.GB, provenance=Provenance.MODELED),
+                    "bandwidth": Value(
+                        magnitude=50.0, unit=Unit.GB_PER_S, provenance=Provenance.ASSUMED
+                    ),
+                }
+            ),
             source="catalog: NVLink 4",
         ),
     )
@@ -36,7 +40,9 @@ def _step_time() -> Value:
         unit=Unit.S,
         provenance=Provenance.MODELED,
         band=(2.6, 3.3),
-        derivation=Derivation(formula="compute + comm", inputs={"compute": compute, "comm": comm}),
+        derivation=Derivation(
+            formula="compute + comm", inputs=FrozenMap({"compute": compute, "comm": comm})
+        ),
     )
 
 
@@ -62,12 +68,10 @@ def test_equal_values_hash_equal_even_with_derivations() -> None:
 
 
 def test_derivations_differing_in_an_input_are_not_equal() -> None:
-    a = Derivation(
-        formula="x", inputs={"x": Value(magnitude=1, unit=Unit.S, provenance=Provenance.MODELED)}
-    )
-    b = Derivation(
-        formula="x", inputs={"x": Value(magnitude=2, unit=Unit.S, provenance=Provenance.MODELED)}
-    )
+    one = Value(magnitude=1, unit=Unit.S, provenance=Provenance.MODELED)
+    two = Value(magnitude=2, unit=Unit.S, provenance=Provenance.MODELED)
+    a = Derivation(formula="x", inputs=FrozenMap({"x": one}))
+    b = Derivation(formula="x", inputs=FrozenMap({"x": two}))
     assert a != b
 
 
@@ -155,7 +159,7 @@ def _chain(depth: int) -> Value:
             magnitude=1.0,
             unit=Unit.S,
             provenance=Provenance.MODELED,
-            derivation=Derivation(formula="prev", inputs={"prev": value}),
+            derivation=Derivation(formula="prev", inputs=FrozenMap({"prev": value})),
         )
     return value
 
@@ -184,8 +188,61 @@ def test_derivations_deeper_than_the_limit_are_rejected_when_read() -> None:
 def test_equal_derivations_serialize_to_the_same_bytes_whatever_the_input_order() -> None:
     a = Value(magnitude=1.0, unit=Unit.S, provenance=Provenance.MODELED)
     b = Value(magnitude=2.0, unit=Unit.S, provenance=Provenance.MODELED)
-    ab = Derivation(formula="a + b", inputs={"a": a, "b": b})
-    ba = Derivation(formula="a + b", inputs={"b": b, "a": a})
+    ab = Derivation(formula="a + b", inputs=FrozenMap({"a": a, "b": b}))
+    ba = Derivation(formula="a + b", inputs=FrozenMap({"b": b, "a": a}))
     assert ab == ba
     assert hash(ab) == hash(ba)
     assert ab.model_dump_json() == ba.model_dump_json()
+
+
+def test_a_derivations_inputs_cannot_be_changed_in_place() -> None:
+    value = _step_time()
+    assert value.derivation is not None
+    extra = Value(magnitude=1.0, unit=Unit.S, provenance=Provenance.MODELED)
+    with pytest.raises(TypeError, match="does not support item assignment"):
+        value.derivation.inputs["extra"] = extra  # pyright: ignore[reportIndexIssue]
+    with pytest.raises(TypeError, match="does not support item deletion"):
+        del value.derivation.inputs["comm"]  # pyright: ignore[reportIndexIssue]
+    assert value == _step_time()
+
+
+def test_value_with_nested_derivations_round_trips_through_pickle() -> None:
+    value = _step_time()
+    back = pickle.loads(pickle.dumps(value))
+    assert back == value
+    assert hash(back) == hash(value)
+    assert back.derivation is not None
+    assert isinstance(back.derivation.inputs, FrozenMap)
+    assert back.model_dump_json() == value.model_dump_json()
+
+
+def test_a_pickled_derivation_keeps_its_depth_limit() -> None:
+    deepest = pickle.loads(pickle.dumps(_chain(MAX_DERIVATION_DEPTH)))
+    with pytest.raises(ValidationError, match="nest more than"):
+        Value(
+            magnitude=1.0,
+            unit=Unit.S,
+            provenance=Provenance.MODELED,
+            derivation=Derivation(formula="prev", inputs=FrozenMap({"prev": deepest})),
+        )
+
+
+def test_a_derivation_reads_its_inputs_back_as_a_frozen_map() -> None:
+    back = Value.model_validate_json(_step_time().model_dump_json())
+    assert back.derivation is not None
+    assert isinstance(back.derivation.inputs, FrozenMap)
+
+
+def test_a_derivation_takes_its_inputs_as_a_frozen_map_not_a_dict() -> None:
+    x = Value(magnitude=1.0, unit=Unit.S, provenance=Provenance.MODELED)
+    with pytest.raises(ValidationError, match="instance of FrozenMap"):
+        Derivation(formula="x", inputs={"x": x})  # pyright: ignore[reportArgumentType]
+
+
+def test_a_derivation_parses_the_values_in_its_inputs() -> None:
+    with pytest.raises(ValidationError, match=r"inputs\.x"):
+        Derivation(formula="x", inputs=FrozenMap({"x": 1.0}))  # pyright: ignore[reportArgumentType]
+
+
+def test_a_derivation_defaults_to_no_inputs() -> None:
+    assert Derivation(formula="catalogue value").inputs == {}

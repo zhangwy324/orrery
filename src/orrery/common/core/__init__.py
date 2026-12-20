@@ -2,6 +2,7 @@
 
 from orrery.common.core.config import ConfigError, load_config
 from orrery.common.core.contract import Contract
+from orrery.common.core.frozenmap import FrozenMap
 from orrery.common.core.ids import IdMinter, IdsIssued, JobId, RunId
 from orrery.common.core.labdir import LabDir, RunDir
 from orrery.common.core.rng import Rng
@@ -14,6 +15,7 @@ __all__ = [
     "Contract",
     "Derivation",
     "Dimension",
+    "FrozenMap",
     "IdMinter",
     "IdsIssued",
     "JobId",
