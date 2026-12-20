@@ -113,7 +113,8 @@ def test_a_model_spec_is_read_as_the_kind_it_names() -> None:
 
 
 def test_a_model_spec_of_unknown_kind_is_refused() -> None:
-    with pytest.raises(ValidationError, match="kind"):
+    # Told apart by kind, so the error names the tag rather than every member's fields.
+    with pytest.raises(ValidationError, match="does not match any of the expected tags"):
         _MODEL_SPEC.validate_json('{"kind": "onnx", "model_id": "gpt2"}')
 
 
