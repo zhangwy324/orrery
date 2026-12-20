@@ -10,7 +10,7 @@ import pytest
 import typing_extensions
 from pydantic import BaseModel, JsonValue, ValidationError
 
-from orrery.common import Contract
+from orrery.common import Contract, Derivation, Provenance, Unit, Value
 
 
 class Kind(StrEnum):
@@ -78,6 +78,29 @@ def test_equal_contracts_hash_equal() -> None:
     assert hash(_sample()) == hash(_sample())
 
 
+def _seconds(magnitude: float, formula: str | None = None) -> Value:
+    derivation = None if formula is None else Derivation(formula=formula)
+    return Value(
+        magnitude=magnitude, unit=Unit.S, provenance=Provenance.MODELED, derivation=derivation
+    )
+
+
+def test_a_set_of_values_type_checks_and_keeps_one_of_each_equal_value() -> None:
+    # Pyright checks this file: the set literal must type-check, not only run.
+    values: set[Value] = {_seconds(1.0), _seconds(1.0), _seconds(2.0), _seconds(1.0, "a + b")}
+    assert len(values) == 3
+    assert _seconds(1.0, "a + b") in values
+    assert _seconds(3.0) not in values
+
+
+def test_a_subclass_hashes_over_its_own_fields_too() -> None:
+    class Deep(Layer):
+        depth: int
+
+    assert hash(Deep(width=8, depth=1)) == hash(Deep(width=8, depth=1))
+    assert hash(Deep(width=8, depth=1)) != hash(Deep(width=8, depth=2))
+
+
 @pytest.mark.parametrize("width", ["64", True, 64.0])
 def test_contract_does_not_coerce_into_an_int(width: object) -> None:
     with pytest.raises(ValidationError, match="width"):
@@ -117,9 +140,19 @@ def test_from_json_data_parses_decoded_json_strictly() -> None:
 
 class _Bag(Contract):
     mutable_fields: ClassVar[frozenset[str]] = frozenset({"counts"})  # a test payload
+    __hash__: ClassVar[None]
 
     counts: dict[str, int] = {}  # noqa: RUF012  (a test contract; copied by pydantic)
     sizes: tuple[int, ...] = ()
+
+
+class _Counted(Contract):
+    mutable_fields: ClassVar[frozenset[str]] = frozenset({"counts"})  # hashed below
+
+    counts: dict[str, int]
+
+    def __hash__(self) -> int:
+        return hash(tuple(self.counts.items()))
 
 
 @pytest.mark.parametrize("data", [{"counts": {1: 2}}, {"counts": {None: 2}}, {"sizes": (1, 2)}])
@@ -192,7 +225,7 @@ def test_a_contract_with_a_mutable_field_type_is_refused_when_defined(annotation
         Layer,
         _Tree,
         _Flag,
-        _Bag,  # a contract with mutable_fields: its exception carries over
+        _Counted,  # a contract with mutable_fields: its exception carries over
         tuple[Annotated[int, list], ...],  # pydantic strips a top-level Annotated
         type[list],  # pyright: ignore[reportMissingTypeArgument]
     ],
@@ -202,7 +235,7 @@ def test_a_contract_with_immutable_field_types_is_accepted(annotation: Any) -> N
 
 
 def test_mutable_fields_lets_a_named_field_hold_a_mapping() -> None:
-    probe = _define(dict[str, int], mutable_fields=frozenset({"x"}))
+    probe = _define(dict[str, int], mutable_fields=frozenset({"x"}), __hash__=None)
     assert probe.model_validate_json('{"x": {"a": 1}}').model_dump() == {"x": {"a": 1}}
 
 
@@ -213,9 +246,70 @@ def test_mutable_fields_must_name_fields_of_the_contract() -> None:
 
 def test_a_subclass_keeps_its_parents_mutable_fields() -> None:
     class Child(_Bag):
+        __hash__: ClassVar[None]
+
         label: str = ""
 
     assert Child(counts={"a": 1}).counts == {"a": 1}
+
+
+def test_a_contract_with_mutable_fields_must_declare_its_hash() -> None:
+    with pytest.raises(TypeError, match=r"Probe has mutable_fields but no __hash__"):
+        _define(dict[str, int], mutable_fields=frozenset({"x"}))
+
+
+def test_a_subclass_must_declare_its_hash_again() -> None:
+    # Pyright reads only the class's own declaration, so _Bag's does not carry over.
+    with pytest.raises(TypeError, match=r"Child has mutable_fields but no __hash__"):
+
+        class Child(_Bag):  # pyright: ignore[reportUnusedClass]
+            label: str = ""
+
+
+class _Generic[T](Contract):
+    mutable_fields: ClassVar[frozenset[str]] = frozenset({"counts"})  # a test payload
+    __hash__: ClassVar[None]
+
+    counts: dict[str, T]
+
+
+@pytest.mark.parametrize("annotation", [_Bag, tuple[_Bag | None, ...], _Generic[int]])
+def test_a_contract_holding_an_unhashable_contract_must_declare_its_hash(
+    annotation: Any,
+) -> None:
+    with pytest.raises(TypeError, match=r"Probe holds the unhashable .* but no __hash__"):
+        _define(annotation)
+
+
+def test_a_contract_holding_a_contract_that_hashes_itself_need_not_declare() -> None:
+    _define(_Counted | int)
+
+
+def test_a_contract_holding_an_unhashable_contract_may_declare_its_hash() -> None:
+    probe = _define(_Bag, __hash__=None)
+    with pytest.raises(TypeError, match="unhashable"):
+        hash(probe.model_validate({"x": _Bag()}))
+
+
+def test_a_parametrised_generic_contract_shares_its_classs_hash_declaration() -> None:
+    assert _Generic[int](counts={"a": 1}).counts == {"a": 1}
+
+
+def test_a_contract_with_mutable_fields_may_drop_its_hash() -> None:
+    probe = _define(dict[str, int], mutable_fields=frozenset({"x"}), __hash__=None)
+    with pytest.raises(TypeError, match="unhashable"):
+        hash(probe.model_validate({"x": {}}))
+
+
+def test_a_contract_with_mutable_fields_may_define_its_hash() -> None:
+    assert hash(_Counted(counts={"a": 1})) == hash(_Counted(counts={"a": 1}))
+
+
+def test_a_subclass_may_inherit_a_hash_a_class_defined() -> None:
+    class Child(_Counted):
+        label: str = ""
+
+    assert hash(Child(counts={"a": 1})) == hash(Child(counts={"a": 1}))
 
 
 def test_a_subclass_cannot_add_a_mutable_field_unlisted() -> None:

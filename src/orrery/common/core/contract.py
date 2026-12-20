@@ -2,15 +2,34 @@
 
 import collections.abc
 import enum
+import inspect
 import json
 import typing
-from typing import Any, ClassVar, Self
+from collections.abc import Callable
+from typing import Any, ClassVar, Self, dataclass_transform
 
 import typing_extensions
-from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, TypeAdapter
+
+# Pyright reads dataclass behaviour, frozen included, from the metaclass and from class
+# keywords, never from model_config, so it took Contracts as mutable and unhashable. This
+# metaclass, seen only by pyright, tells it every Contract subclass is frozen: instances
+# hash, and reassigning a field is a type error. At runtime Contract keeps pydantic's own
+# metaclass, which gives each subclass a hash over its own fields (T21-D1).
+if typing.TYPE_CHECKING:
+    _PydanticMeta = type(BaseModel)
+
+    # Pydantic's transform with frozen_default added, and only the field specifiers a
+    # Contract uses (pydantic's also lists one used inside BaseModel itself).
+    @dataclass_transform(
+        kw_only_default=True, frozen_default=True, field_specifiers=(Field, PrivateAttr)
+    )
+    class _ContractMeta(_PydanticMeta): ...
+else:
+    _ContractMeta = type(BaseModel)
 
 
-class Contract(BaseModel):
+class Contract(BaseModel, metaclass=_ContractMeta):
     """A frozen, strictly parsed record that round-trips through JSON.
 
     Subclasses declare fields with type annotations. Construction parses them strictly
@@ -18,10 +37,11 @@ class Contract(BaseModel):
     ``5.0`` is not 5 (an int is still a float). In Python, nested contracts and enums must
     be given as instances; JSON gives them as objects and strings, which
     ``model_validate_json()`` and ``from_json_data()`` parse. Unknown fields are rejected,
-    and fields cannot be reassigned. ``model_dump_json()`` writes an instance and
-    ``model_validate_json()`` reads it back to an equal one. Infinities and NaN are written
-    as ``Infinity`` and ``NaN``, which Python and pydantic read back but strict JSON parsers
-    do not (NaN, as always, is not equal to itself).
+    and fields cannot be reassigned (pyright reports it too). Instances hash over their
+    fields, so equal contracts hash equal and can go in sets. ``model_dump_json()`` writes
+    an instance and ``model_validate_json()`` reads it back to an equal one. Infinities and
+    NaN are written as ``Infinity`` and ``NaN``, which Python and pydantic read back but
+    strict JSON parsers do not (NaN, as always, is not equal to itself).
 
     Fields have immutable types, checked when a subclass is defined: tuples rather than
     lists, so an instance cannot change in place and stays hashable; no sets, whose JSON
@@ -35,10 +55,15 @@ class Contract(BaseModel):
     itself (``Derivation.inputs``), a mapping sorted when captured
     (``SoftwareVersions.packages``), or a JSON payload stored as given
     (``RunRecord.config``).
-    Such a field makes the contract unhashable unless the subclass defines ``__hash__``,
-    and must not be changed in place. A field holding another contract is accepted even if
-    that contract has ``mutable_fields``: the exception, and its reason, carry over (a
-    ``Value`` holds a ``Derivation``, whose ``inputs`` are one).
+    Such a field must not be changed in place, and makes the contract unhashable unless
+    it defines ``__hash__`` (or inherits one a class defined). Without one, the class must
+    declare ``__hash__: ClassVar[None]``, which tells pyright it is unhashable and changes
+    nothing at runtime; a class with ``mutable_fields`` and neither raises ``TypeError``.
+    A field holding another contract is accepted even if that contract has
+    ``mutable_fields``: the exception, and its reason, carry over (a ``Value`` holds a
+    ``Derivation``, whose ``inputs`` are one). A contract whose field can hold an
+    unhashable contract (one declaring ``__hash__`` None) must declare its hash too
+    (``Preset``, whose model may be given by config).
 
     The check runs at definition and again once pydantic completes the model (for forward
     references). When it fails on completion, the ``TypeError`` is raised on first use;
@@ -76,12 +101,28 @@ class Contract(BaseModel):
         for name, field in cls.model_fields.items():
             if name in cls.mutable_fields:
                 continue
-            found = _mutable_part(field.annotation, frozenset())
+            found = _part(field.annotation, _is_mutable)
             if found is not None:
                 raise TypeError(
                     f"{cls.__name__}.{name} has the mutable type {found}: use a tuple, "
                     "or list the field in mutable_fields with the reason it is safe"
                 )
+        # Only after the field checks: Contract itself completes before these helpers exist.
+        if cls.mutable_fields:
+            reason = "has mutable_fields"
+        else:
+            fields = cls.model_fields.values()
+            holds = (_part(f.annotation, _is_unhashable_contract) for f in fields)
+            found = next((h for h in holds if h is not None), None)
+            if found is None:
+                return
+            reason = f"holds the unhashable {found}"
+        if _hash_declared(cls):
+            return
+        raise TypeError(
+            f"{cls.__name__} {reason} but no __hash__: define one, or declare "
+            "__hash__: ClassVar[None] so pyright knows it is unhashable"
+        )
 
     @classmethod
     def from_json_data(cls, data: JsonValue) -> Self:
@@ -97,6 +138,35 @@ class Contract(BaseModel):
 _JSON: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
 
 
+def _declares_unhashable(cls: type[BaseModel]) -> bool:
+    """Whether ``cls`` says it is unhashable: ``__hash__: ClassVar[None]`` or ``None``."""
+    origin = cls.__pydantic_generic_metadata__["origin"]
+    if origin is not None:  # G[int] says what G says
+        return _declares_unhashable(origin)
+    hash_func: Any = cls.__hash__  # pyright types BaseModel's as None
+    return "__hash__" in inspect.get_annotations(cls) or hash_func is None
+
+
+def _hash_declared(cls: type[BaseModel]) -> bool:
+    """Whether pyright and Python agree on ``cls``'s hash (T21-D3).
+
+    Pyright gives every Contract subclass a hash unless the class itself declares
+    ``__hash__``, so an unhashable one must say so. A ``__hash__`` that a class defined
+    (inherited or not), or a declared ``None``, is honest; pydantic's generated one hashes
+    every field, and raises on a mapping. A parametrised generic, ``G[int]``, is the
+    class pyright sees as ``G``, so ``G``'s declaration counts.
+    """
+    origin = cls.__pydantic_generic_metadata__["origin"]
+    if origin is not None:
+        return _hash_declared(origin)
+    if _declares_unhashable(cls):
+        return True
+    # Pydantic names its generated hash ``hash_func``; if it were renamed to end in
+    # ``__hash__``, test_a_contract_with_mutable_fields_must_declare_its_hash would fail.
+    hash_func: Any = cls.__hash__
+    return hash_func.__qualname__.endswith(".__hash__")
+
+
 # Anything iterable holds other values: lists, sets, frozensets (whose JSON order varies
 # between processes), dicts, deques, abstract collections, iterators, and models that are
 # not Contracts. Strings, bytes, tuples, enum members (a Flag is iterable) and
@@ -109,8 +179,18 @@ _ALIASES = (typing.TypeAliasType, typing_extensions.TypeAliasType)
 _NOT_HOLDERS = (type, collections.abc.Callable)  # pyright: ignore[reportUnknownMemberType]
 
 
-def _mutable_part(annotation: Any, aliases: frozenset[int]) -> str | None:
-    """The first mutable type inside ``annotation``, named for an error, or None.
+def _is_mutable(base: type) -> bool:
+    return issubclass(base, _MUTABLE) and not issubclass(base, _IMMUTABLE)
+
+
+def _is_unhashable_contract(base: type) -> bool:
+    return issubclass(base, Contract) and _declares_unhashable(base)
+
+
+def _part(
+    annotation: Any, matches: Callable[[type], bool], aliases: frozenset[int] = frozenset()
+) -> str | None:
+    """The first type inside ``annotation`` that ``matches``, named for an error, or None.
 
     Unions, ``Annotated``, tuples, type aliases (recursive ones included) and ``NewType``s
     are searched. A forward reference not yet resolved is skipped here and checked once
@@ -119,23 +199,23 @@ def _mutable_part(annotation: Any, aliases: frozenset[int]) -> str | None:
     if isinstance(annotation, _ALIASES):
         if id(annotation) in aliases:  # a recursive alias, already being searched
             return None
-        return _mutable_part(annotation.__value__, aliases | {id(annotation)})
+        return _part(annotation.__value__, matches, aliases | {id(annotation)})
     if isinstance(annotation, typing.NewType):
-        return _mutable_part(annotation.__supertype__, aliases)
+        return _part(annotation.__supertype__, matches, aliases)
     origin = typing.get_origin(annotation)
     if origin is typing.Annotated:
-        return _mutable_part(typing.get_args(annotation)[0], aliases)
+        return _part(typing.get_args(annotation)[0], matches, aliases)
     if isinstance(origin, _ALIASES):  # a generic alias, such as GA[int] for type GA[T] = ...
-        found = _mutable_part(origin, aliases)
+        found = _part(origin, matches, aliases)
         if found is not None:
             return str(annotation)
     if origin in _NOT_HOLDERS:
         return None
     base = origin if origin is not None else annotation
-    if isinstance(base, type) and issubclass(base, _MUTABLE) and not issubclass(base, _IMMUTABLE):
+    if isinstance(base, type) and matches(base):
         return str(annotation)
     for arg in typing.get_args(annotation):
-        found = _mutable_part(arg, aliases)
+        found = _part(arg, matches, aliases)
         if found is not None:
             return found
     return None

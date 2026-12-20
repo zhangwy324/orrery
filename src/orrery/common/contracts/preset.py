@@ -1,6 +1,6 @@
 """A preset: a model, how long to train it, the cluster and the plan, each with its source."""
 
-from typing import Self
+from typing import ClassVar, Self
 
 from pydantic import Field, model_validator
 
@@ -18,6 +18,8 @@ class Preset(Contract):
     its world size is at most the cluster's accelerator count. Whether it really fits (TP
     within a node, layers per stage, memory) is the performance model's call.
     """
+
+    __hash__: ClassVar[None]  # for pyright: its model may be unhashable (T21-D3)
 
     name: str = Field(min_length=1)
     model: ModelSpec

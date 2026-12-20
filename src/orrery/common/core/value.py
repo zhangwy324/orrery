@@ -53,7 +53,8 @@ class Derivation(Contract):
     @model_validator(mode="after")
     def _limit_depth(self) -> Self:
         below = [v.derivation._depth for v in self.inputs.values() if v.derivation is not None]
-        self._depth = 1 + max(below, default=0)
+        # Pydantic lets a frozen model set a private attribute; pyright sees it as frozen.
+        self._depth = 1 + max(below, default=0)  # pyright: ignore[reportAttributeAccessIssue]
         if self._depth > MAX_DERIVATION_DEPTH:
             raise ValueError(f"derivations nest more than {MAX_DERIVATION_DEPTH} deep")
         return self

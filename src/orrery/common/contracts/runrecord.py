@@ -16,6 +16,7 @@ class SoftwareVersions(Contract):
 
     # packages is a mapping sorted by name when captured, not changed in place.
     mutable_fields: ClassVar[frozenset[str]] = frozenset({"packages"})
+    __hash__: ClassVar[None]  # for pyright: unhashable (T21-D3)
 
     orrery: str
     python: str
@@ -56,6 +57,7 @@ class RunRecord(Contract):
 
     # JSON payloads, stored as given.
     mutable_fields: ClassVar[frozenset[str]] = frozenset({"config", "resolved_request"})
+    __hash__: ClassVar[None]  # for pyright: unhashable (T21-D3)
 
     run_id: RunId
     seed: int
