@@ -188,11 +188,11 @@ def _parallel_fs() -> StorageSpec:
 
 _RTX5060 = "NVIDIA GeForce RTX 5060 specifications"
 _RTX5060_MEMORY = _RTX5060 + ": 8 GB GDDR7, 128-bit bus at 28 Gbps"
-_REFERENCE = "Orrery reference host, 32 GB RAM"
+_DESKTOP = "RTX 5060 desktop preset: Ryzen 7 9700X, 32 GB RAM"
 
 
-def host_only_cluster() -> ClusterSpec:
-    """The reference host (PRD §9) as a one-node cluster: an RTX 5060 with 32 GiB of RAM."""
+def desktop_cluster() -> ClusterSpec:
+    """A desktop as a one-node cluster: an RTX 5060 and a Ryzen 7 9700X with 32 GiB of RAM."""
     gpu = AcceleratorSpec(
         name="RTX-5060",
         memory=_assumed(8, Unit.GIB, _RTX5060_MEMORY, formula=_BINARY),
@@ -212,13 +212,13 @@ def host_only_cluster() -> ClusterSpec:
         ),
     )
     node = NodeSpec(
-        name="reference-host",
+        name="rtx5060-desktop",
         accelerator=gpu,
         accelerators_per_node=1,
-        host_memory=_assumed(32, Unit.GIB, _REFERENCE, formula=_BINARY),
+        host_memory=_assumed(32, Unit.GIB, _DESKTOP, formula=_BINARY),
     )
     return ClusterSpec(
-        name="host",
+        name="desktop",
         node=node,
         node_count=1,
         storage=StorageSpec(
@@ -256,16 +256,16 @@ def multi_rack_cluster() -> ClusterSpec:
     )
 
 
-def reference_host_profile() -> HostProfile:
-    """The reference host (PRD §9) as the profiler would report it.
+def desktop_host_profile() -> HostProfile:
+    """The desktop preset as the profiler would report it.
 
-    Numbers are Assumed from the reference host's spec, not measured; the version strings
-    are illustrative.
+    Numbers are Assumed from the parts' specs, not measured; the version strings are
+    illustrative.
     """
     return HostProfile(
-        cpu="x86-64, 8 cores (illustrative)",
+        cpu="AMD Ryzen 7 9700X 8-Core Processor",
         cpu_cores=8,
-        memory=_assumed(32, Unit.GIB, _REFERENCE, formula=_BINARY),
+        memory=_assumed(32, Unit.GIB, _DESKTOP, formula=_BINARY),
         os="Windows-11",
         accelerator=HostAccelerator(
             name="NVIDIA GeForce RTX 5060",

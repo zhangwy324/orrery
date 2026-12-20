@@ -150,7 +150,7 @@ def test_failure_rates_are_times_and_one_per_component() -> None:
 
 def test_a_cluster_counts_its_accelerators() -> None:
     assert fixtures.multi_rack_cluster().accelerator_count == 16 * 8
-    assert fixtures.host_only_cluster().accelerator_count == 1
+    assert fixtures.desktop_cluster().accelerator_count == 1
 
 
 def test_the_tiers_must_hold_every_node() -> None:

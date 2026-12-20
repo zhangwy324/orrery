@@ -24,7 +24,7 @@ _MODELS: list[Callable[[], HuggingFaceModel]] = [
 
 
 _CLUSTERS: list[Callable[[], ClusterSpec]] = [
-    fixtures.host_only_cluster,
+    fixtures.desktop_cluster,
     fixtures.one_node_cluster,
     fixtures.multi_rack_cluster,
 ]
@@ -33,7 +33,7 @@ _ALL: list[Callable[[], Contract]] = [
     *_CLUSTERS,
     fixtures.h100_accelerator,
     fixtures.dgx_h100_node,
-    fixtures.reference_host_profile,
+    fixtures.desktop_host_profile,
     fixtures.large_dense_preset,
 ]
 
@@ -108,7 +108,7 @@ def test_fixture_numbers_follow_their_datasheets() -> None:
     fp32 = h100.peak(Precision.FP32)
     assert fp32 is not None and fp32.derivation is not None
     assert (fp32.magnitude, fp32.derivation.formula) == (67, "datasheet value")
-    host = fixtures.host_only_cluster().node.accelerator
+    host = fixtures.desktop_cluster().node.accelerator
     assert host.memory_bandwidth.to(Unit.GB_PER_S).magnitude == 448
     host_fp32 = host.peak(Precision.FP32)
     assert host_fp32 is not None
