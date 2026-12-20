@@ -1,10 +1,11 @@
-"""The box map: which box may import which, and only through a box's public API.
+"""Checks every import in ``src/orrery`` against the box map below.
 
-Every module under ``src/orrery/`` belongs to a box (its first package under ``orrery``).
-A box may import its own modules freely. It may import another box only if the box map
-below allows it, and then only that box's root package, never the modules under it.
-``orrery.common`` must stay torch-free. Imports are read statically from the source, so
-an import under ``if TYPE_CHECKING:`` counts too.
+Each module belongs to a box: the first package under ``orrery``. Within a box, anything
+goes. Across boxes, the map must list the edge, and the import must name the other box's
+``__init__`` (``orrery.perf``), not a submodule (``orrery.perf.trace``). ``orrery.common``
+may not use torch. The top-level ``orrery/__init__.py`` imports no box, since every box
+import runs it first. Imports are read from the source with ``ast``, so ones inside
+functions or under ``if TYPE_CHECKING:`` count too; dynamic imports are not seen.
 """
 
 import ast
@@ -35,7 +36,7 @@ FORBIDDEN_THIRD_PARTY: dict[str, frozenset[str]] = {
 
 @dataclass(frozen=True)
 class _Import:
-    module: str
+    module: str | None  # None: a relative import reaching above the top-level package
     line: int
 
 
@@ -59,6 +60,9 @@ def _imports(tree: ast.Module, module: str, is_package: bool, known: set[str]) -
         elif isinstance(node, ast.ImportFrom):
             if node.level:
                 base = package.split(".")
+                if node.level > len(base):
+                    found.append(_Import(None, node.lineno))
+                    continue
                 base = base[: len(base) - (node.level - 1)]
                 parent = ".".join([*base, node.module] if node.module else base)
             else:
@@ -72,7 +76,9 @@ def _imports(tree: ast.Module, module: str, is_package: bool, known: set[str]) -
 def check_imports(src: Path) -> list[str]:
     """Return one message per import under ``src/orrery`` that breaks the box map."""
     files = sorted((src / ROOT_PACKAGE).rglob("*.py"))
-    known = {_module_name(src, path) for path in files}
+    modules = [_module_name(src, path).split(".") for path in files]
+    # Every package prefix too, so a folder without an __init__.py counts as a module.
+    known = {".".join(parts[:i]) for parts in modules for i in range(1, len(parts) + 1)}
     violations: list[str] = []
     for path in files:
         module = _module_name(src, path)
@@ -85,7 +91,7 @@ def check_imports(src: Path) -> list[str]:
         else:
             violations.append(f"{where}: {module} is in no box of the box map")
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        tree = ast.parse(path.read_bytes(), filename=str(path))  # bytes: BOM-safe
         for imp in _imports(tree, module, path.name == "__init__.py", known):
             message = _check(box, imp.module)
             if message:
@@ -93,8 +99,10 @@ def check_imports(src: Path) -> list[str]:
     return violations
 
 
-def _check(box: str | None, target: str) -> str | None:
+def _check(box: str | None, target: str | None) -> str | None:
     """Why ``box`` (None for the top-level package) may not import ``target``, if it may not."""
+    if target is None:
+        return f"relative import above the top-level {ROOT_PACKAGE}"
     parts = target.split(".")
     if parts[0] != ROOT_PACKAGE:
         if box is not None and parts[0] in FORBIDDEN_THIRD_PARTY.get(box, frozenset()):
@@ -102,12 +110,14 @@ def _check(box: str | None, target: str) -> str | None:
         return None
     if len(parts) == 1:
         return None if box is None else f"{box} may not import the top-level {ROOT_PACKAGE}"
+    if box is None:
+        return f"the top-level {ROOT_PACKAGE} may not import {target}"
     target_box = parts[1]
     if target_box == box:
         return None
     if target_box not in BOX_MAP:
         return f"{target} is in no box of the box map"
-    if box is not None and target_box not in BOX_MAP[box]:
+    if target_box not in BOX_MAP[box]:
         return f"{box} may not import {target_box}"
     if len(parts) > 2:
         return f"{target} is private to {target_box}; import {ROOT_PACKAGE}.{target_box}"
@@ -136,6 +146,9 @@ def _tree(tmp_path: Path, files: dict[str, str]) -> Path:
 
 
 PRIVATE_PERF_MODULE = {"perf/trace.py": "VALUE = 1\n"}
+TYPE_CHECKING_IMPORT_OF_LAB = (
+    "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import orrery.lab\n"
+)
 
 
 @pytest.mark.parametrize(
@@ -197,6 +210,41 @@ PRIVATE_PERF_MODULE = {"perf/trace.py": "VALUE = 1\n"}
             id="box-importing-top-level",
         ),
         pytest.param(
+            {"perf/__init__.py": TYPE_CHECKING_IMPORT_OF_LAB},
+            "perf may not import lab",
+            id="under-type-checking",
+        ),
+        pytest.param(
+            {"perf/__init__.py": "def f():\n    import orrery.lab\n"},
+            "perf may not import lab",
+            id="inside-a-function",
+        ),
+        pytest.param(
+            {"interfaces/__init__.py": "from orrery import results, catalog\n"},
+            "interfaces may not import catalog",
+            id="second-name-of-from-import",
+        ),
+        pytest.param(
+            {"interfaces/__init__.py": "import orrery.results, orrery.catalog\n"},
+            "interfaces may not import catalog",
+            id="second-name-of-import",
+        ),
+        pytest.param(
+            {"perf/trace/impl.py": "", "lab/__init__.py": "from orrery.perf import trace\n"},
+            "orrery.perf.trace is private to perf",
+            id="private-namespace-package",
+        ),
+        pytest.param(
+            {"__init__.py": "from orrery import results\n"},
+            "the top-level orrery may not import orrery.results",
+            id="top-level-importing-a-box",
+        ),
+        pytest.param(
+            {"perf/x/y.py": "from .... import lab\n"},
+            "relative import above the top-level orrery",
+            id="relative-above-top-level",
+        ),
+        pytest.param(
             {"newbox/__init__.py": ""},
             "orrery.newbox is in no box of the box map",
             id="package-outside-the-map",
@@ -215,6 +263,12 @@ def test_import_breaking_the_box_map_is_reported(
 
     assert len(violations) == 1, violations
     assert expected in violations[0]
+
+
+def test_violation_names_the_file_and_line(tmp_path: Path) -> None:
+    src = _tree(tmp_path, {"perf/__init__.py": "import json\nimport orrery.lab\n"})
+
+    assert check_imports(src) == ["orrery/perf/__init__.py:2: perf may not import lab"]
 
 
 @pytest.mark.parametrize(
@@ -239,9 +293,8 @@ def test_import_breaking_the_box_map_is_reported(
         ),
         pytest.param({"perf/__init__.py": "import torch\n"}, id="torch-outside-common"),
         pytest.param({"common/__init__.py": "import json\n"}, id="stdlib-in-common"),
-        pytest.param(
-            {"__init__.py": "from orrery import results\n"}, id="top-level-importing-a-box"
-        ),
+        pytest.param({"__init__.py": "import importlib.metadata\n"}, id="stdlib-in-top-level"),
+        pytest.param({"common/__init__.py": "\ufeffimport json\n"}, id="utf8-bom-source"),
     ],
 )
 def test_import_following_the_box_map_is_accepted(tmp_path: Path, files: dict[str, str]) -> None:
