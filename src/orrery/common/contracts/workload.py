@@ -110,6 +110,7 @@ class HuggingFaceModel(Contract):
 
     # config is a JSON payload (a Hugging Face config.json), stored as given.
     mutable_fields: ClassVar[frozenset[str]] = frozenset({"config"})
+    __hash__: ClassVar[None]  # for pyright: unhashable (T21-D3)
 
     kind: Literal["huggingface"] = "huggingface"
     model_id: HfModelId | None = None
@@ -133,6 +134,7 @@ class FactoryModel(Contract):
 
     # config is a JSON payload passed to the factory as given.
     mutable_fields: ClassVar[frozenset[str]] = frozenset({"config"})
+    __hash__: ClassVar[None]  # for pyright: unhashable (T21-D3)
 
     kind: Literal["factory"] = "factory"
     factory: FactoryRef

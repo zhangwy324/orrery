@@ -39,6 +39,7 @@ select = ["E", "F", "W", "I", "B", "UP", "RUF"]
 [tool.pyright]
 include = ["src", "tests"]
 typeCheckingMode = "strict"
+reportUnnecessaryTypeIgnoreComment = "error"
 venvPath = "."
 venv = ".venv"
 

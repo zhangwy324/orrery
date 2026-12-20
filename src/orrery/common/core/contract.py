@@ -2,6 +2,7 @@
 
 import collections.abc
 import enum
+import inspect
 import json
 import typing
 from typing import Any, ClassVar, Self, dataclass_transform
@@ -15,13 +16,14 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, TypeA
 # hash, and reassigning a field is a type error. At runtime Contract keeps pydantic's own
 # metaclass, which gives each subclass a hash over its own fields (T21-D1).
 if typing.TYPE_CHECKING:
-    from pydantic._internal._model_construction import ModelMetaclass
+    _PydanticMeta = type(BaseModel)
 
-    # The same transform as ModelMetaclass's, with frozen_default added.
+    # Pydantic's transform with frozen_default added, and only the field specifiers a
+    # Contract uses (pydantic's also lists one used inside BaseModel itself).
     @dataclass_transform(
         kw_only_default=True, frozen_default=True, field_specifiers=(Field, PrivateAttr)
     )
-    class _ContractMeta(ModelMetaclass): ...
+    class _ContractMeta(_PydanticMeta): ...
 else:
     _ContractMeta = type(BaseModel)
 
@@ -52,10 +54,13 @@ class Contract(BaseModel, metaclass=_ContractMeta):
     itself (``Derivation.inputs``), a mapping sorted when captured
     (``SoftwareVersions.packages``), or a JSON payload stored as given
     (``RunRecord.config``).
-    Such a field makes the contract unhashable unless the subclass defines ``__hash__``,
-    and must not be changed in place. A field holding another contract is accepted even if
-    that contract has ``mutable_fields``: the exception, and its reason, carry over (a
-    ``Value`` holds a ``Derivation``, whose ``inputs`` are one).
+    Such a field must not be changed in place, and makes the contract unhashable unless
+    it defines ``__hash__`` (or inherits one a class defined). Without one, the class must
+    declare ``__hash__: ClassVar[None]``, which tells pyright it is unhashable and changes
+    nothing at runtime; a class with ``mutable_fields`` and neither raises ``TypeError``.
+    A field holding another contract is accepted even if that contract has
+    ``mutable_fields``: the exception, and its reason, carry over (a ``Value`` holds a
+    ``Derivation``, whose ``inputs`` are one).
 
     The check runs at definition and again once pydantic completes the model (for forward
     references). When it fails on completion, the ``TypeError`` is raised on first use;
@@ -99,6 +104,11 @@ class Contract(BaseModel, metaclass=_ContractMeta):
                     f"{cls.__name__}.{name} has the mutable type {found}: use a tuple, "
                     "or list the field in mutable_fields with the reason it is safe"
                 )
+        if cls.mutable_fields and not _hash_declared(cls):
+            raise TypeError(
+                f"{cls.__name__} has mutable_fields but no __hash__: define one, or declare "
+                "__hash__: ClassVar[None] so pyright knows it is unhashable"
+            )
 
     @classmethod
     def from_json_data(cls, data: JsonValue) -> Self:
@@ -112,6 +122,20 @@ class Contract(BaseModel, metaclass=_ContractMeta):
 
 
 _JSON: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
+
+
+def _hash_declared(cls: type[Contract]) -> bool:
+    """Whether pyright and Python agree on ``cls``'s hash (T21-D3).
+
+    Pyright gives every Contract subclass a hash unless the class itself declares
+    ``__hash__``, so an unhashable one must say so. A ``__hash__`` that a class defined
+    (inherited or not), or ``None``, is honest; pydantic's generated one (named
+    ``hash_func``) hashes the mutable fields too, and raises.
+    """
+    if "__hash__" in inspect.get_annotations(cls):
+        return True
+    hash_func = cls.__hash__
+    return hash_func is None or hash_func.__qualname__.endswith(".__hash__")
 
 
 # Anything iterable holds other values: lists, sets, frozensets (whose JSON order varies

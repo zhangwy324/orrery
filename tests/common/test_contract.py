@@ -140,6 +140,7 @@ def test_from_json_data_parses_decoded_json_strictly() -> None:
 
 class _Bag(Contract):
     mutable_fields: ClassVar[frozenset[str]] = frozenset({"counts"})  # a test payload
+    __hash__: ClassVar[None]
 
     counts: dict[str, int] = {}  # noqa: RUF012  (a test contract; copied by pydantic)
     sizes: tuple[int, ...] = ()
@@ -225,7 +226,7 @@ def test_a_contract_with_immutable_field_types_is_accepted(annotation: Any) -> N
 
 
 def test_mutable_fields_lets_a_named_field_hold_a_mapping() -> None:
-    probe = _define(dict[str, int], mutable_fields=frozenset({"x"}))
+    probe = _define(dict[str, int], mutable_fields=frozenset({"x"}), __hash__=None)
     assert probe.model_validate_json('{"x": {"a": 1}}').model_dump() == {"x": {"a": 1}}
 
 
@@ -236,9 +237,50 @@ def test_mutable_fields_must_name_fields_of_the_contract() -> None:
 
 def test_a_subclass_keeps_its_parents_mutable_fields() -> None:
     class Child(_Bag):
+        __hash__: ClassVar[None]
+
         label: str = ""
 
     assert Child(counts={"a": 1}).counts == {"a": 1}
+
+
+def test_a_contract_with_mutable_fields_must_declare_its_hash() -> None:
+    with pytest.raises(TypeError, match=r"Probe has mutable_fields but no __hash__"):
+        _define(dict[str, int], mutable_fields=frozenset({"x"}))
+
+
+def test_a_subclass_must_declare_its_hash_again() -> None:
+    # Pyright reads only the class's own declaration, so _Bag's does not carry over.
+    with pytest.raises(TypeError, match=r"Child has mutable_fields but no __hash__"):
+
+        class Child(_Bag):  # pyright: ignore[reportUnusedClass]
+            label: str = ""
+
+
+def test_a_contract_with_mutable_fields_may_drop_its_hash() -> None:
+    probe = _define(dict[str, int], mutable_fields=frozenset({"x"}), __hash__=None)
+    with pytest.raises(TypeError, match="unhashable"):
+        hash(probe.model_validate({"x": {}}))
+
+
+class _Counted(Contract):
+    mutable_fields: ClassVar[frozenset[str]] = frozenset({"counts"})  # hashed below
+
+    counts: dict[str, int]
+
+    def __hash__(self) -> int:
+        return hash(tuple(self.counts.items()))
+
+
+def test_a_contract_with_mutable_fields_may_define_its_hash() -> None:
+    assert hash(_Counted(counts={"a": 1})) == hash(_Counted(counts={"a": 1}))
+
+
+def test_a_subclass_may_inherit_a_hash_a_class_defined() -> None:
+    class Child(_Counted):
+        label: str = ""
+
+    assert hash(Child(counts={"a": 1})) == hash(Child(counts={"a": 1}))
 
 
 def test_a_subclass_cannot_add_a_mutable_field_unlisted() -> None:
