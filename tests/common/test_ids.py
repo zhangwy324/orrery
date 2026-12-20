@@ -1,3 +1,6 @@
+import pytest
+from pydantic import ValidationError
+
 from orrery.common import IdMinter, IdsIssued, JobId, RunId
 
 
@@ -33,3 +36,11 @@ def test_a_minter_resumes_from_what_it_issued() -> None:
 
 def test_a_new_minter_has_issued_nothing() -> None:
     assert IdMinter().issued == IdsIssued(jobs=0, runs=0)
+
+
+@pytest.mark.parametrize(
+    "issued", ['{"jobs": true}', '{"runs": "3"}', '{"jobs": 2.0}', '{"jobs": -1}']
+)
+def test_issued_counts_must_be_non_negative_integers(issued: str) -> None:
+    with pytest.raises(ValidationError):
+        IdsIssued.model_validate_json(issued)

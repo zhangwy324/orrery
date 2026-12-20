@@ -11,8 +11,12 @@ class Rng:
     Each stream is a ``random.Random`` seeded from the root seed and the stream's name
     alone, so a stream's draws do not depend on which other streams exist, or on the
     order they were created in. Asking for the same name again returns the same stream,
-    continuing where it left off. Code that uses numpy seeds its own generator with
-    ``seed_for(name)``.
+    continuing where it left off, and is shared: never reseed it. Code that uses numpy
+    seeds its own generator with ``seed_for(name)``.
+
+    Python keeps ``random()`` the same across versions for a given seed; other methods
+    (``choice``, ``shuffle``, ``gauss``, ...) may change between Python versions, which
+    every ``RunRecord`` records.
     """
 
     def __init__(self, seed: int) -> None:

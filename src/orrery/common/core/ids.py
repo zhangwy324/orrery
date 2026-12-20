@@ -16,8 +16,9 @@ RunId = NewType("RunId", str)
 class IdsIssued(Contract):
     """How many IDs of each kind a lab has issued: what a snapshot keeps to resume minting."""
 
-    jobs: int = Field(default=0, ge=0)
-    runs: int = Field(default=0, ge=0)
+    # Strict: a snapshot saying `jobs: true` must not resume at 1 and reissue IDs.
+    jobs: int = Field(default=0, ge=0, strict=True)
+    runs: int = Field(default=0, ge=0, strict=True)
 
 
 class IdMinter:
@@ -28,7 +29,8 @@ class IdMinter:
     """
 
     def __init__(self, issued: IdsIssued | None = None) -> None:
-        issued = issued or IdsIssued()
+        if issued is None:
+            issued = IdsIssued()
         self._jobs = issued.jobs
         self._runs = issued.runs
 

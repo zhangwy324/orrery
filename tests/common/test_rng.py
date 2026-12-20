@@ -37,10 +37,11 @@ def test_different_seeds_give_different_streams() -> None:
     assert Rng(1).seed_for("traffic") != Rng(2).seed_for("traffic")
 
 
-def test_stream_seeds_are_stable_across_runs_and_versions() -> None:
+def test_stream_seeds_and_first_draws_are_pinned() -> None:
     # Pinned: changing how stream seeds are derived changes every simulated result.
     assert Rng(0).seed_for("failures") == 2386842002685877643
     assert Rng(0).stream("failures").random() == 0.7082960547937598
+    assert Rng(0).seed_for("é") == 13320945080215889025
 
 
 def test_the_stream_seed_reproduces_the_stream() -> None:
