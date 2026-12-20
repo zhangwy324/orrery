@@ -99,11 +99,11 @@ _JSON: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
 
 # Anything iterable holds other values: lists, sets, frozensets (whose JSON order varies
 # between processes), dicts, deques, abstract collections, iterators, and models that are
-# not Contracts. Strings, bytes, tuples, ranges, enum members (a Flag is iterable) and
+# not Contracts. Strings, bytes, tuples, enum members (a Flag is iterable) and
 # Contracts are iterable but immutable. A Contract field is accepted even when that
 # contract has mutable_fields: its own check, and its reasons, cover them.
 _MUTABLE = (collections.abc.Iterable,)
-_IMMUTABLE = (str, bytes, tuple, range, enum.Enum, Contract)
+_IMMUTABLE = (str, bytes, tuple, enum.Enum, Contract)
 _ALIASES = (typing.TypeAliasType, typing_extensions.TypeAliasType)
 # Their arguments describe a class or a signature, not values a field holds.
 _NOT_HOLDERS = (type, collections.abc.Callable)  # pyright: ignore[reportUnknownMemberType]

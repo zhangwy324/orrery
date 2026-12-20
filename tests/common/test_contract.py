@@ -192,7 +192,6 @@ def test_a_contract_with_a_mutable_field_type_is_refused_when_defined(annotation
         Layer,
         _Tree,
         _Flag,
-        range,
         _Bag,  # a contract with mutable_fields: its exception carries over
         tuple[Annotated[int, list], ...],  # pydantic strips a top-level Annotated
         type[list],  # pyright: ignore[reportMissingTypeArgument]
