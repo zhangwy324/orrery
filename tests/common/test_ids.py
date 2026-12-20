@@ -1,5 +1,5 @@
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from orrery.common import Contract, IdMinter, IdsIssued, JobId, RunId
 
@@ -86,3 +86,14 @@ def test_ids_in_a_contract_round_trip_as_plain_json() -> None:
 def test_malformed_ids_in_a_contract_are_rejected(text: str) -> None:
     with pytest.raises(ValidationError):
         _Job.model_validate_json(text)
+
+
+class _LaxJob(BaseModel):  # not a Contract: pydantic's default lax mode
+    job: JobId
+    run: RunId
+
+
+@pytest.mark.parametrize("text", ['{"job":"7","run":"run-3"}', '{"job":7,"run":3}'])
+def test_ids_stay_strict_inside_a_lax_model(text: str) -> None:
+    with pytest.raises(ValidationError):
+        _LaxJob.model_validate_json(text)
