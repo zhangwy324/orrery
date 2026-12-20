@@ -19,12 +19,11 @@ from orrery.common.core import (
     RunId,
     RunRecord,
     SoftwareVersions,
+    Unit,
     UnitError,
     Value,
     convert,
-    dimension,
     load_config,
-    units,
 )
 
 __all__ = [
@@ -43,10 +42,9 @@ __all__ = [
     "RunId",
     "RunRecord",
     "SoftwareVersions",
+    "Unit",
     "UnitError",
     "Value",
     "convert",
-    "dimension",
     "load_config",
-    "units",
 ]

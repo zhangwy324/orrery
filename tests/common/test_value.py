@@ -1,29 +1,39 @@
 import math
 
 import pytest
-from pydantic import ValidationError
+from pydantic import JsonValue, ValidationError
 
-from orrery.common import MAX_DERIVATION_DEPTH, Contract, Derivation, Provenance, UnitError, Value
+from orrery.common import (
+    MAX_DERIVATION_DEPTH,
+    Contract,
+    Derivation,
+    Provenance,
+    Unit,
+    UnitError,
+    Value,
+)
 
 
 def _step_time() -> Value:
-    compute = Value(magnitude=2.1, unit="s", provenance=Provenance.MODELED)
+    compute = Value(magnitude=2.1, unit=Unit.S, provenance=Provenance.MODELED)
     comm = Value(
         magnitude=0.8,
-        unit="s",
+        unit=Unit.S,
         provenance=Provenance.MODELED,
         derivation=Derivation(
             formula="bytes / bandwidth",
             inputs={
-                "bytes": Value(magnitude=40.0, unit="GB", provenance=Provenance.MODELED),
-                "bandwidth": Value(magnitude=50.0, unit="GB/s", provenance=Provenance.ASSUMED),
+                "bytes": Value(magnitude=40.0, unit=Unit.GB, provenance=Provenance.MODELED),
+                "bandwidth": Value(
+                    magnitude=50.0, unit=Unit.GB_PER_S, provenance=Provenance.ASSUMED
+                ),
             },
             source="catalog: NVLink 4",
         ),
     )
     return Value(
         magnitude=2.9,
-        unit="s",
+        unit=Unit.S,
         provenance=Provenance.MODELED,
         band=(2.6, 3.3),
         derivation=Derivation(formula="compute + comm", inputs={"compute": compute, "comm": comm}),
@@ -53,28 +63,38 @@ def test_equal_values_hash_equal_even_with_derivations() -> None:
 
 def test_derivations_differing_in_an_input_are_not_equal() -> None:
     a = Derivation(
-        formula="x", inputs={"x": Value(magnitude=1, unit="s", provenance=Provenance.MODELED)}
+        formula="x", inputs={"x": Value(magnitude=1, unit=Unit.S, provenance=Provenance.MODELED)}
     )
     b = Derivation(
-        formula="x", inputs={"x": Value(magnitude=2, unit="s", provenance=Provenance.MODELED)}
+        formula="x", inputs={"x": Value(magnitude=2, unit=Unit.S, provenance=Provenance.MODELED)}
     )
     assert a != b
 
 
-def test_value_rejects_an_unknown_unit() -> None:
-    with pytest.raises(ValidationError, match="unknown unit 'secs'"):
-        Value(magnitude=1.0, unit="secs", provenance=Provenance.ASSUMED)
+def test_value_rejects_an_unknown_unit_when_read() -> None:
+    with pytest.raises(ValidationError, match="unit"):
+        Value.model_validate_json('{"magnitude": 1.0, "unit": "secs", "provenance": "assumed"}')
+
+
+def test_value_reads_its_unit_from_the_symbol() -> None:
+    text = '{"magnitude": 1.0, "unit": "GB/s", "provenance": "assumed"}'
+    assert Value.model_validate_json(text).unit is Unit.GB_PER_S
+
+
+def test_value_rejects_a_unit_symbol_given_in_python() -> None:
+    with pytest.raises(ValidationError, match="unit"):
+        Value(magnitude=1.0, unit="s", provenance=Provenance.ASSUMED)  # pyright: ignore[reportArgumentType]
 
 
 def test_value_rejects_an_unknown_provenance() -> None:
     with pytest.raises(ValidationError, match="provenance"):
-        Value.model_validate({"magnitude": 1.0, "unit": "s", "provenance": "guessed"})
+        Value.model_validate_json('{"magnitude": 1.0, "unit": "s", "provenance": "guessed"}')
 
 
 @pytest.mark.parametrize("magnitude", [math.inf, -math.inf, math.nan])
 def test_value_rejects_a_non_finite_magnitude(magnitude: float) -> None:
     with pytest.raises(ValidationError, match="magnitude"):
-        Value(magnitude=magnitude, unit="s", provenance=Provenance.MODELED)
+        Value(magnitude=magnitude, unit=Unit.S, provenance=Provenance.MODELED)
 
 
 @pytest.mark.parametrize("band", [(2.0, 2.5), (3.5, 4.0), (4.0, 2.0)])
@@ -82,21 +102,21 @@ def test_value_rejects_a_band_that_does_not_contain_the_magnitude(
     band: tuple[float, float],
 ) -> None:
     with pytest.raises(ValidationError, match="does not contain the magnitude"):
-        Value(magnitude=3.0, unit="s", provenance=Provenance.MODELED, band=band)
+        Value(magnitude=3.0, unit=Unit.S, provenance=Provenance.MODELED, band=band)
 
 
 def test_value_accepts_a_band_touching_the_magnitude() -> None:
-    value = Value(magnitude=3.0, unit="s", provenance=Provenance.MODELED, band=(3.0, 3.0))
+    value = Value(magnitude=3.0, unit=Unit.S, provenance=Provenance.MODELED, band=(3.0, 3.0))
     assert value.band == (3.0, 3.0)
 
 
 def test_value_rejects_a_non_finite_band() -> None:
     with pytest.raises(ValidationError, match="band edges must be finite"):
-        Value(magnitude=3.0, unit="s", provenance=Provenance.MODELED, band=(0.0, math.inf))
+        Value(magnitude=3.0, unit=Unit.S, provenance=Provenance.MODELED, band=(0.0, math.inf))
 
 
 def test_value_rejects_unknown_fields_nested_in_a_derivation() -> None:
-    data = {
+    data: JsonValue = {
         "magnitude": 1.0,
         "unit": "s",
         "provenance": "modeled",
@@ -106,13 +126,13 @@ def test_value_rejects_unknown_fields_nested_in_a_derivation() -> None:
         },
     }
     with pytest.raises(ValidationError, match=r"derivation\.inputs\.x\.u"):
-        Value.model_validate(data)
+        Value.from_json_data(data)
 
 
 def test_value_to_converts_magnitude_and_band_and_keeps_the_rest() -> None:
     value = _step_time()
-    in_ms = value.to("ms")
-    assert in_ms.unit == "ms"
+    in_ms = value.to(Unit.MS)
+    assert in_ms.unit is Unit.MS
     assert in_ms.magnitude == pytest.approx(2900.0)
     assert in_ms.band == pytest.approx((2600.0, 3300.0))
     assert in_ms.provenance is value.provenance
@@ -121,7 +141,7 @@ def test_value_to_converts_magnitude_and_band_and_keeps_the_rest() -> None:
 
 def test_value_to_rejects_another_dimension() -> None:
     with pytest.raises(UnitError, match="cannot convert"):
-        _step_time().to("GB")
+        _step_time().to(Unit.GB)
 
 
 def test_value_is_a_contract() -> None:
@@ -129,11 +149,11 @@ def test_value_is_a_contract() -> None:
 
 
 def _chain(depth: int) -> Value:
-    value = Value(magnitude=1.0, unit="s", provenance=Provenance.MODELED)
+    value = Value(magnitude=1.0, unit=Unit.S, provenance=Provenance.MODELED)
     for _ in range(depth):
         value = Value(
             magnitude=1.0,
-            unit="s",
+            unit=Unit.S,
             provenance=Provenance.MODELED,
             derivation=Derivation(formula="prev", inputs={"prev": value}),
         )
@@ -162,8 +182,8 @@ def test_derivations_deeper_than_the_limit_are_rejected_when_read() -> None:
 
 
 def test_equal_derivations_serialize_to_the_same_bytes_whatever_the_input_order() -> None:
-    a = Value(magnitude=1.0, unit="s", provenance=Provenance.MODELED)
-    b = Value(magnitude=2.0, unit="s", provenance=Provenance.MODELED)
+    a = Value(magnitude=1.0, unit=Unit.S, provenance=Provenance.MODELED)
+    b = Value(magnitude=2.0, unit=Unit.S, provenance=Provenance.MODELED)
     ab = Derivation(formula="a + b", inputs={"a": a, "b": b})
     ba = Derivation(formula="a + b", inputs={"b": b, "a": a})
     assert ab == ba

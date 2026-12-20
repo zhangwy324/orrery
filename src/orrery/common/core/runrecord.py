@@ -4,10 +4,10 @@ import importlib.metadata
 import platform
 from typing import Self, cast
 
-from pydantic import BaseModel, Field, JsonValue, field_validator
+from pydantic import BaseModel, JsonValue
 
 from orrery.common.core.contract import Contract
-from orrery.common.core.ids import RunId, check_run_id
+from orrery.common.core.ids import RunId
 
 
 class SoftwareVersions(Contract):
@@ -45,17 +45,11 @@ class RunRecord(Contract):
     """
 
     run_id: RunId
-    # Strict, like Rng's seed: a record reading `"seed": "5"` or `true` must not replay.
-    seed: int = Field(strict=True)
+    seed: int
     versions: SoftwareVersions
     config: JsonValue
     host_profile: JsonValue = None
     resolved_request: JsonValue = None
-
-    @field_validator("run_id")
-    @classmethod
-    def _well_formed_run_id(cls, run_id: str) -> RunId:
-        return check_run_id(run_id)
 
     @classmethod
     def capture(

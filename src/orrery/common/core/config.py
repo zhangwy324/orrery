@@ -1,10 +1,12 @@
-"""Loading YAML config files into validated schemas."""
+"""Loading YAML config files into strictly parsed schemas."""
 
+import json
+import re
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NoReturn, cast
 
 import yaml
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, JsonValue, ValidationError
 from pydantic_core import ErrorDetails
 
 
@@ -21,10 +23,17 @@ class ConfigError(ValueError):
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
-    """YAML's safe loader, except that a key repeated in one mapping is an error.
+    """YAML's safe loader, with YAML 1.2 core-schema scalars and no repeated keys.
 
-    Merge keys (``<<: *anchor``) still work, and a key written out overrides a merged one.
+    A key repeated in one mapping is an error. Merge keys (``<<: *anchor``) still work, and
+    a key written out overrides a merged one. Plain scalars resolve by the YAML 1.2 core
+    schema, not PyYAML's YAML 1.1 rules: only ``true`` and ``false`` are booleans (``yes``,
+    ``on`` are strings), there are no sexagesimal numbers (``1:30`` is a string) or
+    timestamps, and ``1e3`` is a float. A decimal with a leading zero (``010``: 8 in YAML
+    1.1, 10 in 1.2) stays a string, so a numeric field rejects it rather than guess.
     """
+
+    yaml_implicit_resolvers: dict[Any, Any] = {}  # noqa: RUF012  (PyYAML's own class table)
 
 
 _MERGE_TAG = "tag:yaml.org,2002:merge"
@@ -73,13 +82,39 @@ _UniqueKeyLoader.add_constructor(
     yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_unique_mapping
 )
 
+# YAML 1.2 core schema (https://yaml.org/spec/1.2.2/#1032-tag-resolution), except that a
+# decimal with a leading zero is not a number. The int resolver is added before the float
+# one, so a plain integer resolves as an int.
+_IMPLICIT: list[tuple[str, str, list[str]]] = [
+    ("bool", r"true|True|TRUE|false|False|FALSE", list("tTfF")),
+    ("int", r"[-+]?(?:0|[1-9][0-9]*)|0o[0-7]+|0x[0-9a-fA-F]+", list("-+0123456789")),
+    (
+        "float",
+        r"[-+]?(?:\.[0-9]+|(?:0|[1-9][0-9]*)(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?"
+        r"|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)",
+        list("-+0123456789."),
+    ),
+    ("null", r"~|null|Null|NULL|", ["~", "n", "N", ""]),
+    ("merge", r"<<", ["<"]),
+]
+for _kind, _pattern, _first in _IMPLICIT:
+    _UniqueKeyLoader.add_implicit_resolver(  # pyright: ignore[reportUnknownMemberType]
+        f"tag:yaml.org,2002:{_kind}", re.compile(f"^(?:{_pattern})$"), _first
+    )
+
 
 def load_config[S: BaseModel](path: str | Path, schema: type[S]) -> S:
-    """Read the YAML file at ``path`` and validate it as ``schema``.
+    """Read the YAML file at ``path`` and parse it strictly as ``schema``.
+
+    The document is parsed as JSON data would be, in strict mode (ARCHITECTURE P9):
+    sequences give tuples, strings give enums, and nothing is coerced, so ``gpus: "8"``,
+    ``gpus: yes`` and ``gpus: 010`` are errors. Plain scalars follow YAML 1.2.
 
     Raises ``ConfigError`` naming the file and each problem: a missing or unreadable file,
     text that is not UTF-8, invalid YAML, a repeated or unhashable key, a document that is
-    not a mapping, or fields that fail the schema (each given by its dotted location).
+    not a mapping, data JSON cannot hold (a non-string key, an explicitly tagged date,
+    binary or set, a value that contains itself), or fields that fail the schema (each
+    given by its dotted location).
     """
     path = Path(path)
     try:
@@ -96,9 +131,42 @@ def load_config[S: BaseModel](path: str | Path, schema: type[S]) -> S:
         found = "an empty file" if data is None else type(data).__name__
         raise ConfigError(path, [f"expected a mapping at the top level, found {found}"])
     try:
-        return schema.model_validate(data)
+        text = json.dumps(_json_data(data, (), set()), allow_nan=True)
+    except _NotJson as e:
+        raise ConfigError(path, [str(e)]) from e
+    try:
+        return schema.model_validate_json(text, strict=True)
     except ValidationError as e:
         raise ConfigError(path, [_describe(error) for error in e.errors()]) from e
+
+
+class _NotJson(Exception):
+    """YAML data with no JSON form."""
+
+
+def _json_data(data: Any, where: tuple[str, ...], open_: set[int]) -> JsonValue:
+    """``data`` checked to be JSON data: str-keyed mappings, lists and JSON scalars."""
+    here = ".".join(where) or "(top level)"
+    if data is None or isinstance(data, str | bool | int | float):
+        return data  # .inf and .nan are written as Infinity and NaN
+    if isinstance(data, dict | list):
+        ident = id(cast("object", data))
+        if ident in open_:
+            raise _NotJson(f"{here}: a value that contains itself")
+        open_.add(ident)
+        try:
+            if isinstance(data, list):
+                items = cast("list[Any]", data)
+                return [_json_data(v, (*where, str(i)), open_) for i, v in enumerate(items)]
+            out: dict[str, JsonValue] = {}
+            for key, value in cast("dict[Any, Any]", data).items():
+                if not isinstance(key, str):
+                    raise _NotJson(f"{here}: key {key!r} is not a string")
+                out[key] = _json_data(value, (*where, key), open_)
+            return out
+        finally:
+            open_.discard(ident)
+    raise _NotJson(f"{here}: a {type(data).__name__} value has no JSON form")
 
 
 def _describe(error: ErrorDetails) -> str:

@@ -1,3 +1,4 @@
+import math
 import pickle
 from pathlib import Path
 
@@ -157,3 +158,77 @@ def test_load_config_reports_a_mapping_that_merges_itself_as_a_config_error(
 ) -> None:
     with pytest.raises(ConfigError):
         load_config(_write(tmp_path, "nodes: &a {<<: *a}\n"), Cluster)
+
+
+class Knobs(Contract):
+    count: int = 0
+    ratio: float = 0.0
+    label: str = ""
+    on: bool = False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "count: '8'\n",
+        "count: yes\n",
+        "count: true\n",
+        "count: 5.0\n",
+        "count: 010\n",
+        "count: 1:30\n",
+        "label: 5\n",
+        "on: yes\n",
+        "on: 1\n",
+        "ratio: '0.5'\n",
+    ],
+)
+def test_load_config_does_not_coerce(tmp_path: Path, text: str) -> None:
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, text), Knobs)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("label: yes\n", Knobs(label="yes")),
+        ("label: 010\n", Knobs(label="010")),
+        ("label: 1:30\n", Knobs(label="1:30")),
+        ("label: 2026-12-20\n", Knobs(label="2026-12-20")),
+        ("on: true\ncount: -12\n", Knobs(on=True, count=-12)),
+        ("count: 0x1F\n", Knobs(count=31)),
+        ("count: 0o17\n", Knobs(count=15)),
+        ("ratio: 1e3\n", Knobs(ratio=1000.0)),
+        ("ratio: 3\n", Knobs(ratio=3.0)),
+        ("ratio: .5\n", Knobs(ratio=0.5)),
+    ],
+)
+def test_load_config_resolves_plain_scalars_by_yaml_1_2(
+    tmp_path: Path, text: str, expected: Knobs
+) -> None:
+    assert load_config(_write(tmp_path, text), Knobs) == expected
+
+
+@pytest.mark.parametrize("text", ["label: ~\n", "label: null\n", "label:\n"])
+def test_load_config_reads_null_as_null_not_a_string(tmp_path: Path, text: str) -> None:
+    with pytest.raises(ConfigError, match="label"):
+        load_config(_write(tmp_path, text), Knobs)
+
+
+def test_load_config_reads_yaml_infinity(tmp_path: Path) -> None:
+    assert load_config(_write(tmp_path, "ratio: .inf\n"), Knobs).ratio == math.inf
+
+
+def test_load_config_rejects_a_key_that_is_not_a_string(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="key 1 is not a string"):
+        load_config(_write(tmp_path, "1: x\n"), Knobs)
+
+
+@pytest.mark.parametrize("value", ["!!timestamp 2026-12-20", "!!binary aGk=", "!!set {a}"])
+def test_load_config_rejects_tagged_values_json_cannot_hold(tmp_path: Path, value: str) -> None:
+    with pytest.raises(ConfigError, match=r"label: a \w+ value has no JSON form"):
+        load_config(_write(tmp_path, f"label: {value}\n"), Knobs)
+
+
+def test_load_config_rejects_a_value_that_contains_itself(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="contains itself"):
+        load_config(_write(tmp_path, "label: &a [*a]\n"), Knobs)

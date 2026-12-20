@@ -13,6 +13,7 @@ from orrery.common import (
     Rng,
     RunId,
     RunRecord,
+    Unit,
     Value,
     load_config,
 )
@@ -27,7 +28,7 @@ class TrainConfig(Contract):
 
 
 def _config() -> TrainConfig:
-    budget = Value(magnitude=8.0, unit="h", provenance=Provenance.ASSUMED)
+    budget = Value(magnitude=8.0, unit=Unit.H, provenance=Provenance.ASSUMED)
     return TrainConfig(model="tiny", tokens=1_000_000, lr=3e-4, budget=budget)
 
 
@@ -94,7 +95,7 @@ def test_a_config_loaded_from_yaml_is_recorded_stored_and_read_back(tmp_path: Pa
 
     back = RunRecord.model_validate_json(run_dir.record.read_text(encoding="utf-8"))
     assert back == record
-    assert TrainConfig.model_validate(back.config) == config
+    assert TrainConfig.from_json_data(back.config) == config
     assert Rng(back.seed).stream("data").random() == Rng(42).stream("data").random()
 
 
@@ -105,9 +106,16 @@ def test_record_rejects_a_seed_that_is_not_an_integer(seed: str) -> None:
         RunRecord.model_validate_json(text.replace('"seed":5', f'"seed":{seed}'))
 
 
-def test_record_rejects_a_malformed_run_id() -> None:
-    with pytest.raises(ValidationError, match="not a run ID"):
-        RunRecord.capture(RunId("../x"), 0, {})
+@pytest.mark.parametrize("run_id", ['"../x"', '"run-0"', "1"])
+def test_record_rejects_a_malformed_run_id_when_read(run_id: str) -> None:
+    text = RunRecord.capture(RunId("run-1"), 5, {}).model_dump_json()
+    with pytest.raises(ValidationError, match="run_id"):
+        RunRecord.model_validate_json(text.replace('"run_id":"run-1"', f'"run_id":{run_id}'))
+
+
+def test_record_reads_its_run_id_as_a_run_id() -> None:
+    text = RunRecord.capture(RunId("run-4"), 5, {}).model_dump_json()
+    assert type(RunRecord.model_validate_json(text).run_id) is RunId
 
 
 def test_two_captures_of_the_same_run_serialize_to_the_same_bytes() -> None:
