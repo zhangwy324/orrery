@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from orrery.common.core.ids import RunId, check_run_id
+from orrery.common.core.ids import RunId
 
 
 class RunDir:
@@ -40,5 +40,11 @@ class LabDir:
         return self.root / "runs"
 
     def run(self, run_id: RunId) -> RunDir:
-        """The directory of the run ``run_id``. Raises ``ValueError`` for a malformed ID."""
-        return RunDir(self.runs / check_run_id(run_id))
+        """The directory of the run ``run_id``.
+
+        A ``RunId`` is always well formed, so the path stays inside the lab directory; a plain
+        string raises ``TypeError`` (parse it with ``RunId(text)`` first).
+        """
+        if not isinstance(run_id, RunId):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise TypeError(f"expected a RunId, not {type(run_id).__name__}")
+        return RunDir(self.runs / run_id)

@@ -7,7 +7,7 @@ from typing import Self
 from pydantic import Field, PrivateAttr, field_validator, model_validator
 
 from orrery.common.core.contract import Contract
-from orrery.common.core.units import convert, dimension
+from orrery.common.core.units import Unit, convert
 
 
 class Provenance(StrEnum):
@@ -62,23 +62,17 @@ class Derivation(Contract):
 class Value(Contract):
     """A number Orrery reports, never a bare float (ARCHITECTURE P5).
 
-    ``Value(magnitude=3.2, unit="s", provenance=Provenance.MODELED, band=(2.9, 3.6))``.
-    The magnitude and band are finite, the band contains the magnitude, and the unit is
-    one of ``units()``. A Value has no arithmetic: a producer that combines Values builds
-    the result and its ``Derivation`` explicitly.
+    ``Value(magnitude=3.2, unit=Unit.S, provenance=Provenance.MODELED, band=(2.9, 3.6))``.
+    The magnitude and band are finite, the band contains the magnitude, and the unit is a
+    ``Unit`` (in JSON, its symbol: ``"unit": "s"``). A Value has no arithmetic: a producer
+    that combines Values builds the result and its ``Derivation`` explicitly.
     """
 
     magnitude: float = Field(allow_inf_nan=False)
-    unit: str
+    unit: Unit
     provenance: Provenance
     band: tuple[float, float] | None = None
     derivation: Derivation | None = None
-
-    @field_validator("unit")
-    @classmethod
-    def _known_unit(cls, unit: str) -> str:
-        dimension(unit)
-        return unit
 
     @field_validator("band")
     @classmethod
@@ -97,7 +91,7 @@ class Value(Contract):
                 )
         return self
 
-    def to(self, unit: str) -> "Value":
+    def to(self, unit: Unit) -> "Value":
         """This Value in ``unit``, which must measure the same dimension.
 
         Provenance and derivation are kept; the magnitude and band are converted. Raises

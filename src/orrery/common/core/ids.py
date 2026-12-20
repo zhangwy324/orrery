@@ -1,34 +1,68 @@
 """Typed IDs, minted in order so the same lab history gives the same IDs (NFR-1)."""
 
 import re
-from typing import NewType
+from typing import Any, Self
 
-from pydantic import Field
+from pydantic import Field, GetCoreSchemaHandler
+from pydantic_core import CoreSchema, core_schema
 
 from orrery.common.core.contract import Contract
 
-JobId = NewType("JobId", int)
-"""A job's ID: a positive integer, like Slurm's."""
 
-RunId = NewType("RunId", str)
-"""A run's ID, ``"run-<n>"``: it names the run's directory in the lab (``LabDir``)."""
+class JobId(int):
+    """A job's ID: a positive integer, like Slurm's.
+
+    ``JobId(3)``; anything but a positive ``int`` (``True``, ``3.0``, ``"3"``, 0) raises
+    ``ValueError``, so a ``JobId`` is always well formed. In JSON it is a plain integer.
+    """
+
+    __slots__ = ()
+
+    def __new__(cls, value: int) -> Self:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise ValueError(f"not a job ID: {value!r}")
+        return super().__new__(cls, value)
+
+    @classmethod
+    def __get_pydantic_core_schema__(cls, source: Any, handler: GetCoreSchemaHandler) -> CoreSchema:
+        return core_schema.no_info_after_validator_function(
+            cls,
+            core_schema.int_schema(strict=True),
+            serialization=core_schema.plain_serializer_function_ser_schema(int, when_used="json"),
+        )
+
 
 _RUN_ID = re.compile(r"run-[1-9][0-9]*")
 
 
-def check_run_id(run_id: str) -> RunId:
-    """``run_id`` as a ``RunId``. Raises ``ValueError`` unless it is ``run-<n>``, n >= 1."""
-    if not _RUN_ID.fullmatch(run_id):
-        raise ValueError(f"not a run ID: {run_id!r}")
-    return RunId(run_id)
+class RunId(str):
+    """A run's ID, ``"run-<n>"`` with n >= 1: it names the run's directory (``LabDir``).
+
+    ``RunId("run-12")``; anything else (``"run-0"``, ``"run-01"``, ``"../x"``) raises
+    ``ValueError``, so a ``RunId`` is always well formed. In JSON it is a plain string.
+    """
+
+    __slots__ = ()
+
+    def __new__(cls, value: str) -> Self:
+        if not isinstance(value, str) or not _RUN_ID.fullmatch(value):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise ValueError(f"not a run ID: {value!r}")
+        return super().__new__(cls, value)
+
+    @classmethod
+    def __get_pydantic_core_schema__(cls, source: Any, handler: GetCoreSchemaHandler) -> CoreSchema:
+        return core_schema.no_info_after_validator_function(
+            cls,
+            core_schema.str_schema(strict=True),
+            serialization=core_schema.plain_serializer_function_ser_schema(str, when_used="json"),
+        )
 
 
 class IdsIssued(Contract):
     """How many IDs of each kind a lab has issued: what a snapshot keeps to resume minting."""
 
-    # Strict: a snapshot saying `jobs: true` must not resume at 1 and reissue IDs.
-    jobs: int = Field(default=0, ge=0, strict=True)
-    runs: int = Field(default=0, ge=0, strict=True)
+    jobs: int = Field(default=0, ge=0)
+    runs: int = Field(default=0, ge=0)
 
 
 class IdMinter:

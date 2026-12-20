@@ -1,8 +1,9 @@
+import json
 import math
 from enum import StrEnum
 
 import pytest
-from pydantic import ValidationError
+from pydantic import JsonValue, ValidationError
 
 from orrery.common import Contract
 
@@ -70,3 +71,52 @@ def test_contract_cannot_be_changed_after_construction() -> None:
 
 def test_equal_contracts_hash_equal() -> None:
     assert hash(_sample()) == hash(_sample())
+
+
+@pytest.mark.parametrize("width", ["64", True, 64.0])
+def test_contract_does_not_coerce_into_an_int(width: object) -> None:
+    with pytest.raises(ValidationError, match="width"):
+        Layer(width=width)  # pyright: ignore[reportArgumentType]
+    with pytest.raises(ValidationError, match="width"):
+        Layer.model_validate_json(f'{{"width": {json.dumps(width)}}}')
+
+
+def test_contract_does_not_coerce_a_number_into_a_string() -> None:
+    with pytest.raises(ValidationError, match="name"):
+        Sample.model_validate_json('{"name": 5, "layers": []}')
+
+
+def test_contract_accepts_an_int_for_a_float() -> None:
+    assert Sample(name="x", layers=(), scale=2).scale == 2.0
+
+
+def test_contract_reads_arrays_as_tuples_and_strings_as_enums_from_json() -> None:
+    sample = Sample.model_validate_json(
+        '{"name": "x", "layers": [{"width": 8, "kind": "moe"}], "tags": ["a"]}'
+    )
+    assert sample.layers == (Layer(width=8, kind=Kind.MOE),)
+    assert sample.tags == ("a",)
+
+
+def test_contract_requires_an_enum_member_in_python() -> None:
+    with pytest.raises(ValidationError, match="kind"):
+        Layer(width=8, kind="moe")  # pyright: ignore[reportArgumentType]
+
+
+def test_from_json_data_parses_decoded_json_strictly() -> None:
+    data: JsonValue = {"name": "x", "layers": [{"width": 8, "kind": "moe"}]}
+    assert Sample.from_json_data(data).layers == (Layer(width=8, kind=Kind.MOE),)
+    with pytest.raises(ValidationError, match="width"):
+        Sample.from_json_data({"name": "x", "layers": [{"width": "8"}]})
+
+
+class _Bag(Contract):
+    counts: dict[str, int] = {}  # noqa: RUF012  (a test contract; copied by pydantic)
+    sizes: tuple[int, ...] = ()
+
+
+@pytest.mark.parametrize("data", [{"counts": {1: 2}}, {"counts": {None: 2}}, {"sizes": (1, 2)}])
+def test_from_json_data_rejects_data_that_is_not_json(data: object) -> None:
+    # json.dumps would quietly turn these into {"1": 2}, {"null": 2} and [1, 2].
+    with pytest.raises(ValidationError):
+        _Bag.from_json_data(data)  # pyright: ignore[reportArgumentType]

@@ -24,7 +24,6 @@ def test_lab_dir_creates_nothing(tmp_path: Path) -> None:
     assert not (tmp_path / "lab").exists()
 
 
-@pytest.mark.parametrize("bad", ["../escape", "run-0", "run-", "run-1/x", "RUN-1", "run-01", ""])
-def test_lab_dir_rejects_malformed_run_ids(tmp_path: Path, bad: str) -> None:
-    with pytest.raises(ValueError, match="not a run ID"):
-        LabDir(tmp_path).run(RunId(bad))
+def test_lab_dir_takes_only_a_parsed_run_id(tmp_path: Path) -> None:
+    with pytest.raises(TypeError, match="expected a RunId"):
+        LabDir(tmp_path).run("../escape")  # pyright: ignore[reportArgumentType]
