@@ -1,5 +1,5 @@
 import pytest
-from pydantic import ValidationError
+from pydantic import JsonValue, ValidationError
 
 from orrery.common import (
     Derivation,
@@ -116,6 +116,7 @@ def test_a_model_given_by_id_states_no_maximum_context() -> None:
     plan = ParallelPlan.model_validate_json(_with_seq_length(1 << 20).model_dump_json())
     by_id = HuggingFaceModel.model_validate_json('{"model_id": "meta-llama/Meta-Llama-3-70B"}')
     assert _preset(model=by_id, plan=plan).plan.seq_length == 1 << 20
-    for config in ({"model_type": "llama"}, {"max_position_embeddings": True}):
+    configs: tuple[JsonValue, ...] = ({"model_type": "llama"}, {"max_position_embeddings": True})
+    for config in configs:
         model = HuggingFaceModel(config=config)
         assert _preset(model=model, plan=plan).plan.seq_length == 1 << 20
