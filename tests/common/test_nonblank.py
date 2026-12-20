@@ -171,8 +171,6 @@ def test_a_name_field_writes_min_length_into_its_json_schema() -> None:
     assert schema["properties"]["cluster"] == {"minLength": 1, "title": "Cluster", "type": "string"}
 
 
-# The schema leaves out the FrozenMap() default, which a bare FrozenMap cannot serialize.
-@pytest.mark.filterwarnings("ignore:Default value FrozenMap")
 def test_a_derivation_writes_its_input_name_rule_into_its_json_schema() -> None:
     schema = Derivation.model_json_schema()
     assert schema["$ref"] == "#/$defs/Derivation"  # it holds Values, which hold Derivations
