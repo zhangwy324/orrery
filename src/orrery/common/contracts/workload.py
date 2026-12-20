@@ -1,0 +1,197 @@
+"""What a job runs: the model (``ModelSpec``) and its split across devices (``ParallelPlan``)."""
+
+import re
+from enum import StrEnum
+from typing import Annotated, Any, ClassVar, Literal, Self
+
+from pydantic import Field, GetCoreSchemaHandler, JsonValue, model_validator
+from pydantic_core import CoreSchema, core_schema
+
+from orrery.common.core import Contract
+
+
+class Precision(StrEnum):
+    """A numeric format for compute, as datasheets and training configs name them."""
+
+    FP32 = "fp32"
+    TF32 = "tf32"
+    BF16 = "bf16"
+    FP16 = "fp16"
+    FP8 = "fp8"
+    FP4 = "fp4"
+    INT8 = "int8"
+
+
+_FACTORY = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*:[A-Za-z_]\w*", re.ASCII)
+
+
+class FactoryRef(str):
+    """Where a model factory lives, ``"package.module:build"``: parsed here, imported only
+    by the boxes that build models (FR-TR-1)."""
+
+    __slots__ = ()
+
+    def __new__(cls, value: str) -> Self:
+        if not isinstance(value, str) or not _FACTORY.fullmatch(value):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise ValueError(f"not a factory reference (module:function): {value!r}")
+        return super().__new__(cls, value)
+
+    @classmethod
+    def __get_pydantic_core_schema__(cls, source: Any, handler: GetCoreSchemaHandler) -> CoreSchema:
+        return core_schema.no_info_after_validator_function(
+            cls,
+            core_schema.str_schema(strict=True),
+            serialization=core_schema.plain_serializer_function_ser_schema(str, when_used="json"),
+        )
+
+
+class KnobRole(StrEnum):
+    """What a scaling knob changes when a model is resized (PRD §5.1)."""
+
+    WIDTH = "width"
+    DEPTH = "depth"
+    HEADS = "heads"
+    FFN = "ffn"
+    EXPERTS = "experts"
+    VOCAB = "vocab"
+    CONTEXT = "context"
+
+
+class ScalingKnob(Contract):
+    """One config key a factory model is resized through: ``role`` names what it changes."""
+
+    role: KnobRole
+    key: str = Field(min_length=1)
+
+
+_HF_ID = re.compile(r"[\w.-]+(?:/[\w.-]+)?", re.ASCII)
+
+
+def _config_object(config: JsonValue, what: str) -> dict[str, JsonValue]:
+    if not isinstance(config, dict):
+        raise ValueError(f"{what} must be a JSON object")
+    return config
+
+
+class HuggingFaceModel(Contract):
+    """A model as Hugging Face describes it: a hub id, or the contents of its ``config.json``.
+
+    Exactly one of ``model_id`` and ``config`` is given. Common does not read the config;
+    the boxes that build or trace the model do.
+    """
+
+    # config is a JSON payload (a Hugging Face config.json), stored as given.
+    mutable_fields: ClassVar[frozenset[str]] = frozenset({"config"})
+
+    kind: Literal["huggingface"] = "huggingface"
+    model_id: str | None = None
+    config: JsonValue = None
+
+    @model_validator(mode="after")
+    def _one_source(self) -> Self:
+        if (self.model_id is None) == (self.config is None):
+            raise ValueError("give exactly one of model_id and config")
+        if self.model_id is not None and not _HF_ID.fullmatch(self.model_id):
+            raise ValueError(f"not a Hugging Face model id: {self.model_id!r}")
+        if self.config is not None:
+            _config_object(self.config, "config")
+        return self
+
+
+class FactoryModel(Contract):
+    """User PyTorch code: ``build(config) -> nn.Module``, with its config and scaling knobs.
+
+    Each knob names a top-level config key holding a positive integer; a role appears at
+    most once.
+    """
+
+    # config is a JSON payload passed to the factory as given.
+    mutable_fields: ClassVar[frozenset[str]] = frozenset({"config"})
+
+    kind: Literal["factory"] = "factory"
+    factory: FactoryRef
+    config: JsonValue
+    scaling_knobs: tuple[ScalingKnob, ...] = ()
+
+    @model_validator(mode="after")
+    def _knobs_name_config_keys(self) -> Self:
+        config = _config_object(self.config, "config")
+        roles = [knob.role for knob in self.scaling_knobs]
+        if len(set(roles)) != len(roles):
+            raise ValueError("a scaling-knob role appears more than once")
+        for knob in self.scaling_knobs:
+            value = config.get(knob.key)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(
+                    f"scaling knob {knob.role} names {knob.key!r}, "
+                    "which must be a positive integer in config"
+                )
+        return self
+
+
+ModelSpec = Annotated[HuggingFaceModel | FactoryModel, Field(discriminator="kind")]
+"""A model, as a Hugging Face model or a factory model; JSON tells them apart by ``kind``."""
+
+
+class Recompute(StrEnum):
+    """Activation recomputation, as Megatron-LM's ``--recompute-granularity`` names it."""
+
+    SELECTIVE = "selective"
+    FULL = "full"
+
+
+class ParallelPlan(Contract):
+    """How a training job is split across devices, in Megatron-LM's vocabulary (FR-IF-1).
+
+    The world size is tensor * pipeline * context * data parallel sizes; expert
+    parallelism is carved out of data * context. The plan checks only its own
+    consistency: whether it fits a model and a cluster is the performance model's call.
+    """
+
+    tensor_model_parallel_size: int = Field(default=1, ge=1)
+    pipeline_model_parallel_size: int = Field(default=1, ge=1)
+    virtual_pipeline_model_parallel_size: int = Field(default=1, ge=1)
+    context_parallel_size: int = Field(default=1, ge=1)
+    expert_model_parallel_size: int = Field(default=1, ge=1)
+    data_parallel_size: int = Field(default=1, ge=1)
+    sequence_parallel: bool = False
+    zero_stage: int = Field(default=0, ge=0, le=3)
+    micro_batch_size: int = Field(ge=1)
+    global_batch_size: int = Field(ge=1)
+    recompute_granularity: Recompute | None = None
+    precision: Precision = Precision.BF16
+
+    @property
+    def world_size(self) -> int:
+        """How many devices the plan uses."""
+        return (
+            self.tensor_model_parallel_size
+            * self.pipeline_model_parallel_size
+            * self.context_parallel_size
+            * self.data_parallel_size
+        )
+
+    @property
+    def gradient_accumulation_steps(self) -> int:
+        """Micro-batches each data-parallel rank runs per optimizer step."""
+        return self.global_batch_size // (self.micro_batch_size * self.data_parallel_size)
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        per_step = self.micro_batch_size * self.data_parallel_size
+        if self.global_batch_size % per_step:
+            raise ValueError(
+                f"global batch {self.global_batch_size} is not a multiple of "
+                f"micro batch * data parallel = {per_step}"
+            )
+        if self.virtual_pipeline_model_parallel_size > 1 and self.pipeline_model_parallel_size == 1:
+            raise ValueError("virtual pipeline stages need pipeline parallelism")
+        expert_pool = self.data_parallel_size * self.context_parallel_size
+        if expert_pool % self.expert_model_parallel_size:
+            raise ValueError(
+                f"expert parallel size {self.expert_model_parallel_size} does not divide "
+                f"data * context parallel = {expert_pool}"
+            )
+        if self.sequence_parallel and self.tensor_model_parallel_size == 1:
+            raise ValueError("sequence parallelism needs tensor parallelism")
+        return self
