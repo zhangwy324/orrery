@@ -8,20 +8,20 @@ from typing import ClassVar, Self
 from pydantic import BaseModel, JsonValue
 
 from orrery.common.contracts.host import HostProfile
-from orrery.common.core import Contract, RunId
+from orrery.common.core import Contract, FrozenMap, RunId
 
 
 class SoftwareVersions(Contract):
-    """The software a run used: Orrery, Python, the platform and every installed package."""
+    """The software a run used: Orrery, Python, the platform and every installed package.
 
-    # packages is a mapping sorted by name when captured, not changed in place.
-    mutable_fields: ClassVar[frozenset[str]] = frozenset({"packages"})
-    __hash__: ClassVar[None]  # for pyright: unhashable (T21-D3)
+    ``packages`` maps each package's name, as its metadata writes it, to its version,
+    sorted by name.
+    """
 
     orrery: str
     python: str
     platform: str
-    packages: dict[str, str]
+    packages: FrozenMap[str]
 
     @classmethod
     def capture(cls) -> Self:
@@ -42,7 +42,7 @@ class SoftwareVersions(Contract):
             orrery=importlib.metadata.version("orrery-lab"),
             python=platform.python_version(),
             platform=platform.platform(),
-            packages=dict(sorted(packages.items())),
+            packages=FrozenMap(packages),
         )
 
 

@@ -1,4 +1,4 @@
-"""Contracts holding mappings are unhashable, and pyright says so too.
+"""Contracts holding JSON payloads are unhashable, and pyright says so too.
 
 Pyright checks this file with reportUnnecessaryTypeIgnoreComment on, so each
 ``pyright: ignore[reportUnhashable]`` below fails the check once pyright stops
@@ -10,6 +10,7 @@ import pytest
 from orrery.common import (
     FactoryModel,
     FactoryRef,
+    FrozenMap,
     HuggingFaceModel,
     Provenance,
     RunId,
@@ -28,10 +29,17 @@ def test_a_run_record_is_unhashable() -> None:
         _ = {record}  # pyright: ignore[reportUnhashable]
 
 
-def test_software_versions_are_unhashable() -> None:
-    versions = SoftwareVersions(orrery="0", python="3.13", platform="x", packages={})
-    with pytest.raises(TypeError, match="unhashable"):
-        _ = {versions}  # pyright: ignore[reportUnhashable]
+def test_equal_software_versions_hash_equal() -> None:
+    # No pyright ignore: pyright must agree they hash.
+    a = SoftwareVersions(
+        orrery="0", python="3.13", platform="x", packages=FrozenMap({"b": "2", "a": "1"})
+    )
+    b = SoftwareVersions(
+        orrery="0", python="3.13", platform="x", packages=FrozenMap({"a": "1", "b": "2"})
+    )
+    other = a.model_copy(update={"packages": FrozenMap({"a": "1", "b": "3"})})
+    assert hash(a) == hash(b)
+    assert len({a, b, other}) == 2
 
 
 def test_a_hugging_face_model_given_by_config_is_unhashable() -> None:

@@ -1,4 +1,5 @@
 import importlib.metadata
+import pickle
 import platform
 import sys
 import warnings
@@ -9,6 +10,7 @@ from pydantic import ValidationError
 
 from orrery.common import (
     Contract,
+    FrozenMap,
     HostProfile,
     IdMinter,
     LabDir,
@@ -132,6 +134,58 @@ def test_record_round_trips_through_json() -> None:
         RunId("run-3"), 7, _config(), host_profile=fixtures.desktop_host_profile()
     )
     assert RunRecord.model_validate_json(record.model_dump_json()) == record
+
+
+def test_record_round_trips_through_pickle() -> None:
+    record = RunRecord.capture(
+        RunId("run-3"), 7, _config(), host_profile=fixtures.desktop_host_profile()
+    )
+    back = pickle.loads(pickle.dumps(record))
+    assert back == record
+    assert type(back.versions.packages) is FrozenMap
+
+
+# Software versions as a record stores them: packages as a JSON object sorted by name.
+_STORED_VERSIONS = (
+    '{"orrery":"0.1.0","python":"3.13.1","platform":"Windows-11",'
+    '"packages":{"Pydantic":"2.0","numpy":"2.1","pyyaml":"6.0"}}'
+)
+
+
+def test_software_versions_read_and_write_packages_as_a_sorted_json_object() -> None:
+    versions = SoftwareVersions.model_validate_json(_STORED_VERSIONS)
+    assert versions.model_dump_json() == _STORED_VERSIONS
+    built = SoftwareVersions(
+        orrery="0.1.0",
+        python="3.13.1",
+        platform="Windows-11",
+        packages=FrozenMap({"pyyaml": "6.0", "numpy": "2.1", "Pydantic": "2.0"}),
+    )
+    assert built == versions
+    assert built.model_dump_json() == _STORED_VERSIONS
+
+
+def test_software_versions_packages_cannot_be_changed_in_place() -> None:
+    packages = SoftwareVersions.capture().packages
+    with pytest.raises(TypeError):
+        packages["pydantic"] = "0.0"  # pyright: ignore[reportIndexIssue]
+    assert packages["pydantic"] == importlib.metadata.version("pydantic")
+
+
+def test_software_versions_take_packages_as_a_frozen_map_not_a_dict() -> None:
+    with pytest.raises(ValidationError, match="packages"):
+        SoftwareVersions(
+            orrery="0",
+            python="3.13",
+            platform="x",
+            packages={"numpy": "2.1"},  # pyright: ignore[reportArgumentType]
+        )
+
+
+def test_software_versions_refuse_a_package_version_that_is_not_a_string() -> None:
+    text = _STORED_VERSIONS.replace('"numpy":"2.1"', '"numpy":2.1')
+    with pytest.raises(ValidationError, match="packages"):
+        SoftwareVersions.model_validate_json(text)
 
 
 def test_record_rejects_a_config_that_is_not_json() -> None:
