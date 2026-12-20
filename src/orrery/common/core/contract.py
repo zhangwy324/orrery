@@ -65,7 +65,11 @@ class Contract(BaseModel, metaclass=_ContractMeta):
     and ``FrozenMap`` fields as a ``FrozenMap``; a nested contract may be given as an
     instance or as a dict, which is parsed by the same strict rules (pyright accepts only
     an instance in a constructor call). JSON gives them as strings and objects, which
-    ``model_validate_json()`` and ``from_json_data()`` parse. Unknown fields are rejected,
+    ``model_validate_json()`` and ``from_json_data()`` parse. An instance of a nested
+    contract's declared type is kept as given; an instance of a subclass is parsed again
+    as the declared type, like a dict of its fields: extra fields are refused, and without
+    any it becomes an instance of the declared type, which is what its JSON reads back
+    as. Unknown fields are rejected,
     and fields cannot be reassigned (pyright reports it too). Instances hash over their
     fields, so equal contracts hash equal and can go in sets. ``model_dump_json()`` writes
     an instance and ``model_validate_json()`` reads it back to an equal one. Infinities and
@@ -106,6 +110,7 @@ class Contract(BaseModel, metaclass=_ContractMeta):
         frozen=True,
         extra="forbid",
         strict=True,
+        revalidate_instances="subclass-instances",
         ser_json_inf_nan="constants",
     )
 
