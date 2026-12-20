@@ -68,13 +68,14 @@ class Contract(BaseModel, metaclass=_ContractMeta):
     ``model_validate_json()`` and ``from_json_data()`` parse. An instance of a nested
     contract's declared type is kept as given; an instance of a subclass is parsed again
     as the declared type, like a dict of its fields: extra fields are refused, and without
-    any it becomes an instance of the declared type, which is what its JSON reads back
-    as. Unknown fields are rejected,
-    and fields cannot be reassigned (pyright reports it too). Instances hash over their
-    fields, so equal contracts hash equal and can go in sets. ``model_dump_json()`` writes
-    an instance and ``model_validate_json()`` reads it back to an equal one. Infinities and
-    NaN are written as ``Infinity`` and ``NaN``, which Python and pydantic read back but
-    strict JSON parsers do not (NaN, as always, is not equal to itself).
+    any it becomes an instance of the declared type, which is what its JSON reads back as.
+    Unknown fields are rejected, and fields cannot be reassigned (pyright reports it too).
+    Instances hash over their fields, so equal contracts hash equal and can go in sets.
+    ``model_dump_json()`` writes an instance and ``model_validate_json()`` reads it back
+    to an equal one. Infinities and NaN are written as ``Infinity`` and ``NaN``, which
+    Python and pydantic read back but strict JSON parsers do not (NaN, as always, is not
+    equal to itself). ``model_copy(update=...)`` and ``model_construct()`` skip parsing,
+    so none of this holds for what they build: use the constructor instead.
 
     Fields have immutable types, checked when a subclass is defined: tuples rather than
     lists, so an instance cannot change in place and stays hashable; no sets, whose JSON
