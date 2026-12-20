@@ -22,8 +22,8 @@ class HostAccelerator(Contract):
     precisions: tuple[Precision, ...] = Field(min_length=1)
     peak_compute: tuple[PeakCompute, ...] = ()
     memory_bandwidth: Value | None = None
-    driver_version: str | None = None
-    cuda_version: str | None = None
+    driver_version: NonBlank | None = None
+    cuda_version: NonBlank | None = None
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
@@ -50,7 +50,7 @@ class HostProfile(Contract):
     memory: Value
     os: NonBlank
     accelerator: HostAccelerator | None = None
-    torch_version: str | None = None
+    torch_version: NonBlank | None = None
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
