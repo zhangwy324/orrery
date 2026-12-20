@@ -1,0 +1,95 @@
+import importlib.metadata
+import platform
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from orrery.common import (
+    Contract,
+    IdMinter,
+    LabDir,
+    Provenance,
+    Rng,
+    RunId,
+    RunRecord,
+    Value,
+    load_config,
+)
+
+
+class TrainConfig(Contract):
+    model: str
+    tokens: int
+    lr: float
+    budget: Value
+
+
+def _config() -> TrainConfig:
+    budget = Value(magnitude=8.0, unit="h", provenance=Provenance.ASSUMED)
+    return TrainConfig(model="tiny", tokens=1_000_000, lr=3e-4, budget=budget)
+
+
+def test_capture_records_the_seed_config_and_software_versions() -> None:
+    record = RunRecord.capture(RunId("run-1"), 42, _config())
+    assert record.run_id == "run-1"
+    assert record.seed == 42
+    assert record.config == _config().model_dump(mode="json")
+    assert record.versions.orrery == importlib.metadata.version("orrery-lab")
+    assert record.versions.python == platform.python_version()
+    assert record.versions.platform == platform.platform()
+    assert record.versions.packages["pydantic"] == importlib.metadata.version("pydantic")
+    assert list(record.versions.packages) == sorted(record.versions.packages)
+
+
+def test_capture_stores_the_host_profile_and_resolved_request_as_json() -> None:
+    record = RunRecord.capture(
+        RunId("run-1"),
+        0,
+        {"model": "tiny"},
+        host_profile={"gpu": "RTX 5060", "vram_gb": 8},
+        resolved_request=_config(),
+    )
+    assert record.config == {"model": "tiny"}
+    assert record.host_profile == {"gpu": "RTX 5060", "vram_gb": 8}
+    assert record.resolved_request == _config().model_dump(mode="json")
+
+
+def test_capture_leaves_unknown_host_profile_and_request_empty() -> None:
+    record = RunRecord.capture(RunId("run-1"), 0, {})
+    assert (record.host_profile, record.resolved_request) == (None, None)
+
+
+def test_record_round_trips_through_json() -> None:
+    record = RunRecord.capture(RunId("run-3"), 7, _config(), host_profile={"cpus": 16})
+    assert RunRecord.model_validate_json(record.model_dump_json()) == record
+
+
+def test_record_rejects_a_config_that_is_not_json() -> None:
+    with pytest.raises(ValidationError):
+        RunRecord.capture(RunId("run-1"), 0, {"path": Path("x")})  # pyright: ignore[reportArgumentType]
+
+
+def test_a_config_loaded_from_yaml_is_recorded_stored_and_read_back(tmp_path: Path) -> None:
+    """The whole Common core together: a contract is written, validated, serialized, stored
+    under its run's directory and read back equal."""
+    config_path = tmp_path / "train.yaml"
+    config_path.write_text(
+        "model: tiny\ntokens: 1000000\nlr: 3.0e-4\n"
+        "budget: {magnitude: 8, unit: h, provenance: assumed}\n",
+        encoding="utf-8",
+    )
+    config = load_config(config_path, TrainConfig)
+    assert config == _config()
+    run_id = IdMinter().run()
+    rng = Rng(42)
+    record = RunRecord.capture(run_id, rng.seed, config)
+
+    run_dir = LabDir(tmp_path / "lab").run(run_id)
+    run_dir.path.mkdir(parents=True)
+    run_dir.record.write_text(record.model_dump_json(indent=2), encoding="utf-8")
+
+    back = RunRecord.model_validate_json(run_dir.record.read_text(encoding="utf-8"))
+    assert back == record
+    assert TrainConfig.model_validate(back.config) == config
+    assert Rng(back.seed).stream("data").random() == Rng(42).stream("data").random()
