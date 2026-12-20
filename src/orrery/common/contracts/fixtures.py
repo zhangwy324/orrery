@@ -204,7 +204,10 @@ def _rtx5060_tensor(precision: Precision, flop_per_sm_cycle: int, rtx5070: str) 
             sms * flop_per_sm_cycle * 2.50e9 / 1e12,
             Unit.TFLOP_PER_S,
             f"{_RTX5060_CORES}; {_RTX5070}: {rtx5070} dense",
-            formula=f"cuda_cores / 128 * {flop_per_sm_cycle} FLOP per SM per cycle * boost_clock",
+            formula=(
+                "cuda_cores / 128 * flop_per_sm_cycle * boost_clock, flop_per_sm_cycle = "
+                f"round(rtx5070_dense / (48 * 2.512 GHz)) = {flop_per_sm_cycle}"
+            ),
         ),
     )
 
@@ -235,7 +238,7 @@ def desktop_cluster() -> ClusterSpec:
             _rtx5060_tensor(Precision.BF16, 512, "BF16 61.7 TFLOP/s with FP32 accumulate"),
             _rtx5060_tensor(Precision.FP16, 512, "FP16 61.7 TFLOP/s with FP32 accumulate"),
             _rtx5060_tensor(Precision.FP8, 1024, "FP8 123.5 TFLOP/s with FP32 accumulate"),
-            _rtx5060_tensor(Precision.FP4, 4096, "FP4 493.9 TFLOP/s"),
+            _rtx5060_tensor(Precision.FP4, 4096, "FP4 493.9 TFLOP/s with FP32 accumulate"),
         ),
     )
     node = NodeSpec(
