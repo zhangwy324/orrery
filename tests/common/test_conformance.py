@@ -45,6 +45,12 @@ def test_a_contract_that_writes_different_json_twice_fails() -> None:
         check_round_trip(_Drifting(name="x"))
 
 
+def test_a_contract_that_loads_differently_through_load_config_fails() -> None:
+    # PyYAML reads U+0085 (NEL) as a line break, even inside a quoted JSON string.
+    with pytest.raises(AssertionError, match="does not load equal through load_config"):
+        check_round_trip(_Ok(name="a\x85b"))
+
+
 def test_a_contract_that_does_not_load_through_load_config_fails() -> None:
     # Infinity reads back from JSON (T7-D14) but is not a YAML 1.2 number.
     with pytest.raises(AssertionError, match="does not load through load_config"):

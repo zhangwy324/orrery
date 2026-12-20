@@ -1,5 +1,6 @@
 """What a job runs: the model (``ModelSpec``) and its split across devices (``ParallelPlan``)."""
 
+import keyword
 import re
 from enum import StrEnum
 from typing import Annotated, Any, ClassVar, Literal, Self
@@ -32,7 +33,11 @@ class FactoryRef(str):
     __slots__ = ()
 
     def __new__(cls, value: str) -> Self:
-        if not isinstance(value, str) or not _FACTORY.fullmatch(value):  # pyright: ignore[reportUnnecessaryIsInstance]
+        if (
+            not isinstance(value, str)  # pyright: ignore[reportUnnecessaryIsInstance]
+            or not _FACTORY.fullmatch(value)
+            or any(keyword.iskeyword(part) for part in re.split(r"[.:]", value))
+        ):
             raise ValueError(f"not a factory reference (module:function): {value!r}")
         return super().__new__(cls, value)
 
@@ -64,7 +69,29 @@ class ScalingKnob(Contract):
     key: str = Field(min_length=1)
 
 
-_HF_ID = re.compile(r"[\w.-]+(?:/[\w.-]+)?", re.ASCII)
+# The Hub's rules for each part: 1 to 96 of [A-Za-z0-9._-], not starting or ending with
+# "-" or ".", and no "--" or "..".
+_HF_PART_RE = re.compile(r"(?!.*(?:--|\.\.))[A-Za-z0-9](?:[A-Za-z0-9._-]{0,94}[A-Za-z0-9])?")
+
+
+class HfModelId(str):
+    """A Hugging Face Hub model id, ``"org/name"`` or ``"name"``, by the Hub's naming rules."""
+
+    __slots__ = ()
+
+    def __new__(cls, value: str) -> Self:
+        parts = value.split("/") if isinstance(value, str) else []  # pyright: ignore[reportUnnecessaryIsInstance]
+        if not 1 <= len(parts) <= 2 or not all(_HF_PART_RE.fullmatch(p) for p in parts):
+            raise ValueError(f"not a Hugging Face model id: {value!r}")
+        return super().__new__(cls, value)
+
+    @classmethod
+    def __get_pydantic_core_schema__(cls, source: Any, handler: GetCoreSchemaHandler) -> CoreSchema:
+        return core_schema.no_info_after_validator_function(
+            cls,
+            core_schema.str_schema(strict=True),
+            serialization=core_schema.plain_serializer_function_ser_schema(str, when_used="json"),
+        )
 
 
 def _config_object(config: JsonValue, what: str) -> dict[str, JsonValue]:
@@ -77,22 +104,21 @@ class HuggingFaceModel(Contract):
     """A model as Hugging Face describes it: a hub id, or the contents of its ``config.json``.
 
     Exactly one of ``model_id`` and ``config`` is given. Common does not read the config;
-    the boxes that build or trace the model do.
+    the boxes that build or trace the model do. A model given by config holds a mapping, so
+    it is not hashable (one given by id is).
     """
 
     # config is a JSON payload (a Hugging Face config.json), stored as given.
     mutable_fields: ClassVar[frozenset[str]] = frozenset({"config"})
 
     kind: Literal["huggingface"] = "huggingface"
-    model_id: str | None = None
+    model_id: HfModelId | None = None
     config: JsonValue = None
 
     @model_validator(mode="after")
     def _one_source(self) -> Self:
         if (self.model_id is None) == (self.config is None):
             raise ValueError("give exactly one of model_id and config")
-        if self.model_id is not None and not _HF_ID.fullmatch(self.model_id):
-            raise ValueError(f"not a Hugging Face model id: {self.model_id!r}")
         if self.config is not None:
             _config_object(self.config, "config")
         return self
@@ -144,8 +170,10 @@ class ParallelPlan(Contract):
     """How a training job is split across devices, in Megatron-LM's vocabulary (FR-IF-1).
 
     The world size is tensor * pipeline * context * data parallel sizes; expert
-    parallelism is carved out of data * context. The plan checks only its own
-    consistency: whether it fits a model and a cluster is the performance model's call.
+    parallelism is carved out of data * context. A virtual pipeline size of 1 means no
+    interleaving (Megatron's ``None``). ``zero_stage`` is DeepSpeed's, whose pipeline
+    engine allows only stages 0 and 1. The plan checks only its own consistency: whether
+    it fits a model and a cluster is the performance model's call.
     """
 
     tensor_model_parallel_size: int = Field(default=1, ge=1)
@@ -194,4 +222,6 @@ class ParallelPlan(Contract):
             )
         if self.sequence_parallel and self.tensor_model_parallel_size == 1:
             raise ValueError("sequence parallelism needs tensor parallelism")
+        if self.zero_stage > 1 and self.pipeline_model_parallel_size > 1:
+            raise ValueError("ZeRO stages 2 and 3 do not work with pipeline parallelism")
         return self

@@ -1,13 +1,13 @@
-"""The canonical contracts every box's tests share, and the seed of the reference suite.
+"""Shared example contracts: the inputs every box's tests build on.
 
-Each function builds a fresh instance. Published shapes cite their source.
+Each function builds a fresh instance. Published shapes name the config they copy.
 """
 
 from orrery.common.contracts.workload import HuggingFaceModel
 
 
 def tiny_dense_model() -> HuggingFaceModel:
-    """A Llama-style dense model of about 10M parameters, small enough to train on any host."""
+    """A Llama-style dense model of about 12M parameters, small enough to train on any host."""
     return HuggingFaceModel(
         config={
             "model_type": "llama",

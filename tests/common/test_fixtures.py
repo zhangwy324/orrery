@@ -34,7 +34,10 @@ def test_the_model_fixtures_span_tiny_dense_large_dense_and_moe() -> None:
     large = _config(fixtures.large_dense_model())
     moe = _config(fixtures.moe_model())
     assert tiny["hidden_size"] == 256
-    assert (large["hidden_size"], large["num_hidden_layers"]) == (8192, 80)
+    shape = ("hidden_size", "intermediate_size", "num_hidden_layers", "num_attention_heads")
+    shape += ("num_key_value_heads", "vocab_size", "max_position_embeddings", "rope_theta")
+    assert tuple(large[k] for k in shape) == (8192, 28672, 80, 64, 8, 128256, 8192, 500000.0)
+    assert tuple(moe[k] for k in shape) == (4096, 14336, 32, 32, 8, 32000, 32768, 1000000.0)
     assert (moe["num_local_experts"], moe["num_experts_per_tok"]) == (8, 2)
     assert "num_local_experts" not in tiny
     assert "num_local_experts" not in large

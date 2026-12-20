@@ -4,6 +4,7 @@ from pydantic import JsonValue, TypeAdapter, ValidationError
 from orrery.common import (
     FactoryModel,
     FactoryRef,
+    HfModelId,
     HuggingFaceModel,
     KnobRole,
     ModelSpec,
@@ -25,7 +26,8 @@ def test_a_factory_reference_is_module_colon_function(ref: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "ref", ["build", "models.tiny", "a:b:c", "a.:b", "1a:b", "a:b()", "", "a :b"]
+    "ref",
+    ["build", "models.tiny", "a:b:c", "a.:b", "1a:b", "a:b()", "", "a :b", "import:x", "m:class"],
 )
 def test_a_malformed_factory_reference_is_refused(ref: str) -> None:
     with pytest.raises(ValueError, match="not a factory reference"):
@@ -33,7 +35,7 @@ def test_a_malformed_factory_reference_is_refused(ref: str) -> None:
 
 
 def test_a_hugging_face_model_is_named_by_id_or_given_by_config() -> None:
-    by_id = HuggingFaceModel(model_id="meta-llama/Meta-Llama-3-70B")
+    by_id = HuggingFaceModel(model_id=HfModelId("meta-llama/Meta-Llama-3-70B"))
     by_config = HuggingFaceModel(config={"model_type": "llama", "hidden_size": 64})
     check_round_trip(by_id)
     check_round_trip(by_config)
@@ -48,10 +50,15 @@ def test_a_hugging_face_model_needs_exactly_one_source(fields: dict[str, JsonVal
         HuggingFaceModel.from_json_data(fields)
 
 
-@pytest.mark.parametrize("model_id", ["a/b/c", "has space", "", "org/"])
+@pytest.mark.parametrize(
+    "model_id",
+    ["a/b/c", "has space", "", "org/", "..", "../x", "a/..", "a--b", "x.", "-x", "a" * 97],
+)
 def test_a_malformed_hugging_face_id_is_refused(model_id: str) -> None:
+    with pytest.raises(ValueError, match="not a Hugging Face model id"):
+        HfModelId(model_id)
     with pytest.raises(ValidationError, match="not a Hugging Face model id"):
-        HuggingFaceModel(model_id=model_id)
+        HuggingFaceModel.from_json_data({"model_id": model_id})
 
 
 @pytest.mark.parametrize("config", [[1, 2], "llama", 3])
@@ -107,7 +114,7 @@ def test_a_model_spec_is_read_as_the_kind_it_names() -> None:
         '{"kind": "factory", "factory": "m:build", "config": {"w": 4},'
         ' "scaling_knobs": [{"role": "width", "key": "w"}]}'
     )
-    assert hf == HuggingFaceModel(model_id="gpt2")
+    assert hf == HuggingFaceModel(model_id=HfModelId("gpt2"))
     assert isinstance(factory, FactoryModel)
     assert factory.scaling_knobs == (ScalingKnob(role=KnobRole.WIDTH, key="w"),)
 
@@ -162,6 +169,12 @@ def test_a_plan_defaults_to_one_device_in_bf16() -> None:
         ({"data_parallel_size": 2, "expert_model_parallel_size": 4}, "does not divide"),
         ({"sequence_parallel": True}, "needs tensor parallelism"),
         ({"zero_stage": 4}, "zero_stage"),
+        ({"zero_stage": -1}, "zero_stage"),
+        ({"zero_stage": 2, "pipeline_model_parallel_size": 2}, "do not work with pipeline"),
+        (
+            {"tensor_model_parallel_size": 2, "expert_model_parallel_size": 2},
+            "does not divide",
+        ),
         ({"tensor_model_parallel_size": 0}, "tensor_model_parallel_size"),
         ({"micro_batch_size": 0}, "micro_batch_size"),
     ],
@@ -186,3 +199,13 @@ def test_a_plan_is_read_from_json_strictly() -> None:
         ' "precision": "fp16"}'
     )
     assert (plan.recompute_granularity, plan.precision) == (Recompute.FULL, Precision.FP16)
+
+
+def test_a_hugging_face_model_id_is_parsed() -> None:
+    model = HuggingFaceModel.model_validate_json('{"model_id": "Qwen/Qwen2.5-0.5B"}')
+    assert type(model.model_id) is HfModelId
+    assert HfModelId("meta-llama/Meta-Llama-3-70B") == "meta-llama/Meta-Llama-3-70B"
+
+
+def test_zero_stage_1_works_with_pipeline_parallelism() -> None:
+    assert _plan(zero_stage=1, pipeline_model_parallel_size=2).zero_stage == 1

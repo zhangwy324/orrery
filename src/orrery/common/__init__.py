@@ -6,6 +6,7 @@ This package's root is its public API: other boxes import it, never the modules 
 from orrery.common.contracts import (
     FactoryModel,
     FactoryRef,
+    HfModelId,
     HuggingFaceModel,
     KnobRole,
     ModelSpec,
@@ -47,6 +48,7 @@ __all__ = [
     "Dimension",
     "FactoryModel",
     "FactoryRef",
+    "HfModelId",
     "HuggingFaceModel",
     "IdMinter",
     "IdsIssued",

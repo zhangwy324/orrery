@@ -5,6 +5,7 @@ from orrery.common.contracts.conformance import check_round_trip
 from orrery.common.contracts.workload import (
     FactoryModel,
     FactoryRef,
+    HfModelId,
     HuggingFaceModel,
     KnobRole,
     ModelSpec,
@@ -17,6 +18,7 @@ from orrery.common.contracts.workload import (
 __all__ = [
     "FactoryModel",
     "FactoryRef",
+    "HfModelId",
     "HuggingFaceModel",
     "KnobRole",
     "ModelSpec",
