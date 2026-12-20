@@ -3,6 +3,32 @@
 This package's root is its public API: other boxes import it, never the modules under it.
 """
 
-from orrery.common.core import ConfigError, Contract, load_config
+from orrery.common.core import (
+    MAX_DERIVATION_DEPTH,
+    ConfigError,
+    Contract,
+    Derivation,
+    Dimension,
+    Provenance,
+    UnitError,
+    Value,
+    convert,
+    dimension,
+    load_config,
+    units,
+)
 
-__all__ = ["ConfigError", "Contract", "load_config"]
+__all__ = [
+    "MAX_DERIVATION_DEPTH",
+    "ConfigError",
+    "Contract",
+    "Derivation",
+    "Dimension",
+    "Provenance",
+    "UnitError",
+    "Value",
+    "convert",
+    "dimension",
+    "load_config",
+    "units",
+]

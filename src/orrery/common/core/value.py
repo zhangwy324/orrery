@@ -1,0 +1,116 @@
+"""Every reported number: a magnitude with its unit, provenance, band and derivation."""
+
+import math
+from enum import StrEnum
+from typing import Self
+
+from pydantic import Field, PrivateAttr, field_validator, model_validator
+
+from orrery.common.core.contract import Contract
+from orrery.common.core.units import convert, dimension
+
+
+class Provenance(StrEnum):
+    """Where a number came from (PRD §4.5)."""
+
+    MEASURED = "measured"
+    """Observed on the host."""
+    MODELED = "modeled"
+    """Produced by the performance or simulation models."""
+    EXTRAPOLATED = "extrapolated"
+    """Projected via scaling laws or sampling."""
+    ASSUMED = "assumed"
+    """Taken directly from a catalogue value or user input."""
+
+
+MAX_DERIVATION_DEPTH = 32
+"""How deeply derivations may nest. A deeper one could be written to JSON but not read back."""
+
+
+class Derivation(Contract):
+    """How a Value was produced: a formula over named input Values, and its source.
+
+    ``formula`` is written for a reader, in terms of the input names
+    (``"compute + communication + bubble"``). ``source`` names what the number rests on
+    when that is not another Value: a citation, a calibration run, a catalogue entry.
+    Inputs are kept sorted by name, so equal derivations serialize to the same bytes, and
+    must not be changed in place. Derivations nest at most ``MAX_DERIVATION_DEPTH`` deep.
+    """
+
+    formula: str
+    inputs: dict[str, "Value"] = Field(default_factory=dict[str, "Value"])
+    source: str | None = None
+    _depth: int = PrivateAttr(default=1)
+
+    @field_validator("inputs")
+    @classmethod
+    def _sorted_inputs(cls, inputs: dict[str, "Value"]) -> dict[str, "Value"]:
+        return dict(sorted(inputs.items(), key=lambda item: item[0]))
+
+    @model_validator(mode="after")
+    def _limit_depth(self) -> Self:
+        below = [v.derivation._depth for v in self.inputs.values() if v.derivation is not None]
+        self._depth = 1 + max(below, default=0)
+        if self._depth > MAX_DERIVATION_DEPTH:
+            raise ValueError(f"derivations nest more than {MAX_DERIVATION_DEPTH} deep")
+        return self
+
+    def __hash__(self) -> int:
+        return hash((self.formula, tuple(self.inputs.items()), self.source))
+
+
+class Value(Contract):
+    """A number Orrery reports, never a bare float (ARCHITECTURE P5).
+
+    ``Value(magnitude=3.2, unit="s", provenance=Provenance.MODELED, band=(2.9, 3.6))``.
+    The magnitude and band are finite, the band contains the magnitude, and the unit is
+    one of ``units()``. A Value has no arithmetic: a producer that combines Values builds
+    the result and its ``Derivation`` explicitly.
+    """
+
+    magnitude: float = Field(allow_inf_nan=False)
+    unit: str
+    provenance: Provenance
+    band: tuple[float, float] | None = None
+    derivation: Derivation | None = None
+
+    @field_validator("unit")
+    @classmethod
+    def _known_unit(cls, unit: str) -> str:
+        dimension(unit)
+        return unit
+
+    @field_validator("band")
+    @classmethod
+    def _finite_band(cls, band: tuple[float, float] | None) -> tuple[float, float] | None:
+        if band is not None and not all(math.isfinite(edge) for edge in band):
+            raise ValueError("band edges must be finite")
+        return band
+
+    @model_validator(mode="after")
+    def _band_contains_magnitude(self) -> Self:
+        if self.band is not None:
+            low, high = self.band
+            if not low <= self.magnitude <= high:
+                raise ValueError(
+                    f"band ({low}, {high}) does not contain the magnitude {self.magnitude}"
+                )
+        return self
+
+    def to(self, unit: str) -> "Value":
+        """This Value in ``unit``, which must measure the same dimension.
+
+        Provenance and derivation are kept; the magnitude and band are converted. Raises
+        ``UnitError`` for another dimension, and ``ValidationError`` if the converted
+        magnitude overflows to infinity.
+        """
+        band = None
+        if self.band is not None:
+            band = (convert(self.band[0], self.unit, unit), convert(self.band[1], self.unit, unit))
+        return Value(
+            magnitude=convert(self.magnitude, self.unit, unit),
+            unit=unit,
+            provenance=self.provenance,
+            band=band,
+            derivation=self.derivation,
+        )
