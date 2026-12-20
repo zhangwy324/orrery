@@ -48,7 +48,7 @@ def test_capture_records_the_seed_config_and_software_versions() -> None:
     assert list(record.versions.packages) == sorted(record.versions.packages)
 
 
-def test_capture_stores_the_host_profile_and_the_resolved_request_as_json() -> None:
+def test_capture_stores_the_host_profile_and_the_resolved_request() -> None:
     record = RunRecord.capture(
         RunId("run-1"),
         0,

@@ -272,7 +272,7 @@ def reference_host_profile() -> HostProfile:
         os="Windows-11",
         accelerator=HostAccelerator(
             name="NVIDIA GeForce RTX 5060",
-            memory=_assumed(8, Unit.GIB, _REFERENCE, formula=_BINARY),
+            memory=_assumed(8, Unit.GIB, _RTX5060_MEMORY, formula=_BINARY),
             compute_capability=(12, 0),
             precisions=(
                 Precision.FP32,
@@ -291,11 +291,13 @@ def reference_host_profile() -> HostProfile:
 
 
 def host_calibration() -> Calibration:
-    """A small GEMM and element-wise calibration of the reference host; illustrative numbers."""
+    """A small GEMM and element-wise calibration of the reference host.
+
+    It stands in for a calibration run: the numbers are illustrative, not measured.
+    """
     return Calibration(
         accelerator="NVIDIA GeForce RTX 5060",
-        provenance=Provenance.ASSUMED,
-        source=_ILLUSTRATIVE,
+        source="illustrative test calibration, not a real measurement",
         curves=(
             EfficiencyCurve(
                 op=OpKind.GEMM,

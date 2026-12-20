@@ -65,6 +65,8 @@ def test_the_reference_host_profile_round_trips() -> None:
             "unsupported precisions",
         ),
         ({"compute_capability": (-1, 0)}, "compute_capability"),
+        ({"compute_capability": (12, -1)}, "compute_capability"),
+        ({"name": ""}, "name"),
         (
             {
                 "peak_compute": (
@@ -88,17 +90,42 @@ def test_a_host_accelerator_may_list_peaks_for_its_precisions() -> None:
     assert _gpu(peak_compute=(peak,)).peak_compute == (peak,)
 
 
+@pytest.mark.parametrize(("field", "value"), [("cpu", ""), ("os", ""), ("cpu_cores", 0)])
+def test_a_host_profile_names_its_cpu_and_os_and_has_a_core(field: str, value: object) -> None:
+    fields: dict[str, object] = {"cpu": "cpu", "cpu_cores": 4, "memory": _v(16, Unit.GB)}
+    fields["os"] = "Linux"
+    with pytest.raises(ValidationError, match=field):
+        HostProfile(**{**fields, field: value})  # pyright: ignore[reportArgumentType]
+
+
 def test_host_memory_must_be_data() -> None:
     with pytest.raises(ValidationError, match="host memory must measure data"):
         HostProfile(cpu="cpu", cpu_cores=4, memory=_v(16, Unit.S), os="Linux")
 
 
-@pytest.mark.parametrize(("flop", "efficiency"), [(0, 0.5), (float("inf"), 0.5), (1, 0), (1, 1.1)])
+@pytest.mark.parametrize(
+    ("flop", "efficiency", "problem"),
+    [
+        (0, 0.5, "greater than 0"),
+        (float("inf"), 0.5, "finite"),
+        (1, 0, "greater than 0"),
+        (1, 1.1, "less than or equal to 1"),
+    ],
+)
 def test_an_efficiency_point_is_a_positive_size_and_a_fraction_of_peak(
-    flop: float, efficiency: float
+    flop: float, efficiency: float, problem: str
 ) -> None:
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match=problem):
         EfficiencyPoint(flop=flop, efficiency=efficiency)
+
+
+def test_an_op_may_run_at_full_peak() -> None:
+    assert EfficiencyPoint(flop=1e12, efficiency=1.0).efficiency == 1.0
+
+
+def test_a_curve_has_at_least_one_point() -> None:
+    with pytest.raises(ValidationError, match="points"):
+        EfficiencyCurve(op=OpKind.GEMM, precision=Precision.BF16, points=())
 
 
 @pytest.mark.parametrize("sizes", [(1e6, 1e6), (1e9, 1e6)])
@@ -126,7 +153,17 @@ def test_a_calibration_gives_one_curve_per_op_and_precision() -> None:
         )
 
 
-@pytest.mark.parametrize("provenance", [Provenance.MODELED, Provenance.EXTRAPOLATED])
-def test_a_calibration_is_measured_or_assumed(provenance: Provenance) -> None:
-    with pytest.raises(ValidationError, match="measured on the host or assumed"):
-        Calibration(accelerator="gpu", provenance=provenance, source="bench")
+@pytest.mark.parametrize(
+    "provenance", [Provenance.ASSUMED, Provenance.MODELED, Provenance.EXTRAPOLATED]
+)
+def test_a_calibration_is_measured(provenance: Provenance) -> None:
+    assert Calibration(accelerator="gpu", source="bench").provenance is Provenance.MEASURED
+    with pytest.raises(ValidationError, match="provenance"):
+        Calibration(accelerator="gpu", provenance=provenance, source="bench")  # pyright: ignore[reportArgumentType]
+
+
+@pytest.mark.parametrize("field", ["accelerator", "source"])
+def test_a_calibration_names_its_accelerator_and_source(field: str) -> None:
+    fields = {"accelerator": "gpu", "source": "bench", field: ""}
+    with pytest.raises(ValidationError, match=field):
+        Calibration(**fields)  # pyright: ignore[reportArgumentType]

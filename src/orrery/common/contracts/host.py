@@ -2,7 +2,7 @@
 
 import itertools
 from enum import StrEnum
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import Field, model_validator
 
@@ -95,26 +95,23 @@ class EfficiencyCurve(Contract):
 
 
 class Calibration(Contract):
-    """Per-op efficiency curves for one accelerator (PRD §6.2), with where they came from.
+    """Per-op efficiency curves for one accelerator (PRD §6.2), measured, with their source.
 
-    Curves measured on the host are Measured; curves taken from a catalogue are Assumed.
-    Each (op, precision) has at most one curve.
+    Each (op, precision) has at most one curve (T8-D8).
     """
 
     accelerator: str = Field(min_length=1)
-    provenance: Provenance
+    provenance: Literal[Provenance.MEASURED] = Provenance.MEASURED
     source: str = Field(min_length=1)
     curves: tuple[EfficiencyCurve, ...] = ()
 
     @model_validator(mode="after")
     def _unique(self) -> Self:
-        if self.provenance not in (Provenance.MEASURED, Provenance.ASSUMED):
-            raise ValueError("a calibration is measured on the host or assumed from a catalogue")
         keys = [(c.op, c.precision) for c in self.curves]
         if len(set(keys)) != len(keys):
             raise ValueError("an (op, precision) pair has more than one curve")
         return self
 
     def curve(self, op: OpKind, precision: Precision) -> EfficiencyCurve | None:
-        """The curve for ``op`` at ``precision``, or None if none was measured."""
+        """The curve for ``op`` at ``precision``, or None if the calibration has none."""
         return next((c for c in self.curves if (c.op, c.precision) == (op, precision)), None)
