@@ -105,7 +105,8 @@ class HuggingFaceModel(Contract):
 
     Exactly one of ``model_id`` and ``config`` is given. Common does not read the config;
     the boxes that build or trace the model do. A model given by config holds a mapping, so
-    it is not hashable (one given by id is).
+    it is not hashable (one given by id is). Pyright types every one as unhashable, since
+    it cannot tell the two apart.
     """
 
     # config is a JSON payload (a Hugging Face config.json), stored as given.

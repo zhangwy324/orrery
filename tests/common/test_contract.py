@@ -146,6 +146,15 @@ class _Bag(Contract):
     sizes: tuple[int, ...] = ()
 
 
+class _Counted(Contract):
+    mutable_fields: ClassVar[frozenset[str]] = frozenset({"counts"})  # hashed below
+
+    counts: dict[str, int]
+
+    def __hash__(self) -> int:
+        return hash(tuple(self.counts.items()))
+
+
 @pytest.mark.parametrize("data", [{"counts": {1: 2}}, {"counts": {None: 2}}, {"sizes": (1, 2)}])
 def test_from_json_data_rejects_data_that_is_not_json(data: object) -> None:
     # json.dumps would quietly turn these into {"1": 2}, {"null": 2} and [1, 2].
@@ -216,7 +225,7 @@ def test_a_contract_with_a_mutable_field_type_is_refused_when_defined(annotation
         Layer,
         _Tree,
         _Flag,
-        _Bag,  # a contract with mutable_fields: its exception carries over
+        _Counted,  # a contract with mutable_fields: its exception carries over
         tuple[Annotated[int, list], ...],  # pydantic strips a top-level Annotated
         type[list],  # pyright: ignore[reportMissingTypeArgument]
     ],
@@ -257,19 +266,39 @@ def test_a_subclass_must_declare_its_hash_again() -> None:
             label: str = ""
 
 
+@pytest.mark.parametrize("annotation", [_Bag, tuple[_Bag | None, ...]])
+def test_a_contract_holding_an_unhashable_contract_must_declare_its_hash(
+    annotation: Any,
+) -> None:
+    with pytest.raises(TypeError, match=r"Probe holds the unhashable .*_Bag.* but no __hash__"):
+        _define(annotation)
+
+
+def test_a_contract_holding_a_contract_that_hashes_itself_need_not_declare() -> None:
+    _define(_Counted | int)
+
+
+def test_a_contract_holding_an_unhashable_contract_may_declare_its_hash() -> None:
+    probe = _define(_Bag, __hash__=None)
+    with pytest.raises(TypeError, match="unhashable"):
+        hash(probe.model_validate({"x": _Bag()}))
+
+
+class _Generic[T](Contract):
+    mutable_fields: ClassVar[frozenset[str]] = frozenset({"counts"})  # a test payload
+    __hash__: ClassVar[None]
+
+    counts: dict[str, T]
+
+
+def test_a_parametrised_generic_contract_shares_its_classs_hash_declaration() -> None:
+    assert _Generic[int](counts={"a": 1}).counts == {"a": 1}
+
+
 def test_a_contract_with_mutable_fields_may_drop_its_hash() -> None:
     probe = _define(dict[str, int], mutable_fields=frozenset({"x"}), __hash__=None)
     with pytest.raises(TypeError, match="unhashable"):
         hash(probe.model_validate({"x": {}}))
-
-
-class _Counted(Contract):
-    mutable_fields: ClassVar[frozenset[str]] = frozenset({"counts"})  # hashed below
-
-    counts: dict[str, int]
-
-    def __hash__(self) -> int:
-        return hash(tuple(self.counts.items()))
 
 
 def test_a_contract_with_mutable_fields_may_define_its_hash() -> None:

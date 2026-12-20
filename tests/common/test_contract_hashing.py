@@ -17,6 +17,7 @@ from orrery.common import (
     SoftwareVersions,
     Unit,
     Value,
+    fixtures,
 )
 
 
@@ -43,3 +44,9 @@ def test_a_factory_model_is_unhashable() -> None:
     model = FactoryModel(factory=FactoryRef("models.tiny:build"), config={"d_model": 64})
     with pytest.raises(TypeError, match="unhashable"):
         _ = {model}  # pyright: ignore[reportUnhashable]
+
+
+def test_a_preset_is_unhashable() -> None:
+    preset = fixtures.large_dense_preset()  # its model is given by config
+    with pytest.raises(TypeError, match="unhashable"):
+        _ = {preset}  # pyright: ignore[reportUnhashable]
