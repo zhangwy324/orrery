@@ -62,11 +62,13 @@ class _EqualOnce(Contract):
 
 
 def test_a_contract_that_loads_differently_through_load_config_fails() -> None:
-    # No real contract is known to: the first comparison is the JSON read-back.
+    # No real contract is known to load differently, so this one passes the first
+    # comparison (the JSON read-back) and fails the second (the load_config one).
     global _comparisons
     _comparisons = 0
     with pytest.raises(AssertionError, match="does not load equal through load_config"):
         check_round_trip(_EqualOnce(name="x"))
+    assert _comparisons == 2
 
 
 @pytest.mark.parametrize(

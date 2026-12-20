@@ -303,7 +303,16 @@ def test_load_config_refuses_a_character_yaml_1_1_reads_as_a_line_break(
     ]
 
 
-@pytest.mark.parametrize(("char", "escape"), [*_ESCAPES, ("\x85", "\\x85"), ("\u2028", "\\u2028")])
+def test_load_config_counts_lines_and_columns_in_crlf_text(tmp_path: Path) -> None:
+    path = tmp_path / "cluster.yaml"
+    path.write_bytes('count: 1\r\nlabel: "a\x85b"\r\n'.encode())
+    with pytest.raises(ConfigError, match=r": line 2, column 10: U\+0085 \(NEL\)"):
+        load_config(path, Knobs)
+
+
+@pytest.mark.parametrize(
+    ("char", "escape"), [*_ESCAPES, ("\x85", "\\x85"), ("\u2028", "\\u2028"), ("\u2029", "\\u2029")]
+)
 def test_load_config_reads_line_break_characters_written_as_escapes(
     tmp_path: Path, char: str, escape: str
 ) -> None:
