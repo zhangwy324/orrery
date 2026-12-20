@@ -10,7 +10,7 @@ import pytest
 import typing_extensions
 from pydantic import BaseModel, JsonValue, ValidationError
 
-from orrery.common import Contract, Derivation, Provenance, Unit, Value
+from orrery.common import Contract, Derivation, FrozenMap, Provenance, Unit, Value
 
 
 class Kind(StrEnum):
@@ -204,6 +204,7 @@ def _define(annotation: Any, **namespace: Any) -> type[Contract]:
         _ListAlias[int],
         _Ints,
         _ExtensionsAlias,
+        FrozenMap[list[int]],  # read-only, but its values are not
     ],
 )
 def test_a_contract_with_a_mutable_field_type_is_refused_when_defined(annotation: Any) -> None:
@@ -226,6 +227,8 @@ def test_a_contract_with_a_mutable_field_type_is_refused_when_defined(annotation
         _Tree,
         _Flag,
         _Counted,  # a contract with mutable_fields: its exception carries over
+        FrozenMap[int],
+        FrozenMap[tuple[Layer, ...]],
         tuple[Annotated[int, list], ...],  # pydantic strips a top-level Annotated
         type[list],  # pyright: ignore[reportMissingTypeArgument]
     ],

@@ -11,6 +11,8 @@ from typing import Any, ClassVar, Self, dataclass_transform
 import typing_extensions
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, TypeAdapter
 
+from orrery.common.core.frozenmap import FrozenMap
+
 # Pyright reads dataclass behaviour, frozen included, from the metaclass and from class
 # keywords, never from model_config, so it took Contracts as mutable and unhashable. This
 # metaclass, seen only by pyright, tells it every Contract subclass is frozen: instances
@@ -46,13 +48,13 @@ class Contract(BaseModel, metaclass=_ContractMeta):
     Fields have immutable types, checked when a subclass is defined: tuples rather than
     lists, so an instance cannot change in place and stays hashable; no sets, whose JSON
     order varies between processes, so the same contract would not serialize to the same
-    bytes (NFR-1); no mappings. A field typed ``list``, ``set``, ``frozenset``, ``dict``,
-    an iterator, any other iterable but a tuple, ``str`` or ``bytes``, a pydantic model that
-    is not a Contract, or ``JsonValue`` raises ``TypeError`` at import.
+    bytes (NFR-1); a ``FrozenMap`` rather than a ``dict``. A field typed ``list``, ``set``,
+    ``frozenset``, ``dict``, any other mapping, an iterator, any other iterable but a tuple,
+    ``str``, ``bytes`` or ``FrozenMap``, a pydantic model that is not a Contract, or
+    ``JsonValue`` raises ``TypeError`` at import.
 
     The one exception is a field named in ``mutable_fields``, a frozenset the subclass sets
-    with a comment saying why the field is safe: a mapping it keeps sorted and hashes
-    itself (``Derivation.inputs``), a mapping sorted when captured
+    with a comment saying why the field is safe: a mapping sorted when captured
     (``SoftwareVersions.packages``), or a JSON payload stored as given
     (``RunRecord.config``).
     Such a field must not be changed in place, and makes the contract unhashable unless
@@ -60,8 +62,8 @@ class Contract(BaseModel, metaclass=_ContractMeta):
     declare ``__hash__: ClassVar[None]``, which tells pyright it is unhashable and changes
     nothing at runtime; a class with ``mutable_fields`` and neither raises ``TypeError``.
     A field holding another contract is accepted even if that contract has
-    ``mutable_fields``: the exception, and its reason, carry over (a ``Value`` holds a
-    ``Derivation``, whose ``inputs`` are one). A contract whose field can hold an
+    ``mutable_fields``: the exception, and its reason, carry over (a ``Preset`` holds a
+    ``ModelSpec``, whose config is one). A contract whose field can hold an
     unhashable contract (one declaring ``__hash__`` None) must declare its hash too
     (``Preset``, whose model may be given by config).
 
@@ -169,11 +171,11 @@ def _hash_declared(cls: type[BaseModel]) -> bool:
 
 # Anything iterable holds other values: lists, sets, frozensets (whose JSON order varies
 # between processes), dicts, deques, abstract collections, iterators, and models that are
-# not Contracts. Strings, bytes, tuples, enum members (a Flag is iterable) and
+# not Contracts. Strings, bytes, tuples, FrozenMaps, enum members (a Flag is iterable) and
 # Contracts are iterable but immutable. A Contract field is accepted even when that
 # contract has mutable_fields: its own check, and its reasons, cover them.
 _MUTABLE = (collections.abc.Iterable,)
-_IMMUTABLE = (str, bytes, tuple, enum.Enum, Contract)
+_IMMUTABLE = (str, bytes, tuple, FrozenMap, enum.Enum, Contract)
 _ALIASES = (typing.TypeAliasType, typing_extensions.TypeAliasType)
 # Their arguments describe a class or a signature, not values a field holds.
 _NOT_HOLDERS = (type, collections.abc.Callable)  # pyright: ignore[reportUnknownMemberType]
