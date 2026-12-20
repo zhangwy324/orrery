@@ -1,0 +1,20 @@
+# Store text with LF line endings and check it out as LF on every machine,
+# whatever core.autocrlf says, so bytes (and hashes) match everywhere.
+* text=auto eol=lf
+
+# Windows batch files need CRLF to run.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary files: never convert, never diff as text.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.zip binary
+*.gz binary
+*.pt binary
+*.safetensors binary
+*.parquet binary
