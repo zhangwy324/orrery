@@ -2,7 +2,7 @@
 
 import math
 from enum import StrEnum
-from typing import Self
+from typing import ClassVar, Self
 
 from pydantic import Field, PrivateAttr, field_validator, model_validator
 
@@ -36,6 +36,9 @@ class Derivation(Contract):
     Inputs are kept sorted by name, so equal derivations serialize to the same bytes, and
     must not be changed in place. Derivations nest at most ``MAX_DERIVATION_DEPTH`` deep.
     """
+
+    # inputs is sorted by name and hashed by __hash__ (T7-D17).
+    mutable_fields: ClassVar[frozenset[str]] = frozenset({"inputs"})
 
     formula: str
     inputs: dict[str, "Value"] = Field(default_factory=dict[str, "Value"])

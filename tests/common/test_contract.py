@@ -1,9 +1,14 @@
+import collections
+import enum
 import json
 import math
+from collections.abc import Iterable, Mapping, MutableSequence, Sequence
 from enum import StrEnum
+from typing import Annotated, Any, ClassVar, NewType
 
 import pytest
-from pydantic import JsonValue, ValidationError
+import typing_extensions
+from pydantic import BaseModel, JsonValue, ValidationError
 
 from orrery.common import Contract
 
@@ -111,6 +116,8 @@ def test_from_json_data_parses_decoded_json_strictly() -> None:
 
 
 class _Bag(Contract):
+    mutable_fields: ClassVar[frozenset[str]] = frozenset({"counts"})  # a test payload
+
     counts: dict[str, int] = {}  # noqa: RUF012  (a test contract; copied by pydantic)
     sizes: tuple[int, ...] = ()
 
@@ -120,3 +127,112 @@ def test_from_json_data_rejects_data_that_is_not_json(data: object) -> None:
     # json.dumps would quietly turn these into {"1": 2}, {"null": 2} and [1, 2].
     with pytest.raises(ValidationError):
         _Bag.from_json_data(data)  # pyright: ignore[reportArgumentType]
+
+
+class _Flag(enum.Flag):  # its members are iterable, but immutable
+    A = 1
+    B = 2
+
+
+class _Plain(BaseModel):  # not frozen: a field of this type could change in place
+    v: int = 0
+
+
+type _ListAlias[T] = list[T]
+type _Tree = int | tuple[_Tree, ...]  # recursive, and immutable
+_Ints = NewType("_Ints", list[int])
+_ExtensionsAlias = typing_extensions.TypeAliasType("_ExtensionsAlias", dict[str, int])  # noqa: UP040
+
+
+def _define(annotation: Any, **namespace: Any) -> type[Contract]:
+    """A Contract subclass with one field ``x`` of type ``annotation``."""
+    return type("Probe", (Contract,), {"__annotations__": {"x": annotation}, **namespace})
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        list[int],
+        set[int],
+        frozenset[int],
+        dict[str, int],
+        collections.deque[int],
+        Sequence[int],
+        MutableSequence[int],
+        Mapping[str, int],
+        JsonValue,
+        tuple[list[int], ...],
+        tuple[int, set[str]],
+        list[int] | None,
+        Annotated[dict[str, int], "note"],
+        tuple[Annotated[list[int], "note"], ...],
+        Iterable[int],
+        _Plain,
+        _ListAlias[int],
+        _Ints,
+        _ExtensionsAlias,
+    ],
+)
+def test_a_contract_with_a_mutable_field_type_is_refused_when_defined(annotation: Any) -> None:
+    with pytest.raises(TypeError, match=r"Probe\.x has the mutable type"):
+        _define(annotation)
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        int,
+        str,
+        bytes,
+        float,
+        tuple[int, ...],
+        tuple[str, int],
+        tuple[Layer, ...] | None,
+        Kind,
+        Layer,
+        _Tree,
+        _Flag,
+        _Bag,  # a contract with mutable_fields: its exception carries over
+        tuple[Annotated[int, list], ...],  # pydantic strips a top-level Annotated
+        type[list],  # pyright: ignore[reportMissingTypeArgument]
+    ],
+)
+def test_a_contract_with_immutable_field_types_is_accepted(annotation: Any) -> None:
+    _define(annotation)
+
+
+def test_mutable_fields_lets_a_named_field_hold_a_mapping() -> None:
+    probe = _define(dict[str, int], mutable_fields=frozenset({"x"}))
+    assert probe.model_validate_json('{"x": {"a": 1}}').model_dump() == {"x": {"a": 1}}
+
+
+def test_mutable_fields_must_name_fields_of_the_contract() -> None:
+    with pytest.raises(TypeError, match=r"mutable_fields names no field: \['y'\]"):
+        _define(int, mutable_fields=frozenset({"y"}))
+
+
+def test_a_subclass_keeps_its_parents_mutable_fields() -> None:
+    class Child(_Bag):
+        label: str = ""
+
+    assert Child(counts={"a": 1}).counts == {"a": 1}
+
+
+def test_a_subclass_cannot_add_a_mutable_field_unlisted() -> None:
+    with pytest.raises(TypeError, match=r"Child\.extra has the mutable type"):
+
+        class Child(_Bag):  # pyright: ignore[reportUnusedClass]
+            extra: list[int] = []  # noqa: RUF012
+
+
+def test_a_forward_reference_is_checked_once_it_resolves() -> None:
+    class Later(Contract):
+        x: "Pending"  # noqa: F821  # pyright: ignore[reportUndefinedVariable]
+
+    with pytest.raises(TypeError, match=r"Later\.x has the mutable type"):
+        Later.model_rebuild(_types_namespace={"Pending": list[int]})
+
+
+def test_mutable_fields_must_be_a_frozenset() -> None:
+    with pytest.raises(TypeError, match="must be a frozenset"):
+        _define(dict[str, int], mutable_fields={"x"})

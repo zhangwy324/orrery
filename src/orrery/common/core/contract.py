@@ -1,8 +1,12 @@
 """The base class of every type that crosses a box boundary."""
 
+import collections.abc
+import enum
 import json
-from typing import Self
+import typing
+from typing import Any, ClassVar, Self
 
+import typing_extensions
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
 
 
@@ -19,12 +23,30 @@ class Contract(BaseModel):
     as ``Infinity`` and ``NaN``, which Python and pydantic read back but strict JSON parsers
     do not (NaN, as always, is not equal to itself).
 
-    Give fields immutable types: tuples rather than lists, so an instance cannot change in
-    place and stays hashable. Avoid sets: their JSON order varies between processes, so
-    the same contract would not serialize to the same bytes (NFR-1). A field that needs a
-    mapping, such as ``dict[str, X]``, makes the contract unhashable unless the subclass
-    defines ``__hash__``.
+    Fields have immutable types, checked when a subclass is defined: tuples rather than
+    lists, so an instance cannot change in place and stays hashable; no sets, whose JSON
+    order varies between processes, so the same contract would not serialize to the same
+    bytes (NFR-1); no mappings. A field typed ``list``, ``set``, ``frozenset``, ``dict``,
+    an iterator, any other iterable but a tuple, ``str`` or ``bytes``, a pydantic model that
+    is not a Contract, or ``JsonValue`` raises ``TypeError`` at import.
+
+    The one exception is a field named in ``mutable_fields``, a frozenset the subclass sets
+    with a comment saying why the field is safe: a mapping it keeps sorted and hashes
+    itself (``Derivation.inputs``), a mapping sorted when captured
+    (``SoftwareVersions.packages``), or a JSON payload stored as given
+    (``RunRecord.config``).
+    Such a field makes the contract unhashable unless the subclass defines ``__hash__``,
+    and must not be changed in place. A field holding another contract is accepted even if
+    that contract has ``mutable_fields``: the exception, and its reason, carry over (a
+    ``Value`` holds a ``Derivation``, whose ``inputs`` are one).
+
+    The check runs at definition and again once pydantic completes the model (for forward
+    references). When it fails on completion, the ``TypeError`` is raised on first use;
+    pydantic has already marked the model complete, so code that catches the error could
+    still use the class. Nothing should catch it.
     """
+
+    mutable_fields: ClassVar[frozenset[str]] = frozenset()
 
     model_config = ConfigDict(
         frozen=True,
@@ -32,6 +54,34 @@ class Contract(BaseModel):
         strict=True,
         ser_json_inf_nan="constants",
     )
+
+    @classmethod
+    def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
+        super().__pydantic_init_subclass__(**kwargs)
+        cls._check_field_types()
+
+    @classmethod
+    def __pydantic_on_complete__(cls) -> None:
+        # Again once forward references are resolved, which may be after definition.
+        super().__pydantic_on_complete__()
+        cls._check_field_types()
+
+    @classmethod
+    def _check_field_types(cls) -> None:
+        if not isinstance(cls.mutable_fields, frozenset):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise TypeError(f"{cls.__name__}.mutable_fields must be a frozenset of field names")
+        unknown = cls.mutable_fields - set(cls.model_fields)
+        if unknown:
+            raise TypeError(f"{cls.__name__}.mutable_fields names no field: {sorted(unknown)}")
+        for name, field in cls.model_fields.items():
+            if name in cls.mutable_fields:
+                continue
+            found = _mutable_part(field.annotation, frozenset())
+            if found is not None:
+                raise TypeError(
+                    f"{cls.__name__}.{name} has the mutable type {found}: use a tuple, "
+                    "or list the field in mutable_fields with the reason it is safe"
+                )
 
     @classmethod
     def from_json_data(cls, data: JsonValue) -> Self:
@@ -45,3 +95,47 @@ class Contract(BaseModel):
 
 
 _JSON: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
+
+
+# Anything iterable holds other values: lists, sets, frozensets (whose JSON order varies
+# between processes), dicts, deques, abstract collections, iterators, and models that are
+# not Contracts. Strings, bytes, tuples, enum members (a Flag is iterable) and
+# Contracts are iterable but immutable. A Contract field is accepted even when that
+# contract has mutable_fields: its own check, and its reasons, cover them.
+_MUTABLE = (collections.abc.Iterable,)
+_IMMUTABLE = (str, bytes, tuple, enum.Enum, Contract)
+_ALIASES = (typing.TypeAliasType, typing_extensions.TypeAliasType)
+# Their arguments describe a class or a signature, not values a field holds.
+_NOT_HOLDERS = (type, collections.abc.Callable)  # pyright: ignore[reportUnknownMemberType]
+
+
+def _mutable_part(annotation: Any, aliases: frozenset[int]) -> str | None:
+    """The first mutable type inside ``annotation``, named for an error, or None.
+
+    Unions, ``Annotated``, tuples, type aliases (recursive ones included) and ``NewType``s
+    are searched. A forward reference not yet resolved is skipped here and checked once
+    the model is complete.
+    """
+    if isinstance(annotation, _ALIASES):
+        if id(annotation) in aliases:  # a recursive alias, already being searched
+            return None
+        return _mutable_part(annotation.__value__, aliases | {id(annotation)})
+    if isinstance(annotation, typing.NewType):
+        return _mutable_part(annotation.__supertype__, aliases)
+    origin = typing.get_origin(annotation)
+    if origin is typing.Annotated:
+        return _mutable_part(typing.get_args(annotation)[0], aliases)
+    if isinstance(origin, _ALIASES):  # a generic alias, such as GA[int] for type GA[T] = ...
+        found = _mutable_part(origin, aliases)
+        if found is not None:
+            return str(annotation)
+    if origin in _NOT_HOLDERS:
+        return None
+    base = origin if origin is not None else annotation
+    if isinstance(base, type) and issubclass(base, _MUTABLE) and not issubclass(base, _IMMUTABLE):
+        return str(annotation)
+    for arg in typing.get_args(annotation):
+        found = _mutable_part(arg, aliases)
+        if found is not None:
+            return found
+    return None
