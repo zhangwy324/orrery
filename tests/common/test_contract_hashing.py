@@ -29,6 +29,13 @@ def test_a_run_record_is_unhashable() -> None:
         _ = {record}  # pyright: ignore[reportUnhashable]
 
 
+@pytest.mark.parametrize("config", [5, None, "tiny"])
+def test_a_run_record_with_a_scalar_config_is_unhashable_too(config: int | str | None) -> None:
+    record = RunRecord.capture(RunId("run-1"), 0, config)  # nothing in it is a mapping
+    with pytest.raises(TypeError, match="unhashable"):
+        _ = {record}  # pyright: ignore[reportUnhashable]
+
+
 def test_equal_software_versions_hash_equal() -> None:
     # No pyright ignore: pyright must agree they hash.
     a = SoftwareVersions(
