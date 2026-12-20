@@ -2,4 +2,21 @@
 
 Orrery simulates a frontier AI lab on one machine: a hardware fleet, a Slurm-style scheduler, training and serving, with tools that mirror the ones lab engineers use. The package is `orrery-lab`; the command and import name are `orrery`.
 
-There is no code yet.
+## Layout
+
+- `src/orrery/<box>/`: one package per box: `common`, `catalog`, `perf`, `execution`, `lab`, `results`, `interfaces`. A box's `__init__.py` is its public API; the modules under it are private to the box.
+- `tests/<box>/`: each box's tests. `tests/conftest.py` skips tests marked `gpu` when no CUDA GPU is available.
+
+## Commands
+
+Python 3.13, managed with uv. CI (`.github/workflows/ci.yml`, Windows, no GPU) runs these checks (with `--locked`):
+
+```sh
+uv sync --locked
+uv run ruff check
+uv run ruff format --check
+uv run pyright
+uv run pytest
+```
+
+Changes to GPU paths need a local `uv run pytest` on a CUDA machine as well, since CI skips `gpu` tests.
