@@ -110,7 +110,13 @@ def test_from_json_data_parses_decoded_json_strictly() -> None:
         Sample.from_json_data({"name": "x", "layers": [{"width": "8"}]})
 
 
-@pytest.mark.parametrize("data", [{1: "x"}, {None: "x"}, {"name": ("x",)}])
+class _Bag(Contract):
+    counts: dict[str, int] = {}  # noqa: RUF012  (a test contract; copied by pydantic)
+    sizes: tuple[int, ...] = ()
+
+
+@pytest.mark.parametrize("data", [{"counts": {1: 2}}, {"counts": {None: 2}}, {"sizes": (1, 2)}])
 def test_from_json_data_rejects_data_that_is_not_json(data: object) -> None:
+    # json.dumps would quietly turn these into {"1": 2}, {"null": 2} and [1, 2].
     with pytest.raises(ValidationError):
-        Sample.from_json_data(data)  # pyright: ignore[reportArgumentType]
+        _Bag.from_json_data(data)  # pyright: ignore[reportArgumentType]
