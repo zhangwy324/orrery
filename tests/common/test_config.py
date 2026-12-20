@@ -276,3 +276,37 @@ def test_load_config_rejects_tagged_values_json_cannot_hold(tmp_path: Path, valu
 def test_load_config_rejects_a_value_that_contains_itself(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="contains itself"):
         load_config(_write(tmp_path, "label: &a [*a]\n"), Knobs)
+
+
+_YAML11_BREAKS = [("\x85", "U+0085 (NEL)"), ("\u2028", "U+2028 (LS)"), ("\u2029", "U+2029 (PS)")]
+_ESCAPES = [("\x85", "\\N"), ("\u2028", "\\L"), ("\u2029", "\\P")]
+
+
+@pytest.mark.parametrize(("char", "named"), _YAML11_BREAKS)
+@pytest.mark.parametrize(
+    ("text", "where"),
+    [
+        ('count: 1\nlabel: "a{}b"\n', "line 2, column 10"),
+        ("label: 'a{}b'\n", "line 1, column 10"),
+        ("label: a{}b\n", "line 1, column 9"),
+        ("label: a  # {}\n", "line 1, column 13"),
+    ],
+)
+def test_load_config_refuses_a_character_yaml_1_1_reads_as_a_line_break(
+    tmp_path: Path, char: str, named: str, text: str, where: str
+) -> None:
+    with pytest.raises(ConfigError) as caught:
+        load_config(_write(tmp_path, text.format(char)), Knobs)
+    assert caught.value.problems == [
+        f"{where}: {named} would be read as a line break; write it as the escape "
+        f"{dict(_ESCAPES)[char]} in a double-quoted string"
+    ]
+
+
+@pytest.mark.parametrize(("char", "escape"), [*_ESCAPES, ("\x85", "\\x85"), ("\u2028", "\\u2028")])
+def test_load_config_reads_line_break_characters_written_as_escapes(
+    tmp_path: Path, char: str, escape: str
+) -> None:
+    assert load_config(_write(tmp_path, f'label: "a{escape}b"\n'), Knobs) == Knobs(
+        label=f"a{char}b"
+    )
