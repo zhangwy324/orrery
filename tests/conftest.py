@@ -6,10 +6,13 @@ import pytest
 
 
 def cuda_available() -> bool:
-    """Return whether torch is installed and sees a CUDA device."""
+    """Return whether torch imports and sees a CUDA device.
+
+    A broken torch install on Windows often fails with ``OSError`` (a DLL load error).
+    """
     try:
         torch = importlib.import_module("torch")
-    except ImportError:
+    except (ImportError, OSError):
         return False
     return bool(torch.cuda.is_available())
 

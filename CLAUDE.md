@@ -9,7 +9,7 @@ Orrery simulates a frontier AI lab on one machine: a hardware fleet, a Slurm-sty
 
 ## Commands
 
-Python 3.13, managed with uv. CI (`.github/workflows/ci.yml`, Windows, no GPU) runs exactly these:
+Python 3.13, managed with uv. CI (`.github/workflows/ci.yml`, Windows, no GPU) runs these checks (with `--locked`):
 
 ```sh
 uv sync --locked

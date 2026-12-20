@@ -1,24 +1,22 @@
-import importlib.util
 from pathlib import Path
 
 import pytest
 
 CONFTEST = Path(__file__).with_name("conftest.py")
 
-
-def _cuda_available() -> bool:
-    spec = importlib.util.spec_from_file_location("orrery_tests_conftest", CONFTEST)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return bool(module.cuda_available())
+# Stand-ins for torch, written into the inner run's directory, where they shadow any real torch.
+TORCH_WITH_CUDA = "class cuda:\n    @staticmethod\n    def is_available():\n        return True\n"
+TORCH_WITHOUT_CUDA = TORCH_WITH_CUDA.replace("return True", "return False")
+TORCH_MISSING = "raise ImportError('No module named torch')\n"
+TORCH_BROKEN = "raise OSError('DLL load failed')\n"
 
 
-def test_gpu_test_is_skipped_without_cuda_and_runs_with_it(pytester: pytest.Pytester) -> None:
+def _run_gpu_and_cpu_test(pytester: pytest.Pytester, torch_source: str) -> pytest.RunResult:
     pytester.makeconftest(CONFTEST.read_text(encoding="utf-8"))
     pytester.makeini("[pytest]\nmarkers =\n    gpu: needs a CUDA GPU\n")
+    pytester.makepyfile(torch=torch_source)
     pytester.makepyfile(
-        """
+        test_inner="""
         import pytest
 
         @pytest.mark.gpu
@@ -29,11 +27,27 @@ def test_gpu_test_is_skipped_without_cuda_and_runs_with_it(pytester: pytest.Pyte
             pass
         """
     )
+    return pytester.runpytest_subprocess("-rs")
 
-    result = pytester.runpytest_subprocess("-rs")
 
-    if _cuda_available():
-        result.assert_outcomes(passed=2)
-    else:
-        result.assert_outcomes(passed=1, skipped=1)
-        result.stdout.fnmatch_lines(["*needs a CUDA GPU; none is available*"])
+def test_gpu_test_runs_when_cuda_is_available(pytester: pytest.Pytester) -> None:
+    result = _run_gpu_and_cpu_test(pytester, TORCH_WITH_CUDA)
+
+    result.assert_outcomes(passed=2)
+
+
+@pytest.mark.parametrize(
+    "torch_source",
+    [
+        pytest.param(TORCH_WITHOUT_CUDA, id="torch-without-cuda"),
+        pytest.param(TORCH_MISSING, id="torch-missing"),
+        pytest.param(TORCH_BROKEN, id="torch-broken"),
+    ],
+)
+def test_gpu_test_is_skipped_with_a_reason_when_cuda_is_unavailable(
+    pytester: pytest.Pytester, torch_source: str
+) -> None:
+    result = _run_gpu_and_cpu_test(pytester, torch_source)
+
+    result.assert_outcomes(passed=1, skipped=1)
+    result.stdout.fnmatch_lines(["*needs a CUDA GPU; none is available*"])

@@ -1,4 +1,4 @@
-"""Performance model: how long work takes and how much memory it needs at target scale.
+"""Performance model: predicted step times, memory and run costs for jobs at full scale.
 
 This package's root is its public API: other boxes import it, never the modules under it.
 """
