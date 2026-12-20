@@ -4,6 +4,7 @@ This package's root is its public API: other boxes import it, never the modules 
 """
 
 from orrery.common.core import (
+    MAX_DERIVATION_DEPTH,
     ConfigError,
     Contract,
     Derivation,
@@ -18,6 +19,7 @@ from orrery.common.core import (
 )
 
 __all__ = [
+    "MAX_DERIVATION_DEPTH",
     "ConfigError",
     "Contract",
     "Derivation",

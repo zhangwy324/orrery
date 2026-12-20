@@ -3,7 +3,7 @@ import math
 import pytest
 from pydantic import ValidationError
 
-from orrery.common import Contract, Derivation, Provenance, UnitError, Value
+from orrery.common import MAX_DERIVATION_DEPTH, Contract, Derivation, Provenance, UnitError, Value
 
 
 def _step_time() -> Value:
@@ -126,3 +126,46 @@ def test_value_to_rejects_another_dimension() -> None:
 
 def test_value_is_a_contract() -> None:
     assert isinstance(_step_time(), Contract)
+
+
+def _chain(depth: int) -> Value:
+    value = Value(magnitude=1.0, unit="s", provenance=Provenance.MODELED)
+    for _ in range(depth):
+        value = Value(
+            magnitude=1.0,
+            unit="s",
+            provenance=Provenance.MODELED,
+            derivation=Derivation(formula="prev", inputs={"prev": value}),
+        )
+    return value
+
+
+def test_derivations_up_to_the_depth_limit_round_trip_through_json() -> None:
+    value = _chain(MAX_DERIVATION_DEPTH)
+    assert Value.model_validate_json(value.model_dump_json()) == value
+
+
+def test_derivations_deeper_than_the_limit_are_rejected() -> None:
+    with pytest.raises(ValidationError, match="nest more than"):
+        _chain(MAX_DERIVATION_DEPTH + 1)
+
+
+def test_derivations_deeper_than_the_limit_are_rejected_when_read() -> None:
+    text = _chain(MAX_DERIVATION_DEPTH).model_dump_json()
+    deeper = (
+        '{"magnitude":1.0,"unit":"s","provenance":"modeled","derivation":{"formula":"p","inputs":{"p":'
+        + text
+        + "}}}"
+    )
+    with pytest.raises(ValidationError, match="nest more than"):
+        Value.model_validate_json(deeper)
+
+
+def test_equal_derivations_serialize_to_the_same_bytes_whatever_the_input_order() -> None:
+    a = Value(magnitude=1.0, unit="s", provenance=Provenance.MODELED)
+    b = Value(magnitude=2.0, unit="s", provenance=Provenance.MODELED)
+    ab = Derivation(formula="a + b", inputs={"a": a, "b": b})
+    ba = Derivation(formula="a + b", inputs={"b": b, "a": a})
+    assert ab == ba
+    assert hash(ab) == hash(ba)
+    assert ab.model_dump_json() == ba.model_dump_json()

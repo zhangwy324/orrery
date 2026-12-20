@@ -4,7 +4,7 @@ import math
 from enum import StrEnum
 from typing import Self
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, PrivateAttr, field_validator, model_validator
 
 from orrery.common.core.contract import Contract
 from orrery.common.core.units import convert, dimension
@@ -23,26 +23,40 @@ class Provenance(StrEnum):
     """Taken directly from a catalogue value or user input."""
 
 
+MAX_DERIVATION_DEPTH = 32
+"""How deeply derivations may nest. A deeper one could be written to JSON but not read back."""
+
+
 class Derivation(Contract):
     """How a Value was produced: a formula over named input Values, and its source.
 
     ``formula`` is written for a reader, in terms of the input names
     (``"compute + communication + bubble"``). ``source`` names what the number rests on
     when that is not another Value: a citation, a calibration run, a catalogue entry.
+    Inputs are kept sorted by name, so equal derivations serialize to the same bytes, and
+    must not be changed in place. Derivations nest at most ``MAX_DERIVATION_DEPTH`` deep.
     """
 
     formula: str
     inputs: dict[str, "Value"] = Field(default_factory=dict[str, "Value"])
     source: str | None = None
+    _depth: int = PrivateAttr(default=1)
+
+    @field_validator("inputs")
+    @classmethod
+    def _sorted_inputs(cls, inputs: dict[str, "Value"]) -> dict[str, "Value"]:
+        return dict(sorted(inputs.items(), key=lambda item: item[0]))
+
+    @model_validator(mode="after")
+    def _limit_depth(self) -> Self:
+        below = [v.derivation._depth for v in self.inputs.values() if v.derivation is not None]
+        self._depth = 1 + max(below, default=0)
+        if self._depth > MAX_DERIVATION_DEPTH:
+            raise ValueError(f"derivations nest more than {MAX_DERIVATION_DEPTH} deep")
+        return self
 
     def __hash__(self) -> int:
-        return hash(
-            (
-                self.formula,
-                tuple(sorted(self.inputs.items(), key=lambda item: item[0])),
-                self.source,
-            )
-        )
+        return hash((self.formula, tuple(self.inputs.items()), self.source))
 
 
 class Value(Contract):
@@ -86,7 +100,9 @@ class Value(Contract):
     def to(self, unit: str) -> "Value":
         """This Value in ``unit``, which must measure the same dimension.
 
-        Provenance and derivation are kept; the magnitude and band are converted.
+        Provenance and derivation are kept; the magnitude and band are converted. Raises
+        ``UnitError`` for another dimension, and ``ValidationError`` if the converted
+        magnitude overflows to infinity.
         """
         band = None
         if self.band is not None:
