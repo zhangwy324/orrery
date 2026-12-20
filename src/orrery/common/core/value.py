@@ -4,7 +4,14 @@ import math
 from enum import StrEnum
 from typing import Self
 
-from pydantic import Field, PrivateAttr, field_validator, model_validator
+from pydantic import (
+    Field,
+    PrivateAttr,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from orrery.common.core.contract import Contract, NonBlank
 from orrery.common.core.frozenmap import FrozenMap
@@ -27,6 +34,8 @@ class Provenance(StrEnum):
 MAX_DERIVATION_DEPTH = 32
 """How deeply derivations may nest. A deeper one could be written to JSON but not read back."""
 
+_INPUT_NAME: TypeAdapter[str] = TypeAdapter(NonBlank)
+
 
 class Derivation(Contract):
     """How a Value was produced: a formula over named input Values, and its source.
@@ -35,13 +44,27 @@ class Derivation(Contract):
     (``"compute + communication + bubble"``). ``source`` names what the number rests on
     when that is not another Value: a citation, a calibration run, a catalogue entry.
     ``inputs`` is a ``FrozenMap``, sorted by name, so equal derivations serialize to the
-    same bytes, and read-only. Derivations nest at most ``MAX_DERIVATION_DEPTH`` deep.
+    same bytes, and read-only; each input's name is ``NonBlank``. Derivations nest at most
+    ``MAX_DERIVATION_DEPTH`` deep.
     """
 
     formula: NonBlank
-    inputs: FrozenMap["Value"] = FrozenMap()
+    # The names are checked below; JSON Schema can state only their minimum length.
+    inputs: FrozenMap["Value"] = Field(
+        default=FrozenMap(), json_schema_extra={"propertyNames": {"minLength": 1}}
+    )
     source: NonBlank | None = None
     _depth: int = PrivateAttr(default=1)
+
+    @field_validator("inputs")
+    @classmethod
+    def _named_inputs(cls, inputs: FrozenMap["Value"]) -> FrozenMap["Value"]:
+        for name in inputs:
+            try:
+                _INPUT_NAME.validate_python(name)
+            except ValidationError as error:
+                raise ValueError(f"input name {name!r} is blank") from error
+        return inputs
 
     @model_validator(mode="after")
     def _limit_depth(self) -> Self:
