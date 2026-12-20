@@ -298,7 +298,10 @@ def large_dense_preset() -> Preset:
         model=large_dense_model(),
         model_source="meta-llama/Meta-Llama-3-70B config.json",
         training_tokens=_assumed(
-            15e12, Unit.TOKENS, "Meta Llama 3 model card: pretrained on over 15T tokens"
+            15e12,
+            Unit.TOKENS,
+            "Meta Llama 3 model card: pretrained on over 15T tokens",
+            formula="model card value, a lower bound",
         ),
         cluster=multi_rack_cluster(),
         cluster_source=_ILLUSTRATIVE,
