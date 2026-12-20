@@ -298,15 +298,25 @@ def test_load_config_refuses_a_character_yaml_1_1_reads_as_a_line_break(
     with pytest.raises(ConfigError) as caught:
         load_config(_write(tmp_path, text.format(char)), Knobs)
     assert caught.value.problems == [
-        f"{where}: {named} would be read as a line break; write it as the escape "
+        f"{where}: {named} would be read as a line break; remove it, or write the escape "
         f"{dict(_ESCAPES)[char]} in a double-quoted string"
     ]
 
 
-def test_load_config_counts_lines_and_columns_in_crlf_text(tmp_path: Path) -> None:
+@pytest.mark.parametrize("newline", ["\r\n", "\r"])
+def test_load_config_counts_lines_and_columns_across_line_endings(
+    tmp_path: Path, newline: str
+) -> None:
     path = tmp_path / "cluster.yaml"
-    path.write_bytes('count: 1\r\nlabel: "a\x85b"\r\n'.encode())
+    path.write_bytes(f'count: 1{newline}label: "a\x85b"{newline}'.encode())
     with pytest.raises(ConfigError, match=r": line 2, column 10: U\+0085 \(NEL\)"):
+        load_config(path, Knobs)
+
+
+def test_load_config_does_not_count_a_byte_order_mark_as_a_column(tmp_path: Path) -> None:
+    path = tmp_path / "cluster.yaml"
+    path.write_bytes(b"\xef\xbb\xbf" + 'label: "a\x85b"\n'.encode())
+    with pytest.raises(ConfigError, match=r": line 1, column 10: U\+0085 \(NEL\)"):
         load_config(path, Knobs)
 
 

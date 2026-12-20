@@ -187,10 +187,12 @@ def _describe_break(text: str, at: int) -> str:
     char = text[at]
     name, escape = _YAML11_BREAKS[char]
     line = text.count("\n", 0, at) + 1
-    column = at - (text.rfind("\n", 0, at) + 1) + 1
+    line_start = text.rfind("\n", 0, at) + 1
+    if line_start == 0 and text.startswith("\ufeff"):  # a byte order mark is not a column
+        line_start = 1
     return (
-        f"line {line}, column {column}: U+{ord(char):04X} ({name}) would be read as a line "
-        f"break; write it as the escape {escape} in a double-quoted string"
+        f"line {line}, column {at - line_start + 1}: U+{ord(char):04X} ({name}) would be read "
+        f"as a line break; remove it, or write the escape {escape} in a double-quoted string"
     )
 
 
