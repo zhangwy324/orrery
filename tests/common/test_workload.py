@@ -170,7 +170,6 @@ def test_a_plan_defaults_to_one_device_in_bf16() -> None:
         ({"sequence_parallel": True}, "needs tensor parallelism"),
         ({"zero_stage": 4}, "zero_stage"),
         ({"zero_stage": -1}, "zero_stage"),
-        ({"zero_stage": 2, "pipeline_model_parallel_size": 2}, "do not work with pipeline"),
         (
             {"tensor_model_parallel_size": 2, "expert_model_parallel_size": 2},
             "does not divide",
@@ -205,7 +204,9 @@ def test_a_hugging_face_model_id_is_parsed() -> None:
     model = HuggingFaceModel.model_validate_json('{"model_id": "Qwen/Qwen2.5-0.5B"}')
     assert type(model.model_id) is HfModelId
     assert HfModelId("meta-llama/Meta-Llama-3-70B") == "meta-llama/Meta-Llama-3-70B"
+    for model_id in ("_x", "x_", "a/_b", "EleutherAI/gpt-neo-1.3B"):
+        assert HfModelId(model_id) == model_id
 
 
-def test_zero_stage_1_works_with_pipeline_parallelism() -> None:
-    assert _plan(zero_stage=1, pipeline_model_parallel_size=2).zero_stage == 1
+def test_full_sharding_works_with_pipeline_parallelism() -> None:
+    assert _plan(zero_stage=3, pipeline_model_parallel_size=2).zero_stage == 3

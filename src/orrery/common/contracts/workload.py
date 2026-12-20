@@ -71,7 +71,7 @@ class ScalingKnob(Contract):
 
 # The Hub's rules for each part: 1 to 96 of [A-Za-z0-9._-], not starting or ending with
 # "-" or ".", and no "--" or "..".
-_HF_PART_RE = re.compile(r"(?!.*(?:--|\.\.))[A-Za-z0-9](?:[A-Za-z0-9._-]{0,94}[A-Za-z0-9])?")
+_HF_PART_RE = re.compile(r"(?!.*(?:--|\.\.))[A-Za-z0-9_](?:[A-Za-z0-9._-]{0,94}[A-Za-z0-9_])?")
 
 
 class HfModelId(str):
@@ -171,9 +171,11 @@ class ParallelPlan(Contract):
 
     The world size is tensor * pipeline * context * data parallel sizes; expert
     parallelism is carved out of data * context. A virtual pipeline size of 1 means no
-    interleaving (Megatron's ``None``). ``zero_stage`` is DeepSpeed's, whose pipeline
-    engine allows only stages 0 and 1. The plan checks only its own consistency: whether
-    it fits a model and a cluster is the performance model's call.
+    interleaving (Megatron's ``None``). ``zero_stage`` is the ZeRO / FSDP sharding stage,
+    allowed with any pipeline size (FSDP composes with it; DeepSpeed's pipeline engine
+    takes only 0 and 1, which is the runtime's check, not the plan's). The plan checks
+    only its own consistency: whether it fits a model and a cluster is the performance
+    model's call.
     """
 
     tensor_model_parallel_size: int = Field(default=1, ge=1)
@@ -222,6 +224,4 @@ class ParallelPlan(Contract):
             )
         if self.sequence_parallel and self.tensor_model_parallel_size == 1:
             raise ValueError("sequence parallelism needs tensor parallelism")
-        if self.zero_stage > 1 and self.pipeline_model_parallel_size > 1:
-            raise ValueError("ZeRO stages 2 and 3 do not work with pipeline parallelism")
         return self
