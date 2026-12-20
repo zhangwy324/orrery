@@ -1,9 +1,24 @@
 """Shared example contracts: the inputs every box's tests build on.
 
-Each function builds a fresh instance. Published shapes name the config they copy.
+Each function builds a fresh instance. Published model shapes name the config they copy;
+published hardware numbers cite their source, and the rest are labelled illustrative. All
+hardware numbers are Assumed Values.
 """
 
-from orrery.common.contracts.workload import HuggingFaceModel
+from orrery.common.contracts.hardware import (
+    AcceleratorSpec,
+    ClusterSpec,
+    Component,
+    ComponentReliability,
+    FailureSpec,
+    LinkSpec,
+    NetworkTier,
+    NodeSpec,
+    PeakCompute,
+    StorageSpec,
+)
+from orrery.common.contracts.workload import HuggingFaceModel, Precision
+from orrery.common.core import Derivation, Provenance, Unit, Value
 
 
 def tiny_dense_model() -> HuggingFaceModel:
@@ -66,4 +81,171 @@ def moe_model() -> HuggingFaceModel:
             "rope_theta": 1000000.0,
             "tie_word_embeddings": False,
         }
+    )
+
+
+def _assumed(magnitude: float, unit: Unit, source: str, formula: str = "datasheet value") -> Value:
+    return Value(
+        magnitude=magnitude,
+        unit=unit,
+        provenance=Provenance.ASSUMED,
+        derivation=Derivation(formula=formula, source=source),
+    )
+
+
+_ILLUSTRATIVE = "illustrative test value, no published source"
+
+
+def _illustrative(magnitude: float, unit: Unit) -> Value:
+    return _assumed(magnitude, unit, _ILLUSTRATIVE, formula="illustrative")
+
+
+_H100 = "NVIDIA H100 Tensor Core GPU datasheet, SXM5"
+_DGX = "NVIDIA DGX H100 datasheet"
+# Memory sizes on datasheets ("80GB") are binary: the parts are 2^n bits (T8-D28).
+_BINARY = "size, read as binary"
+
+
+def _h100_dense(with_sparsity: float) -> Value:
+    return _assumed(
+        with_sparsity / 2,
+        Unit.TFLOP_PER_S,
+        f"{_H100}: {with_sparsity:g} TFLOP/s with sparsity",
+        formula="with_sparsity / 2",
+    )
+
+
+def h100_accelerator() -> AcceleratorSpec:
+    """An H100 SXM5: 80 GiB of HBM3 at 3.35 TB/s, dense peaks per precision."""
+    return AcceleratorSpec(
+        name="H100-SXM5",
+        memory=_assumed(80, Unit.GIB, _H100, formula=_BINARY),
+        memory_bandwidth=_assumed(3.35, Unit.TB_PER_S, _H100),
+        peak_compute=(
+            PeakCompute(precision=Precision.FP32, rate=_assumed(67, Unit.TFLOP_PER_S, _H100)),
+            PeakCompute(precision=Precision.TF32, rate=_h100_dense(989)),
+            PeakCompute(precision=Precision.BF16, rate=_h100_dense(1979)),
+            PeakCompute(precision=Precision.FP16, rate=_h100_dense(1979)),
+            PeakCompute(precision=Precision.FP8, rate=_h100_dense(3958)),
+        ),
+    )
+
+
+def _nvlink4() -> LinkSpec:
+    return LinkSpec(
+        name="NVLink 4",
+        bandwidth=_assumed(
+            900 / 2, Unit.GB_PER_S, _H100 + ": NVLink 900 GB/s", formula="bidirectional / 2"
+        ),
+        latency=_illustrative(1, Unit.US),
+    )
+
+
+def _ndr400() -> LinkSpec:
+    return LinkSpec(
+        name="InfiniBand NDR 400",
+        bandwidth=_assumed(400, Unit.GBIT_PER_S, _DGX + ": one 400 Gb/s port per GPU"),
+        latency=_illustrative(2, Unit.US),
+    )
+
+
+def dgx_h100_node() -> NodeSpec:
+    """A DGX H100: 8 H100s on NVLink 4 and 2 TiB of host memory."""
+    return NodeSpec(
+        name="DGX-H100",
+        accelerator=h100_accelerator(),
+        accelerators_per_node=8,
+        intra_node_link=_nvlink4(),
+        host_memory=_assumed(2, Unit.TIB, _DGX, formula=_BINARY),
+    )
+
+
+def _fleet_failures() -> FailureSpec:
+    return FailureSpec(
+        components=(
+            ComponentReliability(
+                component=Component.ACCELERATOR, mtbf=_illustrative(50_000, Unit.H)
+            ),
+            ComponentReliability(component=Component.NODE, mtbf=_illustrative(20_000, Unit.H)),
+            ComponentReliability(component=Component.LINK, mtbf=_illustrative(100_000, Unit.H)),
+        )
+    )
+
+
+def _parallel_fs() -> StorageSpec:
+    return StorageSpec(
+        name="parallel filesystem",
+        capacity=_illustrative(10, Unit.PB),
+        read_bandwidth=_illustrative(1, Unit.TB_PER_S),
+        write_bandwidth=_illustrative(500, Unit.GB_PER_S),
+    )
+
+
+_RTX5060 = "NVIDIA GeForce RTX 5060 specifications"
+_RTX5060_MEMORY = _RTX5060 + ": 8 GB GDDR7, 128-bit bus at 28 Gbps"
+_REFERENCE = "Orrery reference host, 32 GB RAM"
+
+
+def host_only_cluster() -> ClusterSpec:
+    """The reference host (PRD §9) as a one-node cluster: an RTX 5060 with 32 GiB of RAM."""
+    gpu = AcceleratorSpec(
+        name="RTX-5060",
+        memory=_assumed(8, Unit.GIB, _RTX5060_MEMORY, formula=_BINARY),
+        memory_bandwidth=_assumed(
+            128 * 28 / 8, Unit.GB_PER_S, _RTX5060_MEMORY, formula="bus_bits * gbps_per_pin / 8"
+        ),
+        peak_compute=(
+            PeakCompute(
+                precision=Precision.FP32,
+                rate=_assumed(
+                    3840 * 2 * 2.50e9 / 1e12,
+                    Unit.TFLOP_PER_S,
+                    _RTX5060 + ": 3840 CUDA cores, 2.50 GHz boost",
+                    formula="cuda_cores * 2 FLOP per cycle * boost_clock",
+                ),
+            ),
+        ),
+    )
+    node = NodeSpec(
+        name="reference-host",
+        accelerator=gpu,
+        accelerators_per_node=1,
+        host_memory=_assumed(32, Unit.GIB, _REFERENCE, formula=_BINARY),
+    )
+    return ClusterSpec(
+        name="host",
+        node=node,
+        node_count=1,
+        storage=StorageSpec(
+            name="local disk",
+            capacity=_illustrative(1, Unit.TB),
+            read_bandwidth=_illustrative(3, Unit.GB_PER_S),
+            write_bandwidth=_illustrative(2, Unit.GB_PER_S),
+        ),
+    )
+
+
+def one_node_cluster() -> ClusterSpec:
+    """One DGX H100: 8 GPUs on NVLink, no network above the node."""
+    return ClusterSpec(
+        name="one-node",
+        node=dgx_h100_node(),
+        node_count=1,
+        storage=_parallel_fs(),
+        failures=_fleet_failures(),
+    )
+
+
+def multi_rack_cluster() -> ClusterSpec:
+    """16 DGX H100s (128 GPUs): 4 racks of 4 nodes under a spine that tapers 2:1."""
+    return ClusterSpec(
+        name="multi-rack",
+        node=dgx_h100_node(),
+        node_count=16,
+        tiers=(
+            NetworkTier(name="rack", group_size=4, link=_ndr400()),
+            NetworkTier(name="spine", group_size=4, link=_ndr400(), oversubscription=2.0),
+        ),
+        storage=_parallel_fs(),
+        failures=_fleet_failures(),
     )

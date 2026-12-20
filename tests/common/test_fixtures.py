@@ -1,9 +1,20 @@
 from collections.abc import Callable
+from typing import cast
 
 import pytest
-from pydantic import JsonValue
+from pydantic import BaseModel, JsonValue
 
-from orrery.common import Contract, HuggingFaceModel, check_round_trip, fixtures
+from orrery.common import (
+    ClusterSpec,
+    Contract,
+    HuggingFaceModel,
+    Precision,
+    Provenance,
+    Unit,
+    Value,
+    check_round_trip,
+    fixtures,
+)
 
 _MODELS: list[Callable[[], HuggingFaceModel]] = [
     fixtures.tiny_dense_model,
@@ -12,12 +23,25 @@ _MODELS: list[Callable[[], HuggingFaceModel]] = [
 ]
 
 
-@pytest.mark.parametrize("make", _MODELS)
+_CLUSTERS: list[Callable[[], ClusterSpec]] = [
+    fixtures.host_only_cluster,
+    fixtures.one_node_cluster,
+    fixtures.multi_rack_cluster,
+]
+_ALL: list[Callable[[], Contract]] = [
+    *_MODELS,
+    *_CLUSTERS,
+    fixtures.h100_accelerator,
+    fixtures.dgx_h100_node,
+]
+
+
+@pytest.mark.parametrize("make", _ALL)
 def test_every_fixture_passes_conformance(make: Callable[[], Contract]) -> None:
     check_round_trip(make())
 
 
-@pytest.mark.parametrize("make", _MODELS)
+@pytest.mark.parametrize("make", _ALL)
 def test_each_call_returns_a_fresh_equal_fixture(make: Callable[[], Contract]) -> None:
     a, b = make(), make()
     assert a == b
@@ -41,3 +65,52 @@ def test_the_model_fixtures_span_tiny_dense_large_dense_and_moe() -> None:
     assert (moe["num_local_experts"], moe["num_experts_per_tok"]) == (8, 2)
     assert "num_local_experts" not in tiny
     assert "num_local_experts" not in large
+
+
+def test_the_cluster_fixtures_span_one_host_one_node_and_several_racks() -> None:
+    host, node, racks = (make() for make in _CLUSTERS)
+    assert (host.node_count, host.accelerator_count, host.tiers) == (1, 1, ())
+    assert (node.node_count, node.accelerator_count, node.tiers) == (1, 8, ())
+    assert (racks.node_count, len(racks.tiers)) == (16, 2)
+
+
+def _values(node: object) -> list[Value]:
+    if isinstance(node, Value):
+        return [node]
+    if isinstance(node, BaseModel):
+        return [v for name in type(node).model_fields for v in _values(getattr(node, name))]
+    if isinstance(node, tuple):
+        return [v for item in cast(tuple[object, ...], node) for v in _values(item)]
+    return []
+
+
+@pytest.mark.parametrize("make", _CLUSTERS)
+def test_every_fixture_hardware_number_is_assumed_with_a_source_and_formula(
+    make: Callable[[], ClusterSpec],
+) -> None:
+    values = _values(make())
+    assert len(values) >= 7
+    for value in values:
+        assert value.provenance is Provenance.ASSUMED
+        assert value.derivation is not None
+        assert value.derivation.source
+        assert value.derivation.formula
+
+
+def test_fixture_numbers_follow_their_datasheets() -> None:
+    h100 = fixtures.h100_accelerator()
+    assert h100.memory.to(Unit.B).magnitude == 80 * 2**30
+    bf16 = h100.peak(Precision.BF16)
+    assert bf16 is not None and bf16.derivation is not None
+    assert (bf16.magnitude, bf16.derivation.formula) == (989.5, "with_sparsity / 2")
+    fp32 = h100.peak(Precision.FP32)
+    assert fp32 is not None and fp32.derivation is not None
+    assert (fp32.magnitude, fp32.derivation.formula) == (67, "datasheet value")
+    host = fixtures.host_only_cluster().node.accelerator
+    assert host.memory_bandwidth.to(Unit.GB_PER_S).magnitude == 448
+    host_fp32 = host.peak(Precision.FP32)
+    assert host_fp32 is not None
+    assert host_fp32.magnitude == pytest.approx(19.2)
+    mtbf = fixtures.one_node_cluster().failures.components[0].mtbf
+    assert mtbf.derivation is not None
+    assert mtbf.derivation.formula == "illustrative"
