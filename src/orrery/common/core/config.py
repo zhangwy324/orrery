@@ -31,12 +31,15 @@ _MERGE_TAG = "tag:yaml.org,2002:merge"
 
 
 def _construct_unique_mapping(loader: yaml.SafeLoader, node: yaml.MappingNode) -> dict[Any, Any]:
-    _check_keys(loader, node)
+    _check_keys(loader, node, set())
     return loader.construct_mapping(node)
 
 
-def _check_keys(loader: yaml.SafeLoader, node: yaml.MappingNode) -> None:
+def _check_keys(loader: yaml.SafeLoader, node: yaml.MappingNode, visited: set[int]) -> None:
     """Raise if ``node`` repeats a key, or a mapping merged into it in place does."""
+    if id(node) in visited:  # a mapping that merges itself through an alias
+        return
+    visited.add(id(node))
     seen: set[Any] = set()
     merges = 0
     for key_node, value_node in node.value:
@@ -48,7 +51,7 @@ def _check_keys(loader: yaml.SafeLoader, node: yaml.MappingNode) -> None:
             merged = value_node.value if isinstance(value_node, yaml.SequenceNode) else [value_node]
             for item in merged:
                 if isinstance(item, yaml.MappingNode):
-                    _check_keys(loader, item)
+                    _check_keys(loader, item, visited)
             continue
         key = loader.construct_object(key_node)  # pyright: ignore[reportUnknownMemberType]
         try:
