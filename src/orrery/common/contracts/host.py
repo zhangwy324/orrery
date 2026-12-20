@@ -8,13 +8,13 @@ from pydantic import Field, model_validator
 
 from orrery.common.contracts.hardware import PeakCompute, check_measure, check_unique_precisions
 from orrery.common.contracts.workload import Precision
-from orrery.common.core import Contract, Dimension, Provenance, Value
+from orrery.common.core import Contract, Dimension, NonBlank, Provenance, Value
 
 
 class HostAccelerator(Contract):
     """The host's GPU as the profiler found it (FR-HW-3)."""
 
-    name: str = Field(min_length=1)
+    name: NonBlank
     memory: Value
     compute_capability: tuple[Annotated[int, Field(ge=0)], Annotated[int, Field(ge=0)]] | None = (
         None
@@ -45,10 +45,10 @@ class HostProfile(Contract):
     ``accelerator`` is None on a CPU-only host.
     """
 
-    cpu: str = Field(min_length=1)
+    cpu: NonBlank
     cpu_cores: int = Field(ge=1)
     memory: Value
-    os: str = Field(min_length=1)
+    os: NonBlank
     accelerator: HostAccelerator | None = None
     torch_version: str | None = None
 
@@ -100,9 +100,9 @@ class Calibration(Contract):
     Each (op, precision) has at most one curve (T8-D8).
     """
 
-    accelerator: str = Field(min_length=1)
+    accelerator: NonBlank
     provenance: Literal[Provenance.MEASURED] = Provenance.MEASURED
-    source: str = Field(min_length=1)
+    source: NonBlank
     curves: tuple[EfficiencyCurve, ...] = ()
 
     @model_validator(mode="after")

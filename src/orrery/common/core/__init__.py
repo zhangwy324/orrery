@@ -1,7 +1,7 @@
 """Common's core: the vocabulary every contract is built from."""
 
 from orrery.common.core.config import ConfigError, load_config
-from orrery.common.core.contract import Contract
+from orrery.common.core.contract import Contract, NonBlank
 from orrery.common.core.frozenmap import FrozenMap
 from orrery.common.core.ids import IdMinter, IdsIssued, JobId, RunId
 from orrery.common.core.labdir import LabDir, RunDir
@@ -20,6 +20,7 @@ __all__ = [
     "IdsIssued",
     "JobId",
     "LabDir",
+    "NonBlank",
     "Provenance",
     "Rng",
     "RunDir",

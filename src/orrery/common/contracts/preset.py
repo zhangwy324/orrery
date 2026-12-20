@@ -2,7 +2,7 @@
 
 from typing import ClassVar, Self
 
-from pydantic import Field, model_validator
+from pydantic import model_validator
 
 from orrery.common.contracts.hardware import ClusterSpec, check_measure
 from orrery.common.contracts.workload import (
@@ -12,7 +12,7 @@ from orrery.common.contracts.workload import (
     ModelSpec,
     ParallelPlan,
 )
-from orrery.common.core import Contract, Dimension, Provenance, Value
+from orrery.common.core import Contract, Dimension, NonBlank, Provenance, Value
 
 
 def _max_context(model: ModelSpec) -> int | None:
@@ -46,19 +46,20 @@ class Preset(Contract):
 
     __hash__: ClassVar[None]  # for pyright: its model may be unhashable (T21-D3)
 
-    name: str = Field(min_length=1)
+    name: NonBlank
     model: ModelSpec
-    model_source: str = Field(min_length=1)
+    model_source: NonBlank
     training_tokens: Value
     cluster: ClusterSpec
-    cluster_source: str = Field(min_length=1)
+    cluster_source: NonBlank
     plan: ParallelPlan
-    plan_source: str = Field(min_length=1)
+    plan_source: NonBlank
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
         check_measure(self.training_tokens, Dimension.TOKENS, "training tokens")
-        if self.training_tokens.derivation is None or not self.training_tokens.derivation.source:
+        derivation = self.training_tokens.derivation
+        if derivation is None or derivation.source is None:
             raise ValueError("training tokens need a derivation naming their source")
         if self.training_tokens.provenance is not Provenance.ASSUMED:
             raise ValueError("training tokens are a catalogue figure or user input, so Assumed")

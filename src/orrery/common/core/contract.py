@@ -6,10 +6,19 @@ import inspect
 import json
 import typing
 from collections.abc import Callable
-from typing import Any, ClassVar, Self, dataclass_transform
+from typing import Annotated, Any, ClassVar, Self, dataclass_transform
 
 import typing_extensions
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, TypeAdapter
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    PrivateAttr,
+    StringConstraints,
+    TypeAdapter,
+)
 
 from orrery.common.core.frozenmap import FrozenMap
 
@@ -29,6 +38,21 @@ if typing.TYPE_CHECKING:
     class _ContractMeta(_PydanticMeta): ...
 else:
     _ContractMeta = type(BaseModel)
+
+
+def _non_blank(value: str) -> str:
+    if value.isspace():
+        raise ValueError("must not be only whitespace")
+    return value
+
+
+NonBlank = Annotated[str, StringConstraints(min_length=1), AfterValidator(_non_blank)]
+"""A contract field's name or source: a string that is neither empty nor only whitespace.
+
+Whitespace is what ``str.isspace()`` says it is: spaces, tabs and line breaks, the
+Unicode spaces (no-break, ideographic and the rest) and NEL, LS and PS. Leading and
+trailing whitespace is kept as given. The field's type is still ``str``.
+"""
 
 
 class Contract(BaseModel, metaclass=_ContractMeta):

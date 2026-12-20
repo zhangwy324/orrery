@@ -8,7 +8,7 @@ from typing import Self
 from pydantic import Field, model_validator
 
 from orrery.common.contracts.workload import Precision
-from orrery.common.core import Contract, Dimension, Value
+from orrery.common.core import Contract, Dimension, NonBlank, Value
 
 
 def check_measure(value: Value, dimension: Dimension, what: str) -> None:
@@ -39,7 +39,7 @@ def check_unique_precisions(peaks: tuple[PeakCompute, ...]) -> None:
 class AcceleratorSpec(Contract):
     """One accelerator model, as its datasheet gives it: memory, bandwidth, peak compute."""
 
-    name: str = Field(min_length=1)
+    name: NonBlank
     memory: Value
     memory_bandwidth: Value
     peak_compute: tuple[PeakCompute, ...] = Field(min_length=1)
@@ -63,7 +63,7 @@ class LinkSpec(Contract):
     accelerator's port, so a node injects ``accelerators_per_node`` times ``bandwidth``.
     """
 
-    name: str = Field(min_length=1)
+    name: NonBlank
     bandwidth: Value
     latency: Value
 
@@ -77,7 +77,7 @@ class LinkSpec(Contract):
 class NodeSpec(Contract):
     """One kind of server: its accelerators, the link between them, and host memory."""
 
-    name: str = Field(min_length=1)
+    name: NonBlank
     accelerator: AcceleratorSpec
     accelerators_per_node: int = Field(ge=1)
     intra_node_link: LinkSpec | None = None
@@ -100,7 +100,7 @@ class NetworkTier(Contract):
     between them (1 is non-blocking, 2 halves traffic that crosses this tier).
     """
 
-    name: str = Field(min_length=1)
+    name: NonBlank
     group_size: int = Field(ge=2)
     link: LinkSpec
     oversubscription: float = Field(default=1.0, ge=1.0, allow_inf_nan=False)
@@ -109,7 +109,7 @@ class NetworkTier(Contract):
 class StorageSpec(Contract):
     """The shared filesystem or object store: capacity and aggregate bandwidth."""
 
-    name: str = Field(min_length=1)
+    name: NonBlank
     capacity: Value
     read_bandwidth: Value
     write_bandwidth: Value
@@ -163,7 +163,7 @@ class ClusterSpec(Contract):
     ``node_count``, and without the top tier it is less. Tier names are distinct.
     """
 
-    name: str = Field(min_length=1)
+    name: NonBlank
     node: NodeSpec
     node_count: int = Field(ge=1)
     tiers: tuple[NetworkTier, ...] = ()
@@ -219,7 +219,7 @@ class Placement(Contract):
     Node numbers are sorted and distinct; racks and links follow from the cluster's tiers.
     """
 
-    cluster: str = Field(min_length=1)
+    cluster: NonBlank
     nodes: tuple[int, ...] = Field(min_length=1)
     accelerators_per_node: int = Field(ge=1)
 

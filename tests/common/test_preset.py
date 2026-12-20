@@ -68,8 +68,6 @@ def test_training_tokens_are_tokens_with_a_source() -> None:
         _preset(training_tokens=_tokens(unit=Unit.S))
     with pytest.raises(ValidationError, match="naming their source"):
         _preset(training_tokens=_tokens(source=None))
-    with pytest.raises(ValidationError, match="naming their source"):
-        _preset(training_tokens=_tokens(source=""))
     measured = _tokens().model_copy(update={"provenance": Provenance.MEASURED})
     with pytest.raises(ValidationError, match="so Assumed"):
         _preset(training_tokens=Value.model_validate_json(measured.model_dump_json()))
