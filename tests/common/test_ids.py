@@ -97,3 +97,8 @@ class _LaxJob(BaseModel):  # not a Contract: pydantic's default lax mode
 def test_ids_stay_strict_inside_a_lax_model(text: str) -> None:
     with pytest.raises(ValidationError):
         _LaxJob.model_validate_json(text)
+
+
+def test_a_run_id_is_not_read_from_bytes_inside_a_lax_model() -> None:
+    with pytest.raises(ValidationError):
+        _LaxJob(job=JobId(7), run=b"run-3")  # pyright: ignore[reportArgumentType]
