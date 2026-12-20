@@ -33,6 +33,8 @@ _ALL: list[Callable[[], Contract]] = [
     *_CLUSTERS,
     fixtures.h100_accelerator,
     fixtures.dgx_h100_node,
+    fixtures.reference_host_profile,
+    fixtures.host_calibration,
 ]
 
 

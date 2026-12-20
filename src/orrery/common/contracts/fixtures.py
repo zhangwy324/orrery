@@ -17,6 +17,14 @@ from orrery.common.contracts.hardware import (
     PeakCompute,
     StorageSpec,
 )
+from orrery.common.contracts.host import (
+    Calibration,
+    EfficiencyCurve,
+    EfficiencyPoint,
+    HostAccelerator,
+    HostProfile,
+    OpKind,
+)
 from orrery.common.contracts.workload import HuggingFaceModel, Precision
 from orrery.common.core import Derivation, Provenance, Unit, Value
 
@@ -248,4 +256,60 @@ def multi_rack_cluster() -> ClusterSpec:
         ),
         storage=_parallel_fs(),
         failures=_fleet_failures(),
+    )
+
+
+def reference_host_profile() -> HostProfile:
+    """The reference host (PRD §9) as the profiler would report it.
+
+    Numbers are Assumed from the reference host's spec, not measured; the version strings
+    are illustrative.
+    """
+    return HostProfile(
+        cpu="x86-64, 8 cores (illustrative)",
+        cpu_cores=8,
+        memory=_assumed(32, Unit.GIB, _REFERENCE, formula=_BINARY),
+        os="Windows-11",
+        accelerator=HostAccelerator(
+            name="NVIDIA GeForce RTX 5060",
+            memory=_assumed(8, Unit.GIB, _REFERENCE, formula=_BINARY),
+            compute_capability=(12, 0),
+            precisions=(
+                Precision.FP32,
+                Precision.TF32,
+                Precision.BF16,
+                Precision.FP16,
+                Precision.FP8,
+                Precision.FP4,
+                Precision.INT8,
+            ),
+            driver_version="580.00",
+            cuda_version="12.8",
+        ),
+        torch_version="2.9.0+cu128",
+    )
+
+
+def host_calibration() -> Calibration:
+    """A small GEMM and element-wise calibration of the reference host; illustrative numbers."""
+    return Calibration(
+        accelerator="NVIDIA GeForce RTX 5060",
+        provenance=Provenance.ASSUMED,
+        source=_ILLUSTRATIVE,
+        curves=(
+            EfficiencyCurve(
+                op=OpKind.GEMM,
+                precision=Precision.BF16,
+                points=(
+                    EfficiencyPoint(flop=1e6, efficiency=0.05),
+                    EfficiencyPoint(flop=1e9, efficiency=0.45),
+                    EfficiencyPoint(flop=1e12, efficiency=0.8),
+                ),
+            ),
+            EfficiencyCurve(
+                op=OpKind.ELEMENTWISE,
+                precision=Precision.BF16,
+                points=(EfficiencyPoint(flop=1e6, efficiency=0.1),),
+            ),
+        ),
     )

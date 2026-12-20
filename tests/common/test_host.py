@@ -1,0 +1,132 @@
+import pytest
+from pydantic import ValidationError
+
+from orrery.common import (
+    Calibration,
+    EfficiencyCurve,
+    EfficiencyPoint,
+    HostAccelerator,
+    HostProfile,
+    OpKind,
+    PeakCompute,
+    Precision,
+    Provenance,
+    Unit,
+    Value,
+    check_round_trip,
+    fixtures,
+)
+
+
+def _v(magnitude: float, unit: Unit) -> Value:
+    return Value(magnitude=magnitude, unit=unit, provenance=Provenance.MEASURED)
+
+
+def _gpu(**fields: object) -> HostAccelerator:
+    base: dict[str, object] = {
+        "name": "gpu",
+        "memory": _v(8, Unit.GB),
+        "precisions": (Precision.FP32, Precision.BF16),
+    }
+    return HostAccelerator(**{**base, **fields})  # pyright: ignore[reportArgumentType]
+
+
+def _point(flop: float, efficiency: float = 0.5) -> EfficiencyPoint:
+    return EfficiencyPoint(flop=flop, efficiency=efficiency)
+
+
+def _curve(op: OpKind = OpKind.GEMM, precision: Precision = Precision.BF16) -> EfficiencyCurve:
+    return EfficiencyCurve(op=op, precision=precision, points=(_point(1e6),))
+
+
+def test_a_cpu_only_host_has_no_accelerator() -> None:
+    host = HostProfile(cpu="cpu", cpu_cores=4, memory=_v(16, Unit.GB), os="Linux")
+    assert host.accelerator is None
+    check_round_trip(host)
+
+
+def test_the_reference_host_profile_round_trips() -> None:
+    host = fixtures.reference_host_profile()
+    assert host.accelerator is not None
+    assert host.accelerator.compute_capability == (12, 0)
+    assert Precision.FP4 in host.accelerator.precisions
+    check_round_trip(host)
+
+
+@pytest.mark.parametrize(
+    ("fields", "problem"),
+    [
+        ({"memory": _v(8, Unit.GB_PER_S)}, "accelerator memory must measure data"),
+        ({"memory_bandwidth": _v(8, Unit.GB)}, "memory bandwidth must measure data_rate"),
+        ({"precisions": ()}, "precisions"),
+        ({"precisions": (Precision.FP32, Precision.FP32)}, "a precision appears more than once"),
+        (
+            {"peak_compute": (PeakCompute(precision=Precision.FP8, rate=_v(1, Unit.TFLOP_PER_S)),)},
+            "unsupported precisions",
+        ),
+        ({"compute_capability": (-1, 0)}, "compute_capability"),
+        (
+            {
+                "peak_compute": (
+                    PeakCompute(precision=Precision.BF16, rate=_v(1, Unit.TFLOP_PER_S)),
+                    PeakCompute(precision=Precision.BF16, rate=_v(2, Unit.TFLOP_PER_S)),
+                )
+            },
+            "appears more than once in peak compute",
+        ),
+    ],
+)
+def test_an_inconsistent_host_accelerator_is_refused(
+    fields: dict[str, object], problem: str
+) -> None:
+    with pytest.raises(ValidationError, match=problem):
+        _gpu(**fields)
+
+
+def test_a_host_accelerator_may_list_peaks_for_its_precisions() -> None:
+    peak = PeakCompute(precision=Precision.BF16, rate=_v(50, Unit.TFLOP_PER_S))
+    assert _gpu(peak_compute=(peak,)).peak_compute == (peak,)
+
+
+def test_host_memory_must_be_data() -> None:
+    with pytest.raises(ValidationError, match="host memory must measure data"):
+        HostProfile(cpu="cpu", cpu_cores=4, memory=_v(16, Unit.S), os="Linux")
+
+
+@pytest.mark.parametrize(("flop", "efficiency"), [(0, 0.5), (float("inf"), 0.5), (1, 0), (1, 1.1)])
+def test_an_efficiency_point_is_a_positive_size_and_a_fraction_of_peak(
+    flop: float, efficiency: float
+) -> None:
+    with pytest.raises(ValidationError):
+        EfficiencyPoint(flop=flop, efficiency=efficiency)
+
+
+@pytest.mark.parametrize("sizes", [(1e6, 1e6), (1e9, 1e6)])
+def test_curve_sizes_strictly_increase(sizes: tuple[float, float]) -> None:
+    with pytest.raises(ValidationError, match="strictly increasing"):
+        EfficiencyCurve(
+            op=OpKind.GEMM, precision=Precision.BF16, points=tuple(_point(s) for s in sizes)
+        )
+
+
+def test_a_calibration_gives_one_curve_per_op_and_precision() -> None:
+    calibration = fixtures.host_calibration()
+    gemm = calibration.curve(OpKind.GEMM, Precision.BF16)
+    assert gemm is not None
+    assert [p.efficiency for p in gemm.points] == [0.05, 0.45, 0.8]
+    assert calibration.curve(OpKind.GEMM, Precision.FP8) is None
+    assert calibration.curve(OpKind.ATTENTION, Precision.BF16) is None
+    check_round_trip(calibration)
+    with pytest.raises(ValidationError, match="more than one curve"):
+        Calibration(
+            accelerator="gpu",
+            provenance=Provenance.MEASURED,
+            source="bench",
+            curves=(_curve(), _curve()),
+        )
+
+
+@pytest.mark.parametrize("provenance", [Provenance.MODELED, Provenance.EXTRAPOLATED])
+def test_a_calibration_is_measured_or_assumed(provenance: Provenance) -> None:
+    with pytest.raises(ValidationError, match="measured on the host or assumed"):
+        Calibration(accelerator="gpu", provenance=provenance, source="bench")
