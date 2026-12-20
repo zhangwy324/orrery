@@ -185,8 +185,8 @@ def test_a_contract_with_a_mutable_field_type_is_refused_when_defined(annotation
         Kind,
         Layer,
         _Tree,
-        Annotated[int, list],
-        type[list],
+        tuple[Annotated[int, list], ...],  # pydantic strips a top-level Annotated
+        type[list],  # pyright: ignore[reportMissingTypeArgument]
     ],
 )
 def test_a_contract_with_immutable_field_types_is_accepted(annotation: Any) -> None:
