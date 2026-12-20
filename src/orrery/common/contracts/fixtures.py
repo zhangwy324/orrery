@@ -188,11 +188,36 @@ def _parallel_fs() -> StorageSpec:
 
 _RTX5060 = "NVIDIA GeForce RTX 5060 specifications"
 _RTX5060_MEMORY = _RTX5060 + ": 8 GB GDDR7, 128-bit bus at 28 Gbps"
+_RTX5060_CORES = _RTX5060 + ": 3840 CUDA cores, 2.50 GHz boost"
 _DESKTOP = "RTX 5060 desktop preset: Ryzen 7 9700X, 32 GB RAM"
+# NVIDIA publishes no per-precision table for the RTX 5060, so tensor rates per SM per
+# cycle come from the same-generation RTX 5070's table (48 SMs at 2512 MHz, 128 CUDA cores
+# per SM), FP16, BF16 and FP8 with FP32 accumulate (T24-D1, T24-D2).
+_RTX5070 = "NVIDIA RTX Blackwell GPU Architecture whitepaper, Table 6, RTX 5070 at 48 SMs, 2512 MHz"
+
+
+def _rtx5060_tensor(precision: Precision, flop_per_sm_cycle: int, rtx5070: str) -> PeakCompute:
+    sms = 3840 / 128
+    return PeakCompute(
+        precision=precision,
+        rate=_assumed(
+            sms * flop_per_sm_cycle * 2.50e9 / 1e12,
+            Unit.TFLOP_PER_S,
+            f"{_RTX5060_CORES}; {_RTX5070}: {rtx5070} dense",
+            formula=(
+                "cuda_cores / 128 * flop_per_sm_cycle * boost_clock, flop_per_sm_cycle = "
+                f"round(rtx5070_dense / (48 * 2.512 GHz)) = {flop_per_sm_cycle}"
+            ),
+        ),
+    )
 
 
 def desktop_cluster() -> ClusterSpec:
-    """A desktop as a one-node cluster: an RTX 5060 and a Ryzen 7 9700X with 32 GiB of RAM."""
+    """A desktop as a one-node cluster: an RTX 5060 and a Ryzen 7 9700X with 32 GiB of RAM.
+
+    The GPU has a dense peak for each floating-point precision it runs natively; INT8 is
+    left out, as there is no unit for integer operations per second (T24-D3).
+    """
     gpu = AcceleratorSpec(
         name="RTX-5060",
         memory=_assumed(8, Unit.GIB, _RTX5060_MEMORY, formula=_BINARY),
@@ -205,10 +230,15 @@ def desktop_cluster() -> ClusterSpec:
                 rate=_assumed(
                     3840 * 2 * 2.50e9 / 1e12,
                     Unit.TFLOP_PER_S,
-                    _RTX5060 + ": 3840 CUDA cores, 2.50 GHz boost",
+                    _RTX5060_CORES,
                     formula="cuda_cores * 2 FLOP per cycle * boost_clock",
                 ),
             ),
+            _rtx5060_tensor(Precision.TF32, 256, "TF32 30.9 TFLOP/s"),
+            _rtx5060_tensor(Precision.BF16, 512, "BF16 61.7 TFLOP/s with FP32 accumulate"),
+            _rtx5060_tensor(Precision.FP16, 512, "FP16 61.7 TFLOP/s with FP32 accumulate"),
+            _rtx5060_tensor(Precision.FP8, 1024, "FP8 123.5 TFLOP/s with FP32 accumulate"),
+            _rtx5060_tensor(Precision.FP4, 4096, "FP4 493.9 TFLOP/s with FP32 accumulate"),
         ),
     )
     node = NodeSpec(
