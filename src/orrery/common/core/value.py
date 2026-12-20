@@ -50,8 +50,10 @@ class Derivation(Contract):
 
     formula: NonBlank
     # The names are checked below; JSON Schema can state only their minimum length.
+    # The schema states the default itself: pydantic cannot write a FrozenMap default.
     inputs: FrozenMap["Value"] = Field(
-        default=FrozenMap(), json_schema_extra={"propertyNames": {"minLength": 1}}
+        default_factory=FrozenMap,
+        json_schema_extra={"propertyNames": {"minLength": 1}, "default": {}},
     )
     source: NonBlank | None = None
     _depth: int = PrivateAttr(default=1)
