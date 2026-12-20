@@ -137,7 +137,18 @@ def test_curve_sizes_strictly_increase(sizes: tuple[float, float]) -> None:
 
 
 def test_a_calibration_gives_one_curve_per_op_and_precision() -> None:
-    calibration = fixtures.host_calibration()
+    calibration = Calibration(
+        accelerator="gpu",
+        source="bench",
+        curves=(
+            EfficiencyCurve(
+                op=OpKind.GEMM,
+                precision=Precision.BF16,
+                points=(_point(1e6, 0.05), _point(1e9, 0.45), _point(1e12, 0.8)),
+            ),
+            _curve(OpKind.ELEMENTWISE),
+        ),
+    )
     gemm = calibration.curve(OpKind.GEMM, Precision.BF16)
     assert gemm is not None
     assert [p.efficiency for p in gemm.points] == [0.05, 0.45, 0.8]

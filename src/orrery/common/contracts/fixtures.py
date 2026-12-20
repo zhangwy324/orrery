@@ -18,12 +18,8 @@ from orrery.common.contracts.hardware import (
     StorageSpec,
 )
 from orrery.common.contracts.host import (
-    Calibration,
-    EfficiencyCurve,
-    EfficiencyPoint,
     HostAccelerator,
     HostProfile,
-    OpKind,
 )
 from orrery.common.contracts.workload import HuggingFaceModel, Precision
 from orrery.common.core import Derivation, Provenance, Unit, Value
@@ -287,31 +283,4 @@ def reference_host_profile() -> HostProfile:
             cuda_version="12.8",
         ),
         torch_version="2.9.0+cu128",
-    )
-
-
-def host_calibration() -> Calibration:
-    """A small GEMM and element-wise calibration of the reference host.
-
-    It stands in for a calibration run: the numbers are illustrative, not measured.
-    """
-    return Calibration(
-        accelerator="NVIDIA GeForce RTX 5060",
-        source="illustrative test calibration, not a real measurement",
-        curves=(
-            EfficiencyCurve(
-                op=OpKind.GEMM,
-                precision=Precision.BF16,
-                points=(
-                    EfficiencyPoint(flop=1e6, efficiency=0.05),
-                    EfficiencyPoint(flop=1e9, efficiency=0.45),
-                    EfficiencyPoint(flop=1e12, efficiency=0.8),
-                ),
-            ),
-            EfficiencyCurve(
-                op=OpKind.ELEMENTWISE,
-                precision=Precision.BF16,
-                points=(EfficiencyPoint(flop=1e6, efficiency=0.1),),
-            ),
-        ),
     )
