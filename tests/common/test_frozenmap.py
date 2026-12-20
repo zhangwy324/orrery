@@ -3,13 +3,13 @@ import pickle
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 
 from orrery.common import Contract, FrozenMap
 
 
 class _Counts(Contract):
-    counts: FrozenMap[int] = FrozenMap()
+    counts: FrozenMap[int] = Field(default_factory=FrozenMap)
 
 
 def test_a_frozen_map_iterates_in_name_order() -> None:

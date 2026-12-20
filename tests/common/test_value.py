@@ -1,5 +1,6 @@
 import math
 import pickle
+import warnings
 
 import pytest
 from pydantic import JsonValue, ValidationError
@@ -246,3 +247,12 @@ def test_a_derivation_parses_the_values_in_its_inputs() -> None:
 
 def test_a_derivation_defaults_to_no_inputs() -> None:
     assert Derivation(formula="catalogue value").inputs == {}
+
+
+def test_a_derivation_writes_its_default_inputs_into_its_json_schema_without_warning() -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        schema = Derivation.model_json_schema()
+    default = schema["$defs"]["Derivation"]["properties"]["inputs"]["default"]
+    assert default == {}
+    assert default == Derivation(formula="x").model_dump(mode="json")["inputs"]
