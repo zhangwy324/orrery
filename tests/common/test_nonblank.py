@@ -6,6 +6,7 @@ from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from orrery.common import (
     ArtifactRef,
+    Bound,
     Calibration,
     Contract,
     DatasetSource,
@@ -16,11 +17,14 @@ from orrery.common import (
     Placement,
     Provenance,
     ScalingKnob,
+    ScriptedGate,
     Unit,
     Value,
     fixtures,
     standard_metrics,
 )
+
+_GATE = ScriptedGate(suite="heldout", task="loss", bound=Bound.AT_MOST, threshold=3.5, score=3.4)
 
 
 def _present[T](value: T | None) -> T:
@@ -75,6 +79,14 @@ _CASES: list[tuple[Contract, str]] = [
     (fixtures.staged_model_version().history[0], "reason"),
     (fixtures.tiny_dense_model_version(), "registered_by"),
     (fixtures.training_job_events().events[5], "reason"),
+    (
+        _GATE,
+        "suite",
+    ),
+    (
+        _GATE,
+        "task",
+    ),
 ]
 
 # NonBlank fields _CASES cannot blank whole: label values, checked in test_metrics, and a

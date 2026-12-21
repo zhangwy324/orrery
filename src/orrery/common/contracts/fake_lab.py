@@ -26,7 +26,7 @@ import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from pydantic import Field
+from pydantic import Field, ValidationError, field_validator
 
 from orrery.common.contracts.events import (
     EventLog,
@@ -49,15 +49,27 @@ from orrery.common.contracts.execution import (
     DataRecord,
     EvalHandle,
     EvalJob,
+    EvalResult,
     Runner,
     ServingHandle,
     StepReport,
     TrainingHandle,
     TrainingJob,
 )
+from orrery.common.contracts.fake_registry import InMemoryRegistry
 from orrery.common.contracts.fake_resolver import FakeResolver
 from orrery.common.contracts.hardware import ClusterSpec, Component, Placement
 from orrery.common.contracts.lab import ConfirmedJob, NodeState, NodeStatus, QueuedJob, SnapshotRef
+from orrery.common.contracts.registry import (
+    Bound,
+    GateResult,
+    Lineage,
+    ModelName,
+    ModelRegistry,
+    ModelVersion,
+    ModelVersionRef,
+    Stage,
+)
 from orrery.common.contracts.request import Infeasible, JobRequest, ResolvedJob, Resolver
 from orrery.common.contracts.resultdir import ResultDir
 from orrery.common.contracts.runrecord import RunRecord
@@ -65,9 +77,11 @@ from orrery.common.contracts.tracking import TrackedRun, Tracker
 from orrery.common.core import (
     Contract,
     Derivation,
+    FrozenMap,
     IdMinter,
     JobId,
     LabDir,
+    NonBlank,
     Provenance,
     RunId,
     Unit,
@@ -92,11 +106,37 @@ class ScriptedFailure(Contract):
     component: Component = Component.ACCELERATOR
 
 
+class ScriptedGate(Contract):
+    """A release gate whose eval the script answers: the score ``task`` gets, and its bound."""
+
+    suite: NonBlank
+    task: NonBlank
+    bound: Bound
+    threshold: float = Field(allow_inf_nan=False)
+    score: float = Field(allow_inf_nan=False)
+
+
 class LabScript(Contract):
-    """What drives the fake lab besides its calls: failures, and how long repairs take."""
+    """What drives the fake lab besides its calls: failures, repair time, and gates.
+
+    ``gates`` holds each stage's gates by the stage's name; a stage not named has none.
+    """
 
     failures: tuple[ScriptedFailure, ...] = ()
     repair_time: float = Field(default=3600.0, gt=0, allow_inf_nan=False)
+    gates: FrozenMap[tuple[ScriptedGate, ...]] = Field(
+        default_factory=FrozenMap, json_schema_extra={"default": {}}
+    )
+
+    @field_validator("gates")
+    @classmethod
+    def _stages(
+        cls, gates: FrozenMap[tuple[ScriptedGate, ...]]
+    ) -> FrozenMap[tuple[ScriptedGate, ...]]:
+        unknown = set(gates) - {stage.value for stage in Stage}
+        if unknown:
+            raise ValueError(f"no stage is named {sorted(unknown)}")
+        return gates
 
 
 @dataclass
@@ -174,6 +214,7 @@ class FakeLab:
         runner: Runner | None = None,
         tracker: Tracker | None = None,
         script: LabScript | None = None,
+        registry: ModelRegistry | None = None,
     ) -> None:
         self.cluster = cluster
         self.lab = lab
@@ -192,6 +233,7 @@ class FakeLab:
         self._nodes = [_Node() for _ in range(cluster.node_count)]
         self._resolved: list[tuple[ResolvedJob, RunId, bool]] = []
         self._snapshots = 0
+        self.registry: ModelRegistry = registry or InMemoryRegistry()
 
     # The LabAPI.
 
@@ -336,6 +378,78 @@ class FakeLab:
     def snapshot(self) -> SnapshotRef:
         self._snapshots += 1
         return SnapshotRef(id=self._snapshots, t=self._now)
+
+    def register(
+        self,
+        name: ModelName,
+        run_id: RunId,
+        actor: str,
+        *,
+        checkpoint: CheckpointRef | None = None,
+        parent: ModelVersionRef | None = None,
+    ) -> ModelVersion:
+        job = next((j for j in self._jobs.values() if j.run_id == run_id), None)
+        if job is None:
+            raise ValueError(f"the lab has no run {run_id}")
+        proxy = job.resolved.proxy
+        if not isinstance(proxy, TrainingJob):
+            raise ValueError(f"{run_id} is not a training run with a proxy")
+        ended = next(
+            (e for e in self._events if isinstance(e, JobEnded) and e.run_id == run_id), None
+        )
+        if ended is None:
+            raise ValueError(f"{run_id} has not ended")
+        saved = {
+            e.checkpoint
+            for e in self._events
+            if isinstance(e, JobCheckpointed | JobEnded) and e.run_id == run_id
+        } - {None}
+        chosen = ended.checkpoint if checkpoint is None else checkpoint
+        if chosen is None:
+            raise ValueError(f"{run_id} saved no checkpoint")
+        if chosen not in saved:
+            raise ValueError(f"{run_id} saved no checkpoint at step {chosen.step}")
+        try:
+            lineage = Lineage(
+                model=proxy.model,
+                data=ended.data,
+                record=RunRecord.model_validate_json(self.lab.run(run_id).record.read_text()),
+                parent=parent,
+            )
+        except ValidationError as error:
+            raise ValueError(f"not a lineage: {error}") from error
+        return self.registry.register(name, chosen, lineage, actor, self._now)
+
+    def promote(
+        self,
+        ref: ModelVersionRef,
+        stage: Stage,
+        actor: str,
+        reason: str,
+        *,
+        override: bool = False,
+    ) -> ModelVersion:
+        try:
+            version = self.registry.get(ref)
+        except KeyError as error:
+            raise ValueError(f"{ref} is not registered") from error
+        gates = tuple(
+            self._gate(spec, version.checkpoint) for spec in self._script.gates.get(stage.value, ())
+        )
+        failed = any(not gate.passed for gate in gates)
+        if failed and not override:
+            raise ValueError(f"a gate of {stage} failed: promoting {ref} needs an override")
+        return self.registry.set_stage(ref, stage, actor, self._now, reason, gates, failed)
+
+    def _gate(self, spec: ScriptedGate, checkpoint: CheckpointRef) -> GateResult:
+        score = Value(magnitude=spec.score, unit=Unit.ONE, provenance=Provenance.MEASURED)
+        result = EvalResult(
+            run_id=self._ids.run(),
+            checkpoint=checkpoint,
+            suite=spec.suite,
+            scores=FrozenMap({spec.task: score}),
+        )
+        return GateResult(result=result, task=spec.task, bound=spec.bound, threshold=spec.threshold)
 
     # Beyond the LabAPI.
 

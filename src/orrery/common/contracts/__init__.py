@@ -66,7 +66,7 @@ from orrery.common.contracts.fake_execution import (
     FakeServingHandle,
     FakeTrainingHandle,
 )
-from orrery.common.contracts.fake_lab import FakeLab, LabScript, ScriptedFailure
+from orrery.common.contracts.fake_lab import FakeLab, LabScript, ScriptedFailure, ScriptedGate
 from orrery.common.contracts.fake_observability import (
     InMemoryMetricSink,
     InMemoryTrackedRun,
@@ -282,6 +282,7 @@ __all__ = [
     "Runner",
     "ScalingKnob",
     "ScriptedFailure",
+    "ScriptedGate",
     "SequenceState",
     "ServingHandle",
     "ServingIterationCost",

@@ -16,6 +16,8 @@ from typing import ClassVar, Literal, Protocol, Self
 from pydantic import Field, model_validator
 
 from orrery.common.contracts.events import JobAccounting, JobState, LabEvent
+from orrery.common.contracts.execution import CheckpointRef
+from orrery.common.contracts.registry import ModelName, ModelVersion, ModelVersionRef, Stage
 from orrery.common.contracts.request import Infeasible, JobRequest, Origin, ResolvedJob
 from orrery.common.core import Contract, JobId, RunId, VirtualTime
 
@@ -184,4 +186,42 @@ class LabAPI(Protocol):
 
     def snapshot(self) -> SnapshotRef:
         """Snapshot the lab's state now."""
+        ...
+
+    def register(
+        self,
+        name: ModelName,
+        run_id: RunId,
+        actor: str,
+        *,
+        checkpoint: CheckpointRef | None = None,
+        parent: ModelVersionRef | None = None,
+    ) -> ModelVersion:
+        """Register a training run's checkpoint as the next version of ``name`` (T13-D4).
+
+        The lineage is the run's: its proxy model, the ``DataRecord``s and last checkpoint
+        its ``JobEnded`` event carries, its ``RunRecord``, and ``parent``. ``checkpoint``
+        defaults to the last one; another must be one the run's events record. Registered
+        now, by ``actor``. Refused for a run the lab does not have, one not ended, one that
+        is not a training run with a proxy, one with no checkpoint, and what the registry
+        refuses.
+        """
+        ...
+
+    def promote(
+        self,
+        ref: ModelVersionRef,
+        stage: Stage,
+        actor: str,
+        reason: str,
+        *,
+        override: bool = False,
+    ) -> ModelVersion:
+        """Run ``stage``'s gates on ``ref``'s checkpoint and move it there now (FR-MR-2, 3).
+
+        The move records the gate results. A failed gate blocks it, refused, unless
+        ``override``, which is then recorded; with every gate passed nothing is overridden.
+        In this contract the gates run at once; box 4's release module, which runs them as
+        eval jobs on the clock (T2-D9), makes promotion asynchronous (T13-D30).
+        """
         ...
