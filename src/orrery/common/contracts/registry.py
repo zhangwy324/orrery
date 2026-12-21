@@ -227,7 +227,7 @@ class ModelVersion(Contract):
 class ModelRegistry(Protocol):
     """Where model versions are kept: box 5 provides it, ``InMemoryRegistry`` is the fake.
 
-    Versions are frozen contracts, so a caller cannot change one it got back (T32-D7).
+    Versions are frozen contracts, so a caller cannot change one it got back (T32-D6).
     Every refusal raises ``ValueError`` and records nothing. Checked by ``check_registry``.
     """
 
