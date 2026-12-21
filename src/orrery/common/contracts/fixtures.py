@@ -6,7 +6,7 @@ hardware numbers are Assumed Values, and so is the calibration. The cost outputs
 fake performance model's (``FakePerformanceModel``) on the preset, so they are Modeled.
 """
 
-from orrery.common.contracts.cost import MemoryReport, RunEstimate, StepCost
+from orrery.common.contracts.cost import CheckpointCost, MemoryReport, RunEstimate, StepCost
 from orrery.common.contracts.fake import FakePerformanceModel
 from orrery.common.contracts.hardware import (
     AcceleratorSpec,
@@ -429,3 +429,9 @@ def large_dense_memory_report() -> MemoryReport:
     """The large dense preset's memory per pipeline stage, as the fake costs it; it fits."""
     preset = large_dense_preset()
     return FakePerformanceModel().memory(preset.model, preset.plan, preset.cluster)
+
+
+def large_dense_checkpoint_cost() -> CheckpointCost:
+    """Checkpointing the large dense preset to its cluster's storage, as the fake costs it."""
+    preset = large_dense_preset()
+    return FakePerformanceModel().checkpoint(preset.model, preset.plan, preset.cluster)

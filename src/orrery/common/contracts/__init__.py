@@ -3,6 +3,7 @@
 from orrery.common.contracts import fixtures
 from orrery.common.contracts.conformance import check_performance_model, check_round_trip
 from orrery.common.contracts.cost import (
+    CheckpointCost,
     MemoryReport,
     PerformanceModel,
     RunEstimate,
@@ -49,6 +50,7 @@ from orrery.common.contracts.workload import (
 __all__ = [
     "AcceleratorSpec",
     "Calibration",
+    "CheckpointCost",
     "ClusterSpec",
     "Component",
     "ComponentReliability",

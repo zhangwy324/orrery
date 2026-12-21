@@ -256,3 +256,11 @@ def test_tensor_parallelism_splits_every_parameter() -> None:
 def test_layers_must_split_evenly_over_the_stages() -> None:
     with pytest.raises(ValueError, match="80 layers do not split evenly over 3 stages"):
         _memory(_plan(pipeline_model_parallel_size=3, data_parallel_size=1, global_batch_size=3))
+
+
+def test_held_state_is_exact_and_activations_carry_the_fakes_band() -> None:
+    for stage in fixtures.large_dense_memory_report().stages:
+        assert stage.parameters.band is None
+        assert stage.gradients.band is None
+        assert stage.optimizer_state.band is None
+        assert stage.activations.band is not None

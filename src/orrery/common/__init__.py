@@ -6,6 +6,7 @@ This package's root is its public API: other boxes import it, never the modules 
 from orrery.common.contracts import (
     AcceleratorSpec,
     Calibration,
+    CheckpointCost,
     ClusterSpec,
     Component,
     ComponentReliability,
@@ -71,6 +72,7 @@ __all__ = [
     "MAX_DERIVATION_DEPTH",
     "AcceleratorSpec",
     "Calibration",
+    "CheckpointCost",
     "ClusterSpec",
     "Component",
     "ComponentReliability",
