@@ -21,3 +21,5 @@ uv run pytest
 ```
 
 Changes to GPU paths need a local `uv run pytest` on a CUDA machine as well, since CI skips `gpu` tests.
+
+Mutation testing is local only (Linux or WSL), not in CI. `uv run python scripts/mutmut_changed.py` runs mutmut on the functions the branch changed against `origin/main` and lists the mutants no test killed, plus the changed code mutmut cannot mutate (outside functions, or decorated). `uv run mutmut run` covers the whole package; `uv run mutmut show <mutant>` prints one mutant's diff. Mutmut is configured in `pyproject.toml` and writes `mutants/` (git-ignored).

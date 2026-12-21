@@ -39,7 +39,7 @@ select = ["E", "F", "W", "I", "B", "UP", "RUF"]
 
 [tool.pyright]
 include = ["src", "tests", "scripts"]
-extraPaths = ["scripts"]
+extraPaths = ["src", "scripts"]  # "src" too: pyright adds it only without extraPaths
 typeCheckingMode = "strict"
 reportUnnecessaryTypeIgnoreComment = "error"
 venvPath = "."

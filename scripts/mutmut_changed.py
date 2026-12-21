@@ -178,7 +178,7 @@ def render(result: Report) -> str:
         out.extend(f"  {mutant}: {status}" for mutant, status in result.not_killed)
         out.append("Show one with: uv run mutmut show <mutant>")
     elif result.tested:
-        out.append(f"Every mutant in the {result.tested} changed functions was killed.")
+        out.append(f"Every mutant in the {_functions(result.tested)} was killed.")
     else:
         out.append("No changed function has mutants.")
     if result.no_mutants or result.outside:
@@ -189,6 +189,10 @@ def render(result: Report) -> str:
             for o in result.outside
         )
     return "\n".join(out)
+
+
+def _functions(count: int) -> str:
+    return f"{count} changed function{'' if count == 1 else 's'}"
 
 
 def _ranges(lines: Sequence[int]) -> str:
@@ -234,7 +238,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(render(report(changes, {})))
         return 0
 
-    print(f"Running mutmut on {len(changes.functions)} changed functions...", flush=True)
+    print(f"Running mutmut on {_functions(len(changes.functions))}...", flush=True)
     options = ["--max-children", str(max_children)] if max_children is not None else []
     run = _mutmut("run", *options, *(f.pattern for f in changes.functions))
     output = run.stdout + run.stderr

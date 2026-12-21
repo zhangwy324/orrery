@@ -223,6 +223,11 @@ def test_render_says_when_everything_was_killed() -> None:
     assert mc.render(result) == "Every mutant in the 3 changed functions was killed."
 
 
+def test_render_counts_one_function_in_the_singular() -> None:
+    result = mc.Report(1, (), (), ())
+    assert mc.render(result) == "Every mutant in the 1 changed function was killed."
+
+
 def test_render_says_when_no_changed_function_has_mutants() -> None:
     result = mc.Report(0, (), (), (mc.Outside("src/a.py", (4,)),))
     assert mc.render(result) == (
