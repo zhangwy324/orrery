@@ -1,3 +1,4 @@
+import random
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
@@ -95,6 +96,7 @@ def test_the_labs_confirm_refuses_with_a_value_error(tmp_path: Path) -> None:
         ({"state": JobState.PENDING, "start": VirtualTime(1)}, "pending job has no start"),
         ({"state": JobState.PENDING, "nodes": (0,)}, "pending job has no start"),
         ({"state": JobState.RUNNING}, "running job has a start"),
+        ({"state": JobState.RUNNING, "start": VirtualTime(0)}, "running job has a start and nodes"),
         ({"state": JobState.COMPLETED}, "not in the queue"),
         (
             {"state": JobState.RUNNING, "start": VirtualTime(0), "nodes": (1, 0)},
@@ -227,6 +229,37 @@ def test_a_real_job_trains_its_proxy_and_logs_it_on_the_clock(tmp_path: Path) ->
     assert job == 1
 
 
+@pytest.mark.parametrize("seed", [20, 60])  # histories where rounding once lost a step
+def test_a_real_job_completes_every_proxy_step_whatever_the_clocks_path(
+    tmp_path: Path, seed: int
+) -> None:
+    rng = random.Random(seed)
+    tracker = _KeepingTracker()
+    lab = FakeLab(
+        fixtures.multi_rack_cluster(),
+        LabDir(tmp_path),
+        runner=FakeRunner(LabDir(tmp_path)),
+        tracker=tracker,
+    )
+    t = rng.uniform(0, 1000)
+    lab.run_until(VirtualTime(t))
+    _submit(lab, fixtures.proxied_training_request())
+    work = fixtures.proxied_training_resolution().target_estimate.run.time.magnitude
+    for _ in range(rng.randint(1, 30)):
+        t += rng.uniform(0, work / 5)
+        lab.run_until(VirtualTime(t))
+        if rng.random() < 0.2:
+            queued = lab.queue()
+            if queued and queued[0].nodes:
+                lab.inject_failure(queued[0].nodes[0])
+    lab.run_until(VirtualTime(t + 1e9))
+    proxy = fixtures.proxied_training_resolution().proxy
+    assert proxy is not None
+    (ended,) = EventLog(events=lab.events()).ended()
+    assert ended.checkpoint is not None and ended.checkpoint.step == proxy.steps
+    assert len(tracker.runs[ended.run_id].history("train/loss")) == proxy.steps
+
+
 def test_a_scripted_failure_loses_work_since_the_checkpoint_and_restarts(tmp_path: Path) -> None:
     resolution = fixtures.modeled_training_resolution()
     work = resolution.target_estimate.run.time.magnitude
@@ -251,6 +284,29 @@ def test_a_scripted_failure_loses_work_since_the_checkpoint_and_restarts(tmp_pat
     assert (record.failures, record.restarts) == (1, 1)
     # The work since the checkpoint is redone after a 60 s repair.
     assert record.elapsed == pytest.approx(work + work * 0.05 + 60)
+
+
+def test_a_job_cancelled_while_waiting_to_restart_ends_cancelled(tmp_path: Path) -> None:
+    lab = FakeLab(
+        fixtures.multi_rack_cluster(), LabDir(tmp_path), script=LabScript(repair_time=1e9)
+    )
+    job = _submit(lab, fixtures.modeled_training_request())
+    lab.run_until(VirtualTime(100))
+    lab.inject_failure(0)  # 15 nodes left: the job waits to restart
+    (waiting,) = lab.accounting()
+    assert (waiting.state, waiting.start, waiting.failures) == (JobState.PENDING, 0, 1)
+    lab.cancel(job)
+    log = EventLog(events=lab.events())
+    assert _kinds(log.of_job(job)) == ["job_submitted", "job_started", "job_failed", "job_ended"]
+    (record,) = lab.accounting()
+    assert (record.state, record.restarts, record.failures) == (JobState.CANCELLED, 0, 1)
+    assert lab.nodes()[0].state is NodeState.DRAINED
+
+
+def test_accounting_of_something_that_is_not_a_job_id_is_refused(tmp_path: Path) -> None:
+    lab = FakeLab(fixtures.multi_rack_cluster(), LabDir(tmp_path))
+    with pytest.raises(ValueError, match="not a job ID"):
+        lab.accounting(["1"])  # pyright: ignore[reportArgumentType]
 
 
 def test_a_node_down_shows_drained_until_it_resumes(tmp_path: Path) -> None:

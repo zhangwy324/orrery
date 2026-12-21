@@ -11,7 +11,10 @@ against. Its rules, all fake and illustrative:
   time limit, counted from its first start, ends ``TIMEOUT``.
 - A training job checkpoints at each quarter of its work; a failure loses the work since
   its last checkpoint, and the job waits for nodes again and restarts from it.
-- A failed node is drained and resumes ``LabScript.repair_time`` later.
+- A failed node is drained and resumes ``LabScript.repair_time`` later; a scripted
+  failure of a node already down does nothing.
+- A job waiting to restart is not timed out while it waits: it ends ``TIMEOUT`` as soon
+  as it runs again past its limit.
 - A Real job's proxy runs through the ``Runner`` given: it is stepped as its work advances,
   each step's report logged to the ``Tracker`` at the virtual time its work reached that
   step, and saved at each checkpoint and at its end.
@@ -292,7 +295,7 @@ class FakeLab:
         )
 
     def accounting(self, job_ids: Iterable[JobId] | None = None) -> tuple[JobAccounting, ...]:
-        wanted = sorted(self._jobs) if job_ids is None else sorted(set(job_ids))
+        wanted = sorted(self._jobs) if job_ids is None else sorted({JobId(j) for j in job_ids})
         return tuple(self._accounting(self._job(job_id)) for job_id in wanted)
 
     def events(self, since: int = 0) -> tuple[LabEvent, ...]:
@@ -399,6 +402,13 @@ class FakeLab:
             return
         for job in self._running():
             job.done = min(job.work, job.done + span)
+            # Work the clock can no longer tell from done at t is done, exactly, so the
+            # proxy and the end agree on it (whatever rounding the path to t took).
+            if t + (job.work - job.done) <= t:
+                job.done = job.work
+            mark = self._checkpoint_at(job)
+            if mark is not None and t + (mark - job.done) <= t:
+                job.done = max(job.done, mark)
             job.used += span * len(job.nodes) * job.per_node
             self._step_proxy(job, until=t)
         self._now = VirtualTime(t)
@@ -412,9 +422,8 @@ class FakeLab:
         steps = self._proxy_steps(job)
         if handle is None or steps == 0:
             return
-        due = (
-            steps if self._reached(job.work - job.done) else math.floor(steps * job.done / job.work)
-        )
+        # A step is due once its share of the work is done, to within a millionth of a step.
+        due = steps if job.done >= job.work else math.floor(steps * job.done / job.work + 1e-6)
         if due <= handle.steps_done:
             return
         reports = handle.step(due - handle.steps_done)

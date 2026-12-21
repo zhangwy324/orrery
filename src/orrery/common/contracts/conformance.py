@@ -1240,6 +1240,8 @@ def _check_accounting_against_events(lab: LabAPI) -> None:
             raise AssertionError(f"job {record.job_id}'s accounting miscounts its failures")
         if starts and record.accelerators != starts[0].placement.accelerator_count:
             raise AssertionError(f"job {record.job_id}'s accounting miscounts its accelerators")
+        if starts and ends and ends[0].t > starts[0].t and record.accelerator_time.magnitude <= 0:
+            raise AssertionError(f"job {record.job_id}'s accounting charges it no accelerator time")
 
 
 def check_lab_api(make_lab: Callable[[ClusterSpec, LabDir], LabAPI]) -> None:
@@ -1252,9 +1254,11 @@ def check_lab_api(make_lab: Callable[[ClusterSpec, LabDir], LabAPI]) -> None:
     job it did not resolve, or one already submitted; number jobs from 1; list pending and
     running jobs, and allocated nodes, consistently; record events that make an ``EventLog``
     and that ``events(since)`` slices; refuse a past time, and an unknown node, a node already
-    down, or an ended or unknown job to cancel; cancel a pending and a running job; fail a
+    down, or an ended or unknown job to cancel; cancel a pending and a running job, freeing
+    its nodes; fail a
     running job's node, and restart the job; end every job, once, by the time its work is
-    long done; keep accounting that agrees with its events; and number snapshots from 1 at
+    long done; keep accounting that agrees with its events and charges every job that ran
+    accelerator time; and number snapshots from 1 at
     the clock's time. On the one-node fixture cluster it must refuse a job asking for more
     nodes than that. Every refusal is a ``ValueError`` that changes nothing.
     """
@@ -1375,6 +1379,17 @@ def _check_lab(lab: LabAPI, who: str) -> None:
         raise AssertionError("a lab does not restart a job whose node failed")
     if ended[first] is not JobState.COMPLETED:
         raise AssertionError("a lab does not complete a restarted job")
+    late = lab.submit(
+        lab.confirm(_resolved(lab, fixtures.host_budget_training_request()), accept_defaults=True)
+    )
+    if [(q.job_id, q.state) for q in lab.queue()] != [(late, JobState.RUNNING)]:
+        raise AssertionError("a lab with free nodes does not start a job")
+    lab.run_until(VirtualTime(1e9 + 1))
+    lab.cancel(late)
+    if lab.queue() or any(n.state is not NodeState.IDLE for n in lab.nodes()):
+        raise AssertionError("a lab does not free a cancelled running job's nodes")
+    if EventLog(events=lab.events()).ended()[-1].state is not JobState.CANCELLED:
+        raise AssertionError("a lab does not end a cancelled running job cancelled")
     _check_accounting_against_events(lab)
     for record in lab.accounting([first]):
         check_round_trip(record)
