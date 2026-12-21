@@ -753,7 +753,7 @@ def _check_evals(runner: Runner, lab: LabDir, end: CheckpointRef) -> None:
     sources = tuple(record.source for record in result.data)
     if sources != job.datasets or any(r.tokenizer != job.tokenizer for r in result.data):
         raise AssertionError(
-            "an eval result does not record its job's datasets in order with its tokenizer"
+            "an eval result does not record its job's datasets in order with the job's tokenizer"
         )
     handle.kill()
     if handle.alive or handle.result() != result:

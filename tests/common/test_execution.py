@@ -949,7 +949,7 @@ def _a_repeated_prompt_not_cached(monkeypatch: pytest.MonkeyPatch) -> None:
         (_eval_progress_at_launch, "a launched eval does not start at step 0"),
         (_eval_steps_as_a_list, "does not report 4 eval steps as tuples"),
         (_eval_steps_numbered_from_0, "does not report eval step 1 as a StepReport"),
-        (_eval_data_of_another_tokenizer, "datasets in order with its tokenizer"),
+        (_eval_data_of_another_tokenizer, "datasets in order with the job's tokenizer"),
         (_a_done_eval_alive_once_killed, "a killed eval run to its end does not keep its result"),
         (_another_serving_job, "does not keep its job, alive"),
         (_a_cached_prompt_counted_again, "not read in part from the prefix cache"),

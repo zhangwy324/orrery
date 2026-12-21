@@ -373,7 +373,7 @@ class _GetsTheFirstVersionForAnyOther(InMemoryRegistry):
         return super().get(ModelVersionRef(name=ref.name, version=1))
 
 
-class _GetsTheVersionAsRegistered(InMemoryRegistry):
+class _GetsAVersionWithoutItsStageChanges(InMemoryRegistry):
     def get(self, ref: ModelVersionRef) -> ModelVersion:
         return super().get(ref).model_copy(update={"history": ()})
 
@@ -392,7 +392,7 @@ class _GetsTheVersionAsRegistered(InMemoryRegistry):
         (_CapitalisesReasons, "does not record a stage change whole"),
         (_GivesOnlyTheLatestChange, "does not record every stage change in order"),
         (_GetsTheFirstVersionForAnyOther, "does not give back the versions it registered"),
-        (_GetsTheVersionAsRegistered, "does not record a stage change whole"),
+        (_GetsAVersionWithoutItsStageChanges, "does not record a stage change whole"),
     ],
 )
 def test_conformance_catches_a_registry_that_breaks_the_contract(
