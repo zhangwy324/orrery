@@ -1,3 +1,4 @@
+import pickle
 from pathlib import Path
 from typing import Any
 
@@ -11,16 +12,19 @@ from orrery.common import (
     EvalJob,
     EvalResult,
     FakeRunner,
+    FakeTrainingHandle,
     FinishReason,
     FrozenMap,
     HfDatasetId,
     HuggingFaceModel,
     Hyperparameters,
+    JobFailure,
     LabDir,
     LrSchedule,
     ParallelPlan,
     Provenance,
     RealJob,
+    RealJobFailed,
     RequestResult,
     RunId,
     Runner,
@@ -61,7 +65,7 @@ def _eval(**changes: Any) -> EvalJob:
 
 
 def test_the_fake_runner_passes_conformance() -> None:
-    check_runner(FakeRunner)
+    check_runner(FakeRunner, FakeRunner.fail)
 
 
 def test_the_fake_runner_satisfies_the_protocols(tmp_path: Path) -> None:
@@ -242,6 +246,101 @@ def test_the_fake_refuses_a_relaunch_of_a_changed_job(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="saved by another job"):
         runner.relaunch(_job(steps=5), checkpoint)
     assert runner.relaunch(job, checkpoint).steps_done == 5
+
+
+def test_a_real_job_failure_is_no_refusal_and_keeps_its_reason_across_processes() -> None:
+    error = RealJobFailed(JobFailure.OOM, "CUDA out of memory")
+    assert not isinstance(error, ValueError)
+    again = pickle.loads(pickle.dumps(error))
+    assert again.reason is JobFailure.OOM
+    assert again.detail == "CUDA out of memory"
+    assert str(again) == "the job failed (oom): CUDA out of memory"
+
+
+def test_a_real_job_failure_parses_the_reason_box_3_read_from_its_worker() -> None:
+    assert RealJobFailed(JobFailure("oom"), "x").reason is JobFailure.OOM
+    assert RealJobFailed("crash", "x").reason is JobFailure.CRASH  # pyright: ignore[reportArgumentType]
+    with pytest.raises(ValueError, match="'hang' is not a valid JobFailure"):
+        RealJobFailed("hang", "x")  # pyright: ignore[reportArgumentType]
+
+
+def test_conformance_catches_a_runner_whose_jobs_never_fail() -> None:
+    with pytest.raises(AssertionError, match="does not fail a step of a job failing on its own"):
+        check_runner(FakeRunner, lambda runner, run_id: None)
+
+
+class _KeepsFailedRunIds(FakeRunner):
+    """A runner that never frees a failed job's run ID for a relaunch."""
+
+    def __init__(self, lab: LabDir) -> None:
+        super().__init__(lab)
+        self.failed: set[RunId] = set()
+
+    def fail(self, run_id: RunId, reason: JobFailure = JobFailure.CRASH) -> None:
+        super().fail(run_id, reason)
+        self.failed.add(run_id)
+
+    def relaunch(self, job: TrainingJob, checkpoint: CheckpointRef) -> FakeTrainingHandle:
+        if job.run_id in self.failed:
+            raise ValueError(f"the run {job.run_id} is already running")
+        return super().relaunch(job, checkpoint)
+
+
+def test_conformance_catches_a_runner_that_keeps_a_failed_jobs_run_id() -> None:
+    with pytest.raises(AssertionError, match="refuses a relaunch once failed"):
+        check_runner(_KeepsFailedRunIds, _KeepsFailedRunIds.fail)
+
+
+def test_conformance_catches_a_runner_failing_a_call_it_should_refuse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    step = FakeTrainingHandle.step
+
+    def failing_on_zero(self: FakeTrainingHandle, n: int) -> tuple[StepReport, ...]:
+        if n == 0:
+            raise RealJobFailed(JobFailure.CRASH, "a step count of 0")
+        return step(self, n)
+
+    monkeypatch.setattr(FakeTrainingHandle, "step", failing_on_zero)
+    with pytest.raises(AssertionError, match="fails 0 steps instead of refusing it"):
+        check_runner(FakeRunner, FakeRunner.fail)
+
+
+def test_a_fake_job_fails_for_the_reason_given_and_frees_its_run_id(tmp_path: Path) -> None:
+    runner = FakeRunner(LabDir(tmp_path))
+    job = fixtures.tiny_dense_training_job()
+    handle = runner.launch(job)
+    handle.step(2)
+    runner.fail(job.run_id, JobFailure.OOM)
+    with pytest.raises(RealJobFailed) as failed:
+        handle.step(1)
+    assert failed.value.reason is JobFailure.OOM
+    assert (handle.alive, handle.steps_done) == (False, 2)
+    with pytest.raises(ValueError, match="killed or failed"):
+        handle.step(1)
+    assert runner.launch(job).step(1)[0].step == 1
+
+
+def test_a_fake_failure_belongs_to_the_handle_it_was_set_on(tmp_path: Path) -> None:
+    runner = FakeRunner(LabDir(tmp_path))
+    job = fixtures.tiny_dense_training_job()
+    handle = runner.launch(job)
+    runner.fail(job.run_id)
+    handle.kill()
+    with pytest.raises(ValueError, match="no live job runs run-1"):
+        runner.fail(job.run_id)
+    assert len(runner.launch(job).step(2)) == 2
+
+
+def test_a_fake_engine_fails_as_a_crash_by_default(tmp_path: Path) -> None:
+    runner = _serving_runner(tmp_path)
+    job = fixtures.tiny_dense_serving_job()
+    engine = runner.launch(job)
+    runner.fail(job.run_id)
+    with pytest.raises(RealJobFailed) as failed:
+        engine.submit_request(fixtures.serving_request())
+    assert failed.value.reason is JobFailure.CRASH
+    assert not engine.alive
 
 
 def test_an_eval_evaluates_another_runs_checkpoint() -> None:
