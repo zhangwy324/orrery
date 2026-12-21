@@ -40,11 +40,11 @@ from orrery.common.contracts.request import (
     DEFAULT_TOKENS_PER_PARAMETER,
     RATIO_TOLERANCE,
     Infeasible,
-    JobRequest,
     Origin,
     ProxyRule,
-    ResolvedJob,
+    ResolvedTrainingJob,
     Resolver,
+    TrainingJobRequest,
     proxy_tokens,
 )
 from orrery.common.contracts.runrecord import RunRecord
@@ -900,7 +900,9 @@ def _close(a: float, b: float) -> bool:
     return math.isclose(a, b, rel_tol=RATIO_TOLERANCE)
 
 
-def _check_resolution(request: JobRequest, result: ResolvedJob, expected: ResolvedJob) -> None:
+def _check_training(
+    request: TrainingJobRequest, result: ResolvedTrainingJob, expected: ResolvedTrainingJob
+) -> None:
     what = f"the resolution of {request!r}"
     if result.fidelity is not expected.fidelity:
         raise AssertionError(f"{what} runs at {result.fidelity}, not {expected.fidelity}")
@@ -962,9 +964,12 @@ def check_resolver(resolver: Resolver) -> None:
     no target, make the target the proxy (model, plan and tokens) on the host cluster the
     fixture names; and train the proxy on
     the target's tokens per parameter (20 when that is a default) unless the request sets
-    its tokens or the rule is relaxed, any conflict on it giving the ratio used. The
-    types themselves hold the rest: user values kept and marked, every field marked,
-    derived proxy fields set by rules, memory that fits, and a time budget that limits.
+    its tokens or the rule is relaxed, any conflict on it giving the ratio used. An eval
+    or serving job must run the model and tokenizer its checkpoint was trained with, and
+    a serving job up to the context the fixture gives, as the fixture does. The types
+    themselves hold the rest: user values kept and marked,
+    every field marked, derived proxy fields set by rules, memory that fits, and a time
+    budget that limits.
     It checks the rules, not box 2's numbers (T12-D8). The fake passes it; box 4 must too.
     """
     for request, expected in fixtures.resolutions():
@@ -998,4 +1003,18 @@ def check_resolver(resolver: Resolver) -> None:
             )
             if other.model_validate({**dict(other), "proxy": back}) != result:
                 raise AssertionError(f"a resolver resolves {request!r} otherwise by its run ID")
-        _check_resolution(request, result, expected)
+        if isinstance(result, ResolvedTrainingJob):
+            assert isinstance(request, TrainingJobRequest)
+            assert isinstance(expected, ResolvedTrainingJob)
+            _check_training(request, result, expected)
+            continue
+        assert not isinstance(expected, ResolvedTrainingJob)
+        fields = ["model", "tokenizer"]
+        if isinstance(result.proxy, ServingJob):
+            fields.append("max_model_len")
+        for field in fields:
+            if getattr(result.proxy, field) != getattr(expected.proxy, field):
+                raise AssertionError(
+                    f"the resolution of {request!r} does not take its {field} from the "
+                    "checkpoint's run"
+                )

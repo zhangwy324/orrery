@@ -18,14 +18,21 @@ duration to fill (PRD §4.7).
 
 import math
 from enum import StrEnum
-from typing import ClassVar, Literal, Protocol, Self
+from typing import Annotated, ClassVar, Literal, Protocol, Self
 
 from pydantic import Field, model_validator
 
 from orrery.common.contracts.cost import MemoryReport, RunEstimate
-from orrery.common.contracts.execution import DatasetSource, Hyperparameters, TrainingJob
+from orrery.common.contracts.execution import (
+    CheckpointRef,
+    DatasetSource,
+    EvalJob,
+    Hyperparameters,
+    ServingJob,
+    TrainingJob,
+)
 from orrery.common.contracts.hardware import ClusterSpec, check_measure
-from orrery.common.contracts.workload import HfModelId, ModelSpec, ParallelPlan
+from orrery.common.contracts.workload import HfModelId, ModelSpec, ParallelPlan, ServingLayout
 from orrery.common.core import (
     Contract,
     Dimension,
@@ -86,6 +93,9 @@ class ProxyRule(StrEnum):
     SCALE_BATCH = "scale_batch"
     """The proxy's batch, context and schedule are scaled to its size and the host, keeping
     the schedule's shape (PRD §5.1)."""
+    FROM_CHECKPOINT = "from_checkpoint"
+    """An eval or serving job runs the model and tokenizer its checkpoint was trained with,
+    up to that model's context."""
 
 
 def _path(*parts: str) -> str:
@@ -155,8 +165,7 @@ class TrainingProxyRequest(Contract):
     @model_validator(mode="after")
     def _consistent(self) -> Self:
         _check_tokens(self.training_tokens, self.tokens_per_parameter)
-        if self.plan is not None and self.plan.world_size != 1:
-            raise ValueError(f"a proxy runs on one device, not {self.plan.world_size}")
+        _check_one_device(self.plan)
         if self.time_budget is not None:
             check_measure(self.time_budget, Dimension.TIME, "time budget")
         return self
@@ -196,8 +205,70 @@ class TrainingJobRequest(Contract):
         return self
 
 
-JobRequest = TrainingJobRequest
-"""Any request for a job: a union by ``kind`` once there is more than one kind (T12-D1)."""
+class EvalJobRequest(Contract):
+    """A request to evaluate a saved checkpoint (T12-D1): the checkpoint, and any of the rest.
+
+    Its fields are an ``EvalJob``'s, named the same, but its run ID, model and tokenizer,
+    which are always the checkpoint's run's (T12-D23): what the request leaves out the
+    resolver fills in. An eval runs for real, on the host's one device, so it has no
+    fidelity to choose.
+    """
+
+    __hash__: ClassVar[None]  # for pyright: a model's config is a JSON payload (T21-D3)
+
+    kind: Literal["eval"] = "eval"
+    checkpoint: CheckpointRef
+    plan: ParallelPlan | None = None
+    suite: NonBlank | None = None
+    tasks: tuple[NonBlank, ...] | None = Field(default=None, min_length=1)
+    datasets: tuple[DatasetSource, ...] | None = None
+    steps: int | None = Field(default=None, ge=1)
+    seed: int | None = None
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        _check_one_device(self.plan)
+        if self.tasks is not None and len(set(self.tasks)) != len(self.tasks):
+            raise ValueError(f"the request names a task twice: {self.tasks}")
+        if self.datasets is not None and len(set(self.datasets)) != len(self.datasets):
+            raise ValueError("the request names a dataset twice")
+        return self
+
+
+class ServingJobRequest(Contract):
+    """A request to serve a saved checkpoint on the host's engine (T12-D1).
+
+    Its fields are a ``ServingJob``'s, named the same, but its run ID, model and tokenizer,
+    which are always the checkpoint's run's (T12-D23): what the request leaves out the
+    resolver fills in. A layout given here is for one device. Serving fleets and their
+    traffic are box 4's.
+    """
+
+    __hash__: ClassVar[None]  # for pyright: a model's config is a JSON payload (T21-D3)
+
+    kind: Literal["serving"] = "serving"
+    checkpoint: CheckpointRef
+    layout: ServingLayout | None = None
+    max_model_len: int | None = Field(default=None, ge=1)
+    max_num_seqs: int | None = Field(default=None, ge=1)
+    seed: int | None = None
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        if self.layout is not None and self.layout.accelerators != 1:
+            raise ValueError(f"a real job runs on one device, not {self.layout.accelerators}")
+        return self
+
+
+def _check_one_device(plan: ParallelPlan | None) -> None:
+    if plan is not None and plan.world_size != 1:
+        raise ValueError(f"a real job runs on one device, not {plan.world_size}")
+
+
+JobRequest = Annotated[
+    TrainingJobRequest | EvalJobRequest | ServingJobRequest, Field(discriminator="kind")
+]
+"""Any request for a job, told apart by ``kind`` (T12-D1)."""
 
 
 class Resources(Contract):
@@ -320,6 +391,48 @@ class Conflict(Contract):
         return self
 
 
+def _check_marked(
+    origins: FrozenMap[Origin], expected: tuple[str, ...], plan: tuple[RuleApplication, ...]
+) -> None:
+    """Every path in ``expected`` marked, and no other; rules set derived fields only, and
+    every derived proxy field is set by a rule."""
+    if tuple(origins) != expected:
+        missing = sorted(set(expected) - set(origins))
+        unknown = sorted(set(origins) - set(expected))
+        raise ValueError(f"marks missing for {missing}; marks for no field: {unknown}")
+    applied: set[str] = set()
+    for application in plan:
+        for path in application.fields:
+            if origins.get(path) is not Origin.DERIVED:
+                raise ValueError(
+                    f"rule {application.rule} sets {path!r}, which is not a derived field"
+                )
+            applied.add(path)
+    for path, origin in origins.items():
+        if path.startswith("proxy.") and origin is Origin.DERIVED and path not in applied:
+            raise ValueError(f"no rule in the proxy plan sets the derived {path!r}")
+
+
+def _check_user_marks(origins: FrozenMap[Origin], given: dict[str, object]) -> None:
+    """A user mark only on a path whose value in ``given`` the request sets (T12-D18)."""
+    for path, origin in origins.items():
+        if origin is Origin.USER and given.get(path) is None:
+            raise ValueError(f"{path!r} is marked user, but the request does not set it")
+
+
+def _check_kept(origins: FrozenMap[Origin], path: str, given: object, resolved: object) -> None:
+    """A value the request sets is kept and marked user (PRD §4.7)."""
+    if given is None:
+        return
+    if resolved != given or origins[path] is not Origin.USER:
+        raise ValueError(f"the request sets {path!r}, so it is kept and marked user")
+
+
+def _either(a: object, b: object) -> object:
+    """``a`` if the request sets it, else ``b``: one value of two ways to give it."""
+    return a if a is not None else b
+
+
 _TARGET_FIELDS = tuple(TrainingTarget.model_fields)
 _PROXY_FIELDS = tuple(f for f in TrainingJob.model_fields if f not in ("kind", "run_id"))
 _RESOURCE_FIELDS = tuple(Resources.model_fields)
@@ -411,42 +524,20 @@ class ResolvedTrainingJob(Contract):
             raise ValueError("the job asks for more than its cluster has")
 
     def _check_marks(self) -> None:
-        expected = self.marked_fields
-        if tuple(self.origins) != expected:
-            missing = sorted(set(expected) - set(self.origins))
-            unknown = sorted(set(self.origins) - set(expected))
-            raise ValueError(f"marks missing for {missing}; marks for no field: {unknown}")
-        applied: set[str] = set()
-        for application in self.proxy_plan:
-            for path in application.fields:
-                if self.origins.get(path) is not Origin.DERIVED:
-                    raise ValueError(
-                        f"rule {application.rule} sets {path!r}, which is not a derived field"
-                    )
-                applied.add(path)
-        for path, origin in self.origins.items():
-            if path.startswith("proxy.") and origin is Origin.DERIVED and path not in applied:
-                raise ValueError(f"no rule in the proxy plan sets the derived {path!r}")
+        _check_marked(self.origins, self.marked_fields, self.proxy_plan)
         if self.request.target.preset is None and Origin.PRESET in self.origins.values():
             raise ValueError("a value is marked preset, but the request names no preset")
 
     def _kept(self, path: str, given: object, resolved: object) -> None:
-        if given is None:
-            return
-        if resolved != given or self.origins[path] is not Origin.USER:
-            raise ValueError(f"the request sets {path!r}, so it is kept and marked user")
+        _check_kept(self.origins, path, given, resolved)
 
     def _check_user_values(self) -> None:
-        self._check_user_marks()
-        self._check_kept_values()
-
-    def _check_user_marks(self) -> None:
         t, p = self.request.target, self.request.proxy
         given = {
             "target.model": t.model,
             "target.cluster": t.cluster,
             "target.plan": t.plan,
-            "target.training_tokens": t.training_tokens or t.tokens_per_parameter,
+            "target.training_tokens": _either(t.training_tokens, t.tokens_per_parameter),
             "resources.nodes": t.nodes,
             "resources.accelerators_per_node": t.accelerators_per_node,
             "resources.time_limit": t.time_limit,
@@ -457,12 +548,11 @@ class ResolvedTrainingJob(Contract):
             "proxy.tokenizer": p.tokenizer,
             "proxy.hyperparameters": p.hyperparameters,
             "proxy.seed": self.request.seed,
-            "proxy.steps": p.training_tokens or p.tokens_per_parameter,
+            "proxy.steps": _either(p.training_tokens, p.tokens_per_parameter),
             "time_budget": p.time_budget,
         }
-        for path, origin in self.origins.items():
-            if origin is Origin.USER and given.get(path) is None:
-                raise ValueError(f"{path!r} is marked user, but the request does not set it")
+        _check_user_marks(self.origins, given)
+        self._check_kept_values()
 
     def _check_kept_values(self) -> None:
         t, p = self.request.target, self.request.proxy
@@ -534,8 +624,82 @@ class ResolvedTrainingJob(Contract):
                 )
 
 
-ResolvedJob = ResolvedTrainingJob
-"""Any resolved job: a union by ``kind`` once there is more than one kind (T12-D1)."""
+def _job_fields(job: type[Contract]) -> tuple[str, ...]:
+    return tuple(sorted(_path("proxy", f) for f in job.model_fields if f not in ("kind", "run_id")))
+
+
+def _check_checkpoint_job(
+    origins: FrozenMap[Origin],
+    plan: tuple[RuleApplication, ...],
+    request: Contract,
+    job: Contract,
+) -> None:
+    """The marks and kept values of an eval or serving job: every field of ``job`` but its
+    kind and run ID is marked, and each the request sets, by the same name, is kept."""
+    _check_marked(origins, _job_fields(type(job)), plan)
+    given = {
+        _path("proxy", f): getattr(request, f) for f in type(request).model_fields if f != "kind"
+    }
+    _check_user_marks(origins, given)
+    for path, value in given.items():
+        _check_kept(origins, path, value, getattr(job, path.removeprefix("proxy.")))
+
+
+class ResolvedEvalJob(Contract):
+    """An eval request completed: the ``EvalJob`` box 3 runs, each field marked (T12-D1).
+
+    An eval runs for real on the host and has no target. ``origins`` marks each field of
+    the job but its kind and run ID, as ``proxy.<field>``; ``proxy_plan`` lists the rules
+    that set the derived ones (its model and tokenizer, from the checkpoint's run).
+    """
+
+    __hash__: ClassVar[None]  # for pyright: a model's config is a JSON payload (T21-D3)
+
+    kind: Literal["eval"] = "eval"
+    request: EvalJobRequest
+    proxy: EvalJob
+    origins: FrozenMap[Origin]
+    proxy_plan: tuple[RuleApplication, ...] = ()
+
+    def origin(self, *path: str) -> Origin:
+        """The mark on the field at ``path``: ``origin("proxy", "model")``."""
+        return self.origins[_path(*path)]
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        _check_checkpoint_job(self.origins, self.proxy_plan, self.request, self.proxy)
+        return self
+
+
+class ResolvedServingJob(Contract):
+    """A serving request completed: the ``ServingJob`` box 3 runs, each field marked (T12-D1).
+
+    As a resolved eval: no target, ``origins`` over the job's fields but its kind and run
+    ID, and ``proxy_plan`` for the derived ones.
+    """
+
+    __hash__: ClassVar[None]  # for pyright: a model's config is a JSON payload (T21-D3)
+
+    kind: Literal["serving"] = "serving"
+    request: ServingJobRequest
+    proxy: ServingJob
+    origins: FrozenMap[Origin]
+    proxy_plan: tuple[RuleApplication, ...] = ()
+
+    def origin(self, *path: str) -> Origin:
+        """The mark on the field at ``path``: ``origin("proxy", "model")``."""
+        return self.origins[_path(*path)]
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        _check_checkpoint_job(self.origins, self.proxy_plan, self.request, self.proxy)
+        return self
+
+
+ResolvedJob = Annotated[
+    ResolvedTrainingJob | ResolvedEvalJob | ResolvedServingJob, Field(discriminator="kind")
+]
+"""Any resolved job, told apart by ``kind`` (T12-D1)."""
 
 
 class Infeasible(Contract):
@@ -554,6 +718,8 @@ class Infeasible(Contract):
     def _consistent(self) -> Self:
         if self.nearest == self.request:
             raise ValueError("the nearest feasible request is the infeasible one")
+        if self.nearest.kind != self.request.kind:
+            raise ValueError("the nearest feasible request is for another kind of job")
         return self
 
 
@@ -561,7 +727,8 @@ class Resolver(Protocol):
     """Completes requests (P2): box 4's resolver, and ``FakeResolver`` until it exists.
 
     ``resolve`` needs no running lab. ``run_id`` is the ID the caller minted for the
-    proxy's run; it is the proxy job's. Resolving the same request with the same ID
+    proxy's run, a new one: it is the proxy job's, so never the run of the checkpoint an
+    eval or serving job reads. Resolving the same request with the same ID
     gives the same result (NFR-1).
     """
 

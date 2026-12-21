@@ -69,6 +69,7 @@ _CASES: list[tuple[Contract, str]] = [
     (fixtures.preset_training_resolution().proxy_plan[0], "note"),
     (fixtures.preset_training_resolution().conflicts[0], "reason"),
     (fixtures.oversized_proxy_infeasible(), "reason"),
+    (fixtures.eval_request(), "suite"),
 ]
 
 # NonBlank fields _CASES cannot blank whole: label values, checked in test_metrics, and a
@@ -79,6 +80,7 @@ _NON_BLANK_INSIDE = {
     ("DataRecord", "filters"),
     ("EvalJob", "tasks"),
     ("RuleApplication", "fields"),
+    ("EvalJobRequest", "tasks"),
 }
 
 # Fields holding a plain str: the run record's software versions.
