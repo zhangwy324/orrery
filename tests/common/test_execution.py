@@ -385,6 +385,9 @@ def test_a_serving_job_on_a_model_with_rope_scaling_is_not_capped(key: str) -> N
     # vLLM stretches a context by its rope scaling, which the cap does not read.
     model = _rope_model(key, {"rope_type": "yarn", "factor": 4.0})
     assert _serving(model=model, max_model_len=4096).max_model_len == 4096
+    # A shape the cap cannot read lifts it, as only vLLM knows what it stretches.
+    unread = _rope_model(key, "yarn")
+    assert _serving(model=unread, max_model_len=4096).max_model_len == 4096
 
 
 def test_a_serving_job_on_a_model_with_default_rope_is_capped() -> None:
