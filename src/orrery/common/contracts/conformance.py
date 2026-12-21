@@ -1470,8 +1470,8 @@ def check_lab_api(
       to cancel;
     - cancel a pending and a running job, freeing its nodes;
     - fail a running job's node, and restart the job;
-    - end every job, once, by the time its work is long done, completing each it neither
-      cancels nor fails;
+    - end every job, once, by the time its work is long done, completing the restarted job
+      and each it never cancels or fails;
     - keep accounting that agrees with its events and charges every job that ran
       accelerator time;
     - number snapshots from 1 at the clock's time;

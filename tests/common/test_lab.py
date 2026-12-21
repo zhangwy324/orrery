@@ -987,6 +987,8 @@ class _ForgetsACancelledEnd(FakeLab):
         return _shown(shown, since)
 
 
+_LAST = JobId(4)
+"""The job of the check's first four that ends last, never cancelled or failed."""
 _PENDING = JobId(2)
 """The job the check cancels while it waits for nodes, at time 0."""
 _LATE = JobId(5)
@@ -994,19 +996,19 @@ _LATE = JobId(5)
 
 
 class _CancelsAnUntouchedJob(FakeLab):
-    """Ends job 3, which nobody cancels or fails, ``CANCELLED``, its accounting agreeing."""
+    """Ends job 4, which nobody cancels or fails, ``CANCELLED``, its accounting agreeing."""
 
     def events(self, since: int = 0) -> tuple[LabEvent, ...]:
         return _rewrite(
             super().events(since),
-            lambda e: isinstance(e, JobEnded) and e.job_id == _UNTOUCHED,
+            lambda e: isinstance(e, JobEnded) and e.job_id == _LAST,
             state=JobState.CANCELLED,
         )
 
     def accounting(self, job_ids: Iterable[JobId] | None = None) -> tuple[JobAccounting, ...]:
         return tuple(
             r.model_validate({**dict(r), "state": JobState.CANCELLED})
-            if r.job_id == _UNTOUCHED and r.state.ended
+            if r.job_id == _LAST and r.state.ended
             else r
             for r in super().accounting(job_ids)
         )
