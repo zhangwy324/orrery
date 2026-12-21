@@ -2,7 +2,7 @@
 
 Orrery simulates a frontier AI lab on one machine: a hardware fleet, a Slurm-style scheduler, training and serving, with tools that mirror the ones lab engineers use.
 
-It is at an early stage: the package skeleton exists, the features do not yet.
+It is at an early stage: the shared types, the interfaces between its parts and working fakes of them exist; the parts themselves and the command line do not yet. [Architecture](docs/architecture.md) explains how it is built, what is implemented, and how to run a job through the fake lab.
 
 ## Development
 
