@@ -754,6 +754,24 @@ class _EndsFailedJobs(FakeLab):
             self.cancel(job_id)
 
 
+class _EndsFailedJobsThatSavedNothing(FakeLab):
+    """Ends a job whose node failed after it ran steps but before it saved any."""
+
+    def inject_failure(self, node: int) -> None:
+        lost = [j.job_id for j in self._running() if node in j.nodes and j.data and j.saved == 0]
+        super().inject_failure(node)
+        for job_id in lost:
+            self.cancel(job_id)
+
+
+class _LogsLostStepsAgain(FakeLab):
+    """Logs the steps a restarted job runs again, which its tracker already has."""
+
+    def _launch(self, job: _Job) -> None:
+        job.logged = 0
+        super()._launch(job)
+
+
 # Labs that break one part of a guard, and nothing else the check looks at: each case fails
 # with DID NOT RAISE if that part of its guard is deleted (T66-D3).
 

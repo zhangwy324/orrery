@@ -16,7 +16,7 @@ uv run pyright
 uv run pytest -n auto
 ```
 
-Tests marked `gpu` need a CUDA GPU and are skipped when none is available, so CI (Ubuntu and Windows runners, no GPU) skips them.
+Tests marked `gpu` need a CUDA GPU and are skipped when none is available, so CI (Ubuntu and Windows runners, no GPU) skips them. Leave out `-n auto` to run them, so they do not share the GPU.
 
 ## Licence
 
