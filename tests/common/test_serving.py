@@ -155,20 +155,20 @@ def test_a_decode_is_memory_bound_and_a_long_prefill_math_bound() -> None:
 
 def test_a_decode_reads_every_weight_and_the_kv_cache() -> None:
     cost = _serve(cached=2048, sequences=64)
-    params = 70.55e9  # the large dense preset's parameters, to 0.1%
+    params = 70_552_387_584  # the large dense preset's parameters
     kv = 2 * 80 * 1024 * (2048 + 1) * 64 * 1  # K and V, 80 layers, 8 KV heads of 128, FP8
     bandwidth = 3.35e12 * 8 * 0.5  # eight H100s at the fake's efficiency
     assert cost.compute.to(Unit.S).magnitude == pytest.approx(
-        (2 * params + kv) / bandwidth, rel=1e-3
+        (2 * params + kv) / bandwidth, rel=1e-9
     )
 
 
 def test_a_long_prefill_runs_at_the_fakes_share_of_peak() -> None:
     cost = _serve(cached=0, new=4096, sequences=1)
-    params = 70.55e9
+    params = 70_552_387_584
     attention = 4 * 80 * 8192 * 4096 * (4096 + 1) / 2
     flop = 2 * params * 4096 + attention
-    assert cost.compute.to(Unit.S).magnitude == pytest.approx(flop / (8 * 0.5 * 989.4e12), rel=1e-3)
+    assert cost.compute.to(Unit.S).magnitude == pytest.approx(flop / (8 * 0.5 * 989.5e12), rel=1e-9)
 
 
 def test_tensor_parallelism_splits_an_iteration() -> None:
@@ -210,18 +210,51 @@ def test_integer_weights_halve_reads_but_compute_at_bf16() -> None:
     assert cost(Precision.INT8, new=8192) == pytest.approx(cost(Precision.BF16, new=8192))
 
 
-def test_weights_at_a_precision_with_no_peak_are_refused() -> None:
-    with pytest.raises(ValueError, match="no fp4 FLOP peak"):
-        _serve(layout=ServingLayout(tensor_parallel_size=8, weight_precision=Precision.FP4))
+def test_weights_without_a_peak_of_their_own_compute_at_bf16() -> None:
+    def cost(weights: Precision, new: int) -> float:
+        layout = ServingLayout(tensor_parallel_size=8, weight_precision=weights)
+        return _serve(cached=0, new=new, sequences=1, layout=layout).compute.magnitude
+
+    # The H100 has no FP4 peak: FP4 weights read half FP8's bytes, and compute at BF16.
+    assert cost(Precision.FP4, new=1) == pytest.approx(cost(Precision.FP8, new=1) / 2, rel=1e-2)
+    assert cost(Precision.FP4, new=8192) == pytest.approx(cost(Precision.BF16, new=8192))
+    assert cost(Precision.INT4, new=1) == pytest.approx(cost(Precision.FP4, new=1))
+
+
+def test_fp16_weights_are_read_as_bf16_ones_are() -> None:
+    def cost(weights: Precision) -> float:
+        layout = ServingLayout(tensor_parallel_size=8, weight_precision=weights)
+        return _serve(layout=layout).compute.magnitude
+
+    assert cost(Precision.FP16) == pytest.approx(cost(Precision.BF16))
+    assert cost(Precision.FP32) > cost(Precision.BF16)
+
+
+def test_layouts_that_cannot_run_are_refused() -> None:
+    with pytest.raises(ValueError, match="needs 1024 accelerators, the cluster has 128"):
+        _serve(layout=ServingLayout(tensor_parallel_size=8, pipeline_parallel_size=128))
+    with pytest.raises(ValueError, match="expert parallelism needs a mixture-of-experts model"):
+        _serve(layout=ServingLayout(tensor_parallel_size=8, expert_parallel_size=2))
+    with pytest.raises(ValueError, match="more than H100-SXM5's memory"):
+        _serve(layout=ServingLayout())
 
 
 def test_each_parallel_dimension_adds_a_share_of_compute_in_communication() -> None:
-    alone = _serve(layout=ServingLayout())
+    alone = _serve(layout=ServingLayout(weight_precision=Precision.FP8))
     assert alone.communication.magnitude == 0
     tp = _serve(layout=ServingLayout(tensor_parallel_size=8))
     assert tp.communication.magnitude == pytest.approx(0.05 * tp.compute.magnitude)
     both = _serve(layout=ServingLayout(tensor_parallel_size=4, pipeline_parallel_size=2))
     assert both.communication.magnitude == pytest.approx(0.1 * both.compute.magnitude)
+    preset = fixtures.large_dense_preset()
+    experts = _FAKE.serving_iteration(
+        fixtures.moe_model(),
+        fixtures.decode_batch_state(),
+        ServingLayout(tensor_parallel_size=8, expert_parallel_size=8),
+        preset.cluster,
+        fixtures.h100_calibration(),
+    )
+    assert experts.communication.magnitude == pytest.approx(0.1 * experts.compute.magnitude)
 
 
 def test_iteration_times_carry_the_fakes_band_and_their_inputs() -> None:

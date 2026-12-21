@@ -21,6 +21,7 @@ class Precision(StrEnum):
     FP8 = "fp8"
     FP4 = "fp4"
     INT8 = "int8"
+    INT4 = "int4"
 
     @property
     def is_integer(self) -> bool:
@@ -259,11 +260,13 @@ class ParallelPlan(Contract):
 class ServingLayout(Contract):
     """How one serving replica is split across devices and stored (FR-SV-4).
 
-    Named as vLLM names its engine arguments. A replica runs on tensor * pipeline parallel
-    accelerators. Expert parallelism shards a mixture-of-experts model's experts over the
-    tensor-parallel ranks instead of slicing each one, so its size must divide the tensor
-    parallel size. Weights and the KV cache are stored at their own precisions; TF32 is a
-    compute format, stored as FP32, so neither takes it.
+    Tensor and pipeline parallel sizes are named as vLLM's engine arguments name them. A
+    replica runs on tensor * pipeline parallel accelerators. Expert parallelism shards a
+    mixture-of-experts model's experts over the tensor-parallel ranks instead of slicing
+    each one, so its size must divide the tensor parallel size (wide expert parallelism,
+    over data-parallel attention ranks, is not expressed yet). Weights and the KV cache are
+    stored at their own precisions; TF32 is a compute format, stored as FP32, so neither
+    takes it.
     """
 
     tensor_parallel_size: int = Field(default=1, ge=1)

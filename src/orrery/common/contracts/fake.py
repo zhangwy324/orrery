@@ -39,7 +39,7 @@ from orrery.common.contracts.workload import (
 from orrery.common.core import Derivation, Dimension, FrozenMap, Provenance, Unit, Value, convert
 
 FAKE_EFFICIENCY = 0.5
-"""The fraction of peak compute the fake's compute runs at."""
+"""The fraction of peak compute, and of memory bandwidth, the fake's work runs at."""
 FAKE_BAND = 0.2
 """The fake's band: every Value it returns spans ±20% (PRD §6's training target)."""
 _SOURCE = "fake performance model (orrery.common.FakePerformanceModel)"
@@ -67,6 +67,7 @@ _STORED_BYTES = {
     Precision.FP16: 2,
     Precision.FP8: 1,
     Precision.INT8: 1,
+    Precision.INT4: 0.5,
     Precision.FP4: 0.5,
 }
 """Bytes a stored element takes at each storage precision (TF32 is not one)."""
@@ -210,7 +211,9 @@ class FakePerformanceModel:
     It refuses what it cannot price: a model given by hub id (no config to size), a
     factory model without width, depth and vocab knobs, a placement that is not on the
     cluster or does not hold the plan's world size, layers that do not split evenly over
-    the pipeline stages, and a precision the accelerator has no peak for. The calibration
+    the pipeline stages, and a training precision the accelerator has no peak for. For
+    serving it refuses a layout larger than the cluster, expert parallelism on a dense
+    model, and weights that do not fit the layout's accelerators. The calibration
     is accepted and not read: the fake runs at a fixed efficiency (``FAKE_EFFICIENCY``).
     """
 
@@ -487,13 +490,28 @@ class FakePerformanceModel:
     ) -> ServingIterationCost:
         shape = _size(model)
         accelerator = cluster.node.accelerator
-        # Weight-only integer quantization dequantizes to BF16 to compute.
+        if layout.accelerators > cluster.accelerator_count:
+            raise ValueError(
+                f"the layout needs {layout.accelerators} accelerators, "
+                f"the cluster has {cluster.accelerator_count}"
+            )
+        if layout.expert_parallel_size > 1 and shape.experts_per_layer == 0:
+            raise ValueError("expert parallelism needs a mixture-of-experts model")
+        weights = shape.parameters * _STORED_BYTES[layout.weight_precision]
+        memory = accelerator.memory
+        if weights / layout.accelerators > convert(memory.magnitude, memory.unit, Unit.B):
+            raise ValueError(
+                f"the weights take {weights / layout.accelerators / 2**30:.1f} GiB an "
+                f"accelerator, more than {accelerator.name}'s memory"
+            )
+        # Weights with no peak of their own (integer, or a format the accelerator lacks)
+        # are weight-only quantized: dequantized to BF16 to compute.
         precision = layout.weight_precision
-        if precision.is_integer:
+        if precision.is_integer or accelerator.peak(precision) is None:
             precision = Precision.BF16
         peak = accelerator.peak(precision)
         if peak is None:
-            raise ValueError(f"the fake has no {precision} FLOP peak for {accelerator.name}")
+            raise ValueError(f"the fake has no bf16 FLOP peak for {accelerator.name}")
         # Linear layers take 2 FLOP per active parameter per new token; attention 4 per
         # hidden unit per layer per (new, attended) pair, causal within the new tokens.
         pairs = math.fsum(
@@ -509,7 +527,7 @@ class FakePerformanceModel:
         # cached and new token.
         kv_tokens = batch.cached_tokens + batch.new_tokens
         moved = _modeled(
-            shape.parameters * _STORED_BYTES[layout.weight_precision]
+            weights
             + 2
             * shape.depth
             * shape.kv_width

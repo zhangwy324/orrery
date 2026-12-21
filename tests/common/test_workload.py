@@ -17,11 +17,12 @@ from orrery.common import (
 
 
 def test_precisions_are_named_as_datasheets_name_them() -> None:
-    assert {p.value for p in Precision} == {"fp32", "tf32", "bf16", "fp16", "fp8", "fp4", "int8"}
+    names = {"fp32", "tf32", "bf16", "fp16", "fp8", "fp4", "int8", "int4"}
+    assert {p.value for p in Precision} == names
 
 
-def test_only_int8_is_an_integer_precision() -> None:
-    assert [p for p in Precision if p.is_integer] == [Precision.INT8]
+def test_only_int8_and_int4_are_integer_precisions() -> None:
+    assert [p for p in Precision if p.is_integer] == [Precision.INT8, Precision.INT4]
 
 
 @pytest.mark.parametrize("ref", ["models.tiny:build", "a:b", "pkg.sub_mod.m2:make_model"])
