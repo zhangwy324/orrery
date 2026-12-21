@@ -298,15 +298,15 @@ def test_load_config_refuses_a_character_yaml_1_1_reads_as_a_line_break(
     with pytest.raises(ConfigError) as caught:
         load_config(_write(tmp_path, text.format(char)), Knobs)
     assert caught.value.problems == [
-        f"{where}: {named} would be read as a line break; remove it, or write the escape "
-        f"{dict(_ESCAPES)[char]} in a double-quoted string"
+        f"{where}: {named} would be read as a line break (remove it, or write the escape "
+        f"{dict(_ESCAPES)[char]} in a double-quoted string)"
     ]
 
 
 def _break_problem(where: str, char: str) -> str:
     return (
-        f"{where}: {dict(_YAML11_BREAKS)[char]} would be read as a line break; remove it, or "
-        f"write the escape {dict(_ESCAPES)[char]} in a double-quoted string"
+        f"{where}: {dict(_YAML11_BREAKS)[char]} would be read as a line break (remove it, or "
+        f"write the escape {dict(_ESCAPES)[char]} in a double-quoted string)"
     )
 
 
@@ -319,6 +319,17 @@ def test_load_config_lists_every_line_break_character_in_file_order(tmp_path: Pa
         _break_problem("line 1, column 12", "\x85"),
         _break_problem("line 1, column 19", "\u2028"),
         _break_problem("line 3, column 8", "\x85"),
+    ]
+
+
+def test_load_config_separates_each_line_break_character_in_the_message(tmp_path: Path) -> None:
+    path = _write(tmp_path, 'label: "\x85\u2029"\n')
+    with pytest.raises(ConfigError) as caught:
+        load_config(path, Knobs)
+    first = _break_problem("line 1, column 9", "\x85")
+    assert str(caught.value).split("; ") == [
+        f"{path}: {first}",
+        _break_problem("line 1, column 10", "\u2029"),
     ]
 
 

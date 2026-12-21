@@ -198,7 +198,7 @@ def _describe_break(text: str, at: int) -> str:
         line_start = 1
     return (
         f"line {line}, column {at - line_start + 1}: U+{ord(char):04X} ({name}) would be read "
-        f"as a line break; remove it, or write the escape {escape} in a double-quoted string"
+        f"as a line break (remove it, or write the escape {escape} in a double-quoted string)"
     )
 
 
