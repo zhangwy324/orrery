@@ -434,3 +434,22 @@ def test_main_reads_a_non_ascii_path(changed_repo: Path, monkeypatch: pytest.Mon
     monkeypatch.setattr(mc, "_mutmut", fake)
     assert mc.main(["--base", "base"]) == 0
     assert fake.calls[0] == ("run", "orrery.caf\u00e9.x_f__mutmut_*", "orrery.mod.x_f__mutmut_*")
+
+
+def test_main_suggests_clearing_the_cache_when_mutmut_cannot_run_the_tests(
+    changed_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeMutmut(
+        _completed(1, "", f"BadTestExecutionCommandsException: {mc.BAD_TEST_RUN} [...]")
+    )
+    monkeypatch.setattr(mc, "_mutmut", fake)
+    assert mc.main(["--base", "main"]) == 1
+    assert mc.STALE_CACHE_HINT in capsys.readouterr().err
+
+
+def test_main_gives_no_cache_hint_for_other_failures(
+    changed_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(mc, "_mutmut", FakeMutmut(_completed(2, "", "failed to collect stats")))
+    assert mc.main(["--base", "main"]) == 2
+    assert mc.STALE_CACHE_HINT not in capsys.readouterr().err

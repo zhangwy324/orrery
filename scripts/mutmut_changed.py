@@ -27,6 +27,11 @@ SOURCE_ROOT = "src/"
 # Mutmut's separator between a class and its method in a mutant name.
 CLASS_SEPARATOR = "\u01c1"
 NOTHING_MATCHES = "Filtered for specific mutants, but nothing matches"
+# Seen after merging main into a branch: mutmut's cached stats no longer fit the tests.
+BAD_TEST_RUN = "Failed to run pytest with args"
+STALE_CACHE_HINT = (
+    "If the tests pass on their own, mutmut's cache may be stale: delete mutants/ and re-run."
+)
 
 _FILE_HEADER = re.compile(r"^\+\+\+ (?:b/(?P<path>.+)|/dev/null)$")
 _HUNK_HEADER = re.compile(r"^@@ -\d+(?:,(?P<old>\d+))? \+(?P<start>\d+)(?:,(?P<new>\d+))? @@")
@@ -264,6 +269,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     output = run.stdout + run.stderr
     if run.returncode != 0 and NOTHING_MATCHES not in output:
         print(output, file=sys.stderr)
+        if BAD_TEST_RUN in output:
+            print(STALE_CACHE_HINT, file=sys.stderr)
         return run.returncode
     results = _mutmut("results", "--all", "true")
     if results.returncode != 0:
