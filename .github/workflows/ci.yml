@@ -38,6 +38,9 @@ jobs:
         run: uv run --locked pyright
       - name: Test
         run: uv run --locked pytest
+      - name: Temporary break (gate test)
+        if: runner.os == 'Windows'
+        run: exit 1
 
   checks:
     # The one required status check: passes only when every OS job passed.
