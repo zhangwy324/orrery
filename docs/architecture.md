@@ -1,6 +1,6 @@
 # Architecture
 
-Orrery simulates a frontier AI lab on one machine. You ask for a training run on thousands of accelerators; Orrery predicts how long it would take and what it would cost, runs a small version of it for real on your own hardware, and plays both out in a simulated cluster with a Slurm-style queue, node failures and restarts.
+Orrery is being built to simulate a frontier AI lab on one machine. The idea: you ask for a training run on thousands of accelerators; Orrery predicts how long it would take and what it would cost, runs a small version of it for real on your own hardware, and plays both out in a simulated cluster with a Slurm-style queue, node failures and restarts.
 
 This page explains how the code is divided and how the parts talk to each other. It describes the code as it is now, and says where a part is still only an interface.
 
@@ -23,7 +23,7 @@ A job's **fidelity** says how much of it is real: `real` (the proxy runs), `samp
 
 ## Principles
 
-- **Every reported number is a `Value`**, never a bare float. It carries a unit, a provenance label (measured, modeled, extrapolated or assumed), an optional uncertainty band, and an optional derivation: the formula and the inputs it came from.
+- **Every estimate, measurement and metric is a `Value`**, not a bare float. It carries a unit, a provenance label (measured, modeled, extrapolated or assumed), an optional uncertainty band, and an optional derivation: the formula and the inputs it came from.
 - **Requests are completed in one place.** A user may give any part of a request. The resolver fills in the rest and marks where each value came from; every other part works only on complete jobs.
 - **Parse once, at the boundary.** Input is parsed strictly into types that cannot hold invalid values, and nothing is coerced: `"8"` is not 8, and `yes` is not 1. Code past the boundary takes those types and does not check them again.
 - **Same inputs, same results.** Randomness comes only from named, seeded streams (`Rng`), and IDs from counters. Simulated time is a separate clock from the host's. Numbers measured on the host still vary with the host.
@@ -47,7 +47,7 @@ The code is divided into **boxes**, one package each under `src/orrery/`. The si
 ### Which box may import which
 
 ```mermaid
-flowchart BT
+flowchart TB
   common
   catalog --> common
   perf --> common
@@ -69,7 +69,7 @@ Arrows point from a box to what it may import. `lab` and `interfaces` may also i
 
 [`tests/test_import_layers.py`](../tests/test_import_layers.py) holds this map and fails on an import that breaks it. To add a box or a dependency between boxes, change the map there. The test reads the source, so it does not see dynamic imports.
 
-`execution` and `perf` never see each other: the two halves of a job meet in `lab`. A box also doesn't need to import `results` to report to it. `lab` calls a `Tracker` it was given, and any box can emit to a `MetricSink`.
+`execution` and `perf` never see each other: the two halves of a job meet in `lab`. A box also doesn't need to import `results` to report to it. `lab` calls a `Tracker` it was given, and metrics go to a `MetricSink` the same way.
 
 ## Inside `common`
 
@@ -94,7 +94,7 @@ Data crosses a boundary as a `Contract`. Behaviour crosses it as a `Protocol`, a
 | `Tracker` | `results` | Experiment tracking in the style of Weights & Biases | `InMemoryTracker` | `check_tracker` |
 | `ModelRegistry` | `results` | Model versions, lineage, stages and promotion history | `InMemoryRegistry` | `check_registry` |
 
-The fakes let each box be built and tested before the boxes it depends on exist. The checks keep the fakes honest: a fake and the real implementation must pass the same one. Today only the fakes exist to pass them.
+The fakes let each box be built and tested before the boxes it depends on exist. The checks keep the fakes honest: a fake and the real implementation must pass the same one. Today only the fakes exist to pass them. Smaller protocols, such as the handles a `Runner` returns, are covered by the check of the protocol that returns them.
 
 There is no protocol for `catalog` yet. The types it will produce exist, and `orrery.common.fixtures` has examples of them, along with canonical instances of most other contracts.
 
@@ -117,24 +117,27 @@ The fakes take shortcuts. `FakeResolver` answers only the request fixtures, `Fak
 | Released models | `ModelVersion`, `Lineage`, `GateResult` | `registry.py` |
 | Files a scenario leaves | `ResultDir` | `resultdir.py` |
 
-The modules are under [`src/orrery/common/contracts/`](../src/orrery/common/contracts/); their docstrings define each type in full. Names follow the tools lab engineers already use: Megatron-LM for parallelism, vLLM for serving, Slurm for job states and Prometheus for metrics.
+The modules are under [`src/orrery/common/contracts/`](../src/orrery/common/contracts/); their docstrings define each type in full. (Some docstrings cite IDs or section numbers of design notes that are not in this repository and are not sections of this page; the text around them stands on its own.) Names follow the tools lab engineers already use: Megatron-LM for parallelism, vLLM for serving, Slurm for job states and Prometheus for metrics.
 
 ## How a request flows
 
-A training request goes through these steps. The contracts and fakes support all of them today; the boxes named are where the real implementations belong.
+A training request goes through these steps. The fakes can do all of them today except producing reports; the boxes named are where the real implementations belong.
 
 1. **Ask.** A `JobRequest` sets whatever the user cares about, such as a preset name, or a model and a time budget.
-2. **Resolve.** The resolver in `lab` completes it into a `ResolvedJob`: a target, a proxy that fits the host, and an estimate for each from `perf`. Every value is marked as set by the user, taken from a preset, derived by a rule, or a default. If the user's values force a rule to bend, that is listed as a conflict. If the request can't be met, the answer is an `Infeasible` with the reason and the nearest request that can.
-3. **Confirm.** The user accepts the defaults and conflicts. `submit` takes only a `ConfirmedJob`, so nothing runs on an assumption nobody saw.
+2. **Resolve.** The resolver in `lab` completes it into a `ResolvedJob`: a target, a proxy that fits the host, and an estimate for each from `perf`. (A `modeled` job has no proxy, so it skips the parts of the later steps that need one.) Every value is marked as set by the user, taken from a preset, derived by a rule, or a default. If the user's values, or another rule, force a rule to bend, that is listed as a conflict. If the request can't be met, the answer is an `Infeasible` with the reason and the nearest request that can.
+3. **Confirm.** `submit` takes only a `ConfirmedJob`, and a job that uses defaults or has conflicts can be confirmed only by explicitly accepting them. Preset and derived values need no acceptance; the resolved job shows them.
 4. **Schedule.** `lab` queues the job and allocates nodes when they are free.
 5. **Run.** `lab` launches the proxy through a `Runner` and advances it with `handle.step(n)`, which blocks until those steps are done. The lab decides when to step, checkpoint and kill, so what happens in the simulation doesn't depend on how fast the host is.
 6. **Record.** Each step reports measured values. `lab`, which owns the virtual clock, stamps them with the simulated time and logs them to a `Tracker`. `execution` has no clock and no tracker.
-7. **Fail and restart.** When a node fails, the lab kills the proxy, charges the work lost since the last checkpoint, and relaunches from that checkpoint. A proxy can also fail by itself, by running out of memory for example, which raises `RealJobFailed`.
-8. **Report.** Events and accounting go into a result directory, which `results` reads to produce reports.
+7. **Fail and restart.** When a node fails, the lab kills the proxy, charges the work lost since the last checkpoint, and relaunches from that checkpoint, or from the start if there is none. A proxy can also fail by itself, by running out of memory for example, which raises `RealJobFailed`; the lab then restarts the job or ends it as `FAILED`.
+8. **Report.** Events and accounting go into a result directory, for `results` to turn into reports. There is no contract or fake for reports yet.
 
 A finished run's checkpoint can then be registered as a `ModelVersion` and promoted between stages (candidate, staging, production, archived). A promotion runs the stage's gates, which compare eval scores with thresholds; a failed gate blocks it unless the user overrides, and the override is recorded.
 
-Eval and serving requests take the same path without a target: they run a saved checkpoint on the host.
+Eval and serving requests are resolved, confirmed and queued the same way, but they run a saved checkpoint on the host and have no target, so no estimates and no conflicts:
+
+- An **eval** is stepped like a training job. It saves no checkpoints, so after a failure it starts again from the beginning, and it ends with an `EvalResult`.
+- A **serving** job has no steps and no end. It answers requests through `submit_request` until it is stopped.
 
 ## On disk
 
@@ -146,7 +149,7 @@ Eval and serving requests take the same path without a target: they run a saved 
     artifacts/
 ```
 
-A scenario's result directory has the same layout plus `events.jsonl` (one event per line), `accounting.json`, `scenario.yaml`, and `metrics/` and `tracking/` for the `results` box. `LabDir` and `ResultDir` compute these paths. `FakeLab.write_results` writes only the events and accounting.
+A result directory has the same layout plus `events.jsonl` (one event per line) and `accounting.json`. It also reserves `scenario.yaml` for the config of an unattended run (a scenario), and `metrics/` and `tracking/` for the `results` box; nothing writes those yet. `LabDir`, `ResultDir` and `CheckpointRef` compute these paths.
 
 ## Try it
 
@@ -187,7 +190,7 @@ Save it to a file and run it with `uv run python <file>`.
 
 ## Adding to a box
 
-- Implement the box's protocol in private modules, and export it from the box's `__init__.py`.
-- In `tests/<box>/`, run the matching `check_*` function on it.
+- Put the implementation in private modules, and export its public API from the box's `__init__.py`.
+- If the box provides a protocol, run the matching `check_*` function on it in `tests/<box>/`. Most take a function that makes a fresh instance; `check_runner` and `check_lab_api` also need a way to make a live job fail. The tests of the fakes in `tests/common/` show how.
 - Check each contract it produces with `check_round_trip`.
 - To change a contract, change the type, its fake, its fixtures and its conformance check in the same pull request, along with this page if it describes them.
