@@ -380,6 +380,21 @@ def test_a_single_stage_holds_every_parameter_embedding_and_head_included() -> N
     assert _weights(untied) == pytest.approx(2 * parameters, rel=1e-12)
 
 
+def test_the_fake_counts_a_tied_output_head_apart_from_the_embedding() -> None:
+    # The tiny model ties its head to its embedding; the fake ignores that, in its count
+    # (20,578,304, the "about 20.6M" of the fixture's docstring) and in its memory alike.
+    tiny = fixtures.tiny_dense_model()
+    assert isinstance(tiny.config, dict)
+    assert tiny.config["tie_word_embeddings"] is True
+    resolved = fixtures.default_proxy_training_resolution()
+    assert resolved.proxy is not None
+    assert resolved.proxy.model == tiny
+    assert resolved.proxy_estimate is not None
+    assert resolved.proxy_estimate.parameters.magnitude == 20_578_304
+    untied = HuggingFaceModel(config={**tiny.config, "tie_word_embeddings": False})
+    assert _weights(tiny) == _weights(untied)
+
+
 def test_activations_are_bytes_per_token_per_hidden_unit_per_layer() -> None:
     # Korthikanti et al.'s 10 + 24 bytes, no recomputation or tensor parallelism: 2 tokens
     # of 1024 per micro-batch, over the context ranks, 256 wide, 4 layers, 1 in flight.
