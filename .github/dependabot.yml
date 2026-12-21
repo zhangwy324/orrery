@@ -1,8 +1,20 @@
-# Keeps the SHA-pinned actions in .github/workflows/ up to date: Dependabot
-# bumps both the commit SHA and its version comment.
+# github-actions: keeps the SHA-pinned actions in .github/workflows/ up to date:
+# Dependabot bumps both the commit SHA and its version comment.
+# uv: refreshes uv.lock only. The lower bounds in pyproject.toml stay as declared.
+# Version updates: minor and patch share one PR, each major gets its own.
+# Security updates stay one PR each.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    versioning-strategy: lockfile-only
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
