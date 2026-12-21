@@ -46,8 +46,8 @@ class Derivation(Contract):
     when that is not another Value: a citation, a calibration run, a catalogue entry.
     ``inputs`` is a ``FrozenMap``, sorted by name, so equal derivations serialize to the
     same bytes, and read-only; each input's name is ``NonBlank``, and a blank one is reported
-    at its key, ``("inputs", name, "[key]")``. Derivations nest at most
-    ``MAX_DERIVATION_DEPTH`` deep.
+    at its key, ``("inputs", name, "[key]")``, once the values parse. Derivations nest at
+    most ``MAX_DERIVATION_DEPTH`` deep.
     """
 
     formula: NonBlank
