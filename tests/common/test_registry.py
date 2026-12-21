@@ -310,6 +310,63 @@ class _OneInProduction(InMemoryRegistry):
         return super().set_stage(ref, stage, actor, t, reason, gates, overridden)
 
 
+class _HoldsANameFromTheStart(InMemoryRegistry):
+    def names(self) -> tuple[ModelName, ...]:
+        return super().names() or (ModelName("base-model"),)
+
+
+class _RecordsTheActorInCapitals(InMemoryRegistry):
+    def register(
+        self,
+        name: ModelName,
+        checkpoint: CheckpointRef,
+        lineage: Lineage,
+        actor: str,
+        t: VirtualTime,
+    ) -> ModelVersion:
+        return super().register(name, checkpoint, lineage, actor.upper(), t)
+
+
+class _GivesVersionsNewestFirst(InMemoryRegistry):
+    def versions(self, name: ModelName) -> tuple[ModelVersion, ...]:
+        return tuple(reversed(super().versions(name)))
+
+
+class _CapitalisesReasons(InMemoryRegistry):
+    def set_stage(
+        self,
+        ref: ModelVersionRef,
+        stage: Stage,
+        actor: str,
+        t: VirtualTime,
+        reason: str,
+        gates: tuple[GateResult, ...] = (),
+        overridden: bool = False,
+    ) -> ModelVersion:
+        return super().set_stage(ref, stage, actor, t, reason.capitalize(), gates, overridden)
+
+
+def _latest_only(version: ModelVersion) -> ModelVersion:
+    return version.model_copy(update={"history": version.history[-1:]})
+
+
+class _GivesOnlyTheLatestChange(InMemoryRegistry):
+    def get(self, ref: ModelVersionRef) -> ModelVersion:
+        return _latest_only(super().get(ref))
+
+    def set_stage(
+        self,
+        ref: ModelVersionRef,
+        stage: Stage,
+        actor: str,
+        t: VirtualTime,
+        reason: str,
+        gates: tuple[GateResult, ...] = (),
+        overridden: bool = False,
+    ) -> ModelVersion:
+        return _latest_only(super().set_stage(ref, stage, actor, t, reason, gates, overridden))
+
+
 @pytest.mark.parametrize(
     ("make_registry", "match"),
     [
@@ -318,6 +375,11 @@ class _OneInProduction(InMemoryRegistry):
         (_TrustsParents, "takes an unregistered parent"),
         (_ReturnsTheVersionBeforeTheMove, "stage change whole"),
         (_OneInProduction, "refuses the first back in production"),
+        (_HoldsANameFromTheStart, "a new registry holds versions"),
+        (_RecordsTheActorInCapitals, "does not register a version as given"),
+        (_GivesVersionsNewestFirst, "does not give back the versions it registered"),
+        (_CapitalisesReasons, "does not record a stage change whole"),
+        (_GivesOnlyTheLatestChange, "does not record every stage change in order"),
     ],
 )
 def test_conformance_catches_a_registry_that_breaks_the_contract(
