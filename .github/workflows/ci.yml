@@ -14,10 +14,15 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  checks:
-    name: checks
-    # Windows without a GPU: covers the CPU fallback. GPU tests are skipped here.
-    runs-on: windows-latest
+  os:
+    name: checks (${{ matrix.os }})
+    # No GPU on either runner: GPU tests are skipped. Linux is the primary platform;
+    # Windows covers the CPU and pure-Python parts that run natively there.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -33,3 +38,15 @@ jobs:
         run: uv run --locked pyright
       - name: Test
         run: uv run --locked pytest
+
+  checks:
+    # The one required status check: passes only when every OS job passed.
+    name: checks
+    needs: os
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every OS job passed
+        run: |
+          echo "OS jobs: ${{ needs.os.result }}"
+          test "${{ needs.os.result }}" = success

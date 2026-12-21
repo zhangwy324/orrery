@@ -10,7 +10,7 @@ Orrery simulates a frontier AI lab on one machine: a hardware fleet, a Slurm-sty
 
 ## Commands
 
-Python 3.13, managed with uv. CI (`.github/workflows/ci.yml`, Windows, no GPU) runs these checks (with `--locked`):
+Python 3.13, managed with uv. Linux is the primary platform; native Windows covers the CPU and pure-Python parts. CI (`.github/workflows/ci.yml`, Ubuntu and Windows, no GPU) runs these checks (with `--locked`) on both, and its `checks` job passes only when both do:
 
 ```sh
 uv sync --locked

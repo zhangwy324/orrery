@@ -6,7 +6,7 @@ It is at an early stage: the package skeleton exists, the features do not yet.
 
 ## Development
 
-Orrery uses [uv](https://docs.astral.sh/uv/) and Python 3.13.
+Orrery uses [uv](https://docs.astral.sh/uv/) and Python 3.13. It is developed on Linux (including WSL2 on Windows); the CPU and pure-Python parts also run natively on Windows.
 
 ```sh
 uv sync
@@ -16,7 +16,7 @@ uv run pyright
 uv run pytest
 ```
 
-Tests marked `gpu` need a CUDA GPU and are skipped when none is available, so CI (which has no GPU) skips them.
+Tests marked `gpu` need a CUDA GPU and are skipped when none is available, so CI (Ubuntu and Windows runners, no GPU) skips them.
 
 ## Licence
 
