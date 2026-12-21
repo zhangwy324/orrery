@@ -764,6 +764,7 @@ def test_a_promotion_round_trips(tmp_path: Path) -> None:
         ("ended", {"ended": VirtualTime(0)}, "no earlier than it started"),
         ("ended", {"state": PromotionState.REFUSED}, "a refusal and no version"),
         ("ended", {"state": PromotionState.REFUSED, "version": None}, "a refusal and no version"),
+        ("ended", {"state": PromotionState.REFUSED, "refusal": "no"}, "a refusal and no version"),
         ("ended", {"version": None}, "promoted version is given"),
         ("ended", {"refusal": "no"}, "promoted version is given"),
         ("ended", {"stage": Stage.PRODUCTION}, "not this promotion"),
@@ -896,11 +897,17 @@ class _StartsASecondPromotion(FakeLab):
 
 
 class _ShiftsAnEndedPromotionsStart(FakeLab):
+    shifts = PromotionState.PROMOTED
+
     def promotion(self, id: int) -> Promotion:
         promotion = super().promotion(id)
-        if promotion.state is PromotionState.RUNNING:
+        if promotion.state is not self.shifts:
             return promotion
         return Promotion.model_validate({**dict(promotion), "started": VirtualTime(0)})
+
+
+class _ShiftsARunningPromotionsStart(_ShiftsAnEndedPromotionsStart):
+    shifts = PromotionState.RUNNING
 
 
 class _NumbersPromotionsFromTwo(FakeLab):
@@ -1014,6 +1021,7 @@ _TIMED = LabScript(promotion_time=600)
     [
         (_StartsASecondPromotion, _TIMED, "takes a second promotion of a version while one runs"),
         (_ShiftsAnEndedPromotionsStart, _TIMED, "record a promotion as made"),
+        (_ShiftsARunningPromotionsStart, _TIMED, "read a promotion back as it started"),
         (
             FakeLab,
             LabScript(gates=FrozenMap({"staging": (_loss_gate(3.4),)})),
