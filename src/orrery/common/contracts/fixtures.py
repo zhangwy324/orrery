@@ -6,7 +6,13 @@ hardware numbers are Assumed Values, and so is the calibration. The cost outputs
 fake performance model's (``FakePerformanceModel``) on the preset, so they are Modeled.
 """
 
-from orrery.common.contracts.cost import CheckpointCost, MemoryReport, RunEstimate, StepCost
+from orrery.common.contracts.cost import (
+    CheckpointCost,
+    MemoryReport,
+    RunEstimate,
+    ServingIterationCost,
+    StepCost,
+)
 from orrery.common.contracts.fake import FakePerformanceModel
 from orrery.common.contracts.hardware import (
     AcceleratorSpec,
@@ -30,7 +36,14 @@ from orrery.common.contracts.host import (
     OpKind,
 )
 from orrery.common.contracts.preset import Preset
-from orrery.common.contracts.workload import HuggingFaceModel, ParallelPlan, Precision
+from orrery.common.contracts.workload import (
+    BatchState,
+    HuggingFaceModel,
+    ParallelPlan,
+    Precision,
+    SequenceState,
+    ServingLayout,
+)
 from orrery.common.core import Derivation, Provenance, Unit, Value
 
 
@@ -435,3 +448,27 @@ def large_dense_checkpoint_cost() -> CheckpointCost:
     """Checkpointing the large dense preset to its cluster's storage, as the fake costs it."""
     preset = large_dense_preset()
     return FakePerformanceModel().checkpoint(preset.model, preset.plan, preset.cluster)
+
+
+def large_dense_serving_layout() -> ServingLayout:
+    """A replica of the large dense model on one 8-accelerator node: TP 8, an FP8 KV cache."""
+    return ServingLayout(tensor_parallel_size=8, kv_cache_precision=Precision.FP8)
+
+
+def decode_batch_state() -> BatchState:
+    """A decode iteration: 64 sequences, each one new token on 2,048 cached ones."""
+    return BatchState(
+        sequences=tuple(SequenceState(new_tokens=1, cached_tokens=2048) for _ in range(64))
+    )
+
+
+def large_dense_serving_iteration_cost() -> ServingIterationCost:
+    """The decode batch on the large dense serving layout, as the fake costs it."""
+    preset = large_dense_preset()
+    return FakePerformanceModel().serving_iteration(
+        preset.model,
+        decode_batch_state(),
+        large_dense_serving_layout(),
+        preset.cluster,
+        h100_calibration(),
+    )

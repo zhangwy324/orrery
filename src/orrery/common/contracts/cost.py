@@ -13,7 +13,7 @@ from pydantic import Field, model_validator
 
 from orrery.common.contracts.hardware import ClusterSpec, Placement
 from orrery.common.contracts.host import Calibration
-from orrery.common.contracts.workload import ModelSpec, ParallelPlan
+from orrery.common.contracts.workload import BatchState, ModelSpec, ParallelPlan, ServingLayout
 from orrery.common.core import Contract, Dimension, Provenance, Unit, Value, convert
 
 SUM_TOLERANCE = 1e-9
@@ -200,6 +200,32 @@ class CheckpointCost(Contract):
         return self
 
 
+class ServingIterationCost(Contract):
+    """The time one serving iteration takes: a forward pass over a batch (T9-D25).
+
+    ``compute`` is the forward pass on the replica's accelerators, bound by whichever of
+    math or memory traffic is slower (the derivation says which); ``communication`` the
+    collectives it does not hide. They add up to ``total``.
+    """
+
+    compute: Value
+    communication: Value
+    total: Value
+
+    @property
+    def parts(self) -> tuple[Value, Value]:
+        """The parts that add up to ``total``."""
+        return (self.compute, self.communication)
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        for name, part in zip(("compute", "communication"), self.parts, strict=True):
+            check_modeled(part, Dimension.TIME, f"serving {name}")
+        check_modeled(self.total, Dimension.TIME, "serving total", positive=True)
+        check_sum(self.total, self.parts, "serving iteration")
+        return self
+
+
 class PerformanceModel(Protocol):
     """What the lab asks of the performance model (T9-D1): box 2 and the fake provide it.
 
@@ -237,4 +263,15 @@ class PerformanceModel(Protocol):
         self, model: ModelSpec, plan: ParallelPlan, cluster: ClusterSpec
     ) -> CheckpointCost:
         """Saving and loading a checkpoint of ``model``, trained under ``plan``, on ``cluster``."""
+        ...
+
+    def serving_iteration(
+        self,
+        model: ModelSpec,
+        batch: BatchState,
+        layout: ServingLayout,
+        cluster: ClusterSpec,
+        calibration: Calibration,
+    ) -> ServingIterationCost:
+        """One serving iteration of ``batch`` on a replica of ``model`` laid out as ``layout``."""
         ...
