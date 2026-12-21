@@ -587,7 +587,8 @@ def _relaunched(
         raise AssertionError("a relaunched job does not resume at its checkpoint's step")
     if handle.data_record != record:
         raise AssertionError("a relaunched job gives another data record")
-    _training_reports_ok(handle.step(steps), checkpoint.step + 1, steps)
+    if steps:
+        _training_reports_ok(handle.step(steps), checkpoint.step + 1, steps)
     return handle
 
 
@@ -681,8 +682,10 @@ def check_runner(make_runner: Callable[[LabDir], Runner]) -> None:
             raise AssertionError("a job run to its end is not done and alive")
         _refuses("a step past the end", lambda: last.step(1), lambda: last.steps_done, who=who)
         end = last.save()
+        if end != CheckpointRef(run_id=job.run_id, step=job.steps):
+            raise AssertionError(f"a runner saves {end} at the job's end")
         last.kill()
-        at_end = runner.relaunch(job, end)
-        if at_end.steps_done != job.steps or at_end.progress != 1:
+        at_end = _relaunched(runner, job, end, record, 0)
+        if at_end.progress != 1:
             raise AssertionError("a relaunch from the job's end does not resume there")
         at_end.kill()
