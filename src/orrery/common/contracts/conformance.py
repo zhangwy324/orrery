@@ -18,6 +18,7 @@ from orrery.common.contracts.cost import (
 )
 from orrery.common.contracts.events import (
     EventLog,
+    JobCheckpointed,
     JobEnded,
     JobFailed,
     JobRestarted,
@@ -1434,19 +1435,30 @@ def check_lab_api(make_lab: Callable[[ClusterSpec, LabDir], LabAPI]) -> None:
     """Raise ``AssertionError`` unless the labs ``make_lab`` builds keep the ``LabAPI`` contract.
 
     ``make_lab(cluster, lab_dir)`` builds a lab at time 0 over ``cluster`` in an empty
-    ``lab_dir``, able to run the request fixtures, Real ones included. On the multi-rack
-    fixture cluster, a lab must: resolve each fixture under a new run ID; refuse to confirm a
-    job without accepting the defaults it uses, or the conflicts it has; refuse to submit a
-    job it did not resolve, or one already submitted; number jobs from 1; list pending and
-    running jobs, and allocated nodes, consistently; record events that make an ``EventLog``
-    and that ``events(since)`` slices; refuse a past time, and an unknown node, a node already
-    down, or an ended or unknown job to cancel; cancel a pending and a running job, freeing
-    its nodes; fail a
-    running job's node, and restart the job; end every job, once, by the time its work is
-    long done; keep accounting that agrees with its events and charges every job that ran
-    accelerator time; and number snapshots from 1 at
-    the clock's time. On the one-node fixture cluster it must refuse a job asking for more
-    nodes than that. Every refusal is a ``ValueError`` that changes nothing.
+    ``lab_dir``, able to run the request fixtures, Real ones included, with no gates on its
+    stages. On the multi-rack fixture cluster, a lab must:
+
+    - resolve each fixture under a new run ID;
+    - refuse to confirm a job without accepting the defaults it uses, or the conflicts it has;
+    - refuse to submit a job it did not resolve, or one already submitted;
+    - number jobs from 1, and list pending and running jobs, and allocated nodes, consistently;
+    - record events that make an ``EventLog`` and that ``events(since)`` slices;
+    - refuse a past time, an unknown node, a node already down, and an ended or unknown job
+      to cancel;
+    - cancel a pending and a running job, freeing its nodes;
+    - fail a running job's node, and restart the job;
+    - end every job, once, by the time its work is long done;
+    - keep accounting that agrees with its events and charges every job that ran
+      accelerator time;
+    - number snapshots from 1 at the clock's time;
+    - refuse to register an unknown run, a Modeled one, one that did not complete, or a
+      checkpoint its run did not save;
+    - register a completed run with its proxy's model, its end's checkpoint and data, and
+      its record; with a parent; and at an earlier checkpoint it saved, if it saved one;
+    - promote a version as asked, refusing an unregistered version or the stage it is in.
+
+    On the one-node fixture cluster it must refuse a job asking for more nodes than that.
+    Every refusal is a ``ValueError`` that changes nothing.
     """
     who = "a lab"
     with tempfile.TemporaryDirectory() as root:
@@ -1584,3 +1596,82 @@ def _check_lab(lab: LabAPI, who: str) -> None:
     if [r.job_id for r in lab.accounting([third, first])] != [first, third]:
         raise AssertionError("a lab does not give accounting by job ID")
     _refuses("accounting of an unknown job", lambda: lab.accounting([JobId(99)]), state, who=who)
+    assert isinstance(real.proxy, TrainingJob)
+    _check_register_and_promote(lab, real.proxy.model, first, second, late, who)
+
+
+def _check_register_and_promote(
+    lab: LabAPI, model: ModelSpec, real: JobId, modeled: JobId, cancelled: JobId, who: str
+) -> None:
+    """Register the Real job's run and promote it, on a lab whose stages have no gates."""
+    runs = {r.job_id: r.run_id for r in lab.accounting([real, modeled, cancelled])}
+    log = EventLog(events=lab.events())
+    (ended,) = (e for e in log.ended() if e.job_id == real)
+    if ended.checkpoint is None:
+        raise AssertionError(f"{who} ends a completed training job with no checkpoint")
+    unsaved = CheckpointRef(run_id=runs[real], step=ended.checkpoint.step + 1)
+    name = ModelName("conformance-model")
+    actor = "conformance"
+    for what, call in (
+        ("an unknown run to register", lambda: lab.register(name, RunId("run-99"), actor)),
+        ("a Modeled run to register", lambda: lab.register(name, runs[modeled], actor)),
+        (
+            "a run that did not complete to register",
+            lambda: lab.register(name, runs[cancelled], actor),
+        ),
+        (
+            "a checkpoint its run did not save",
+            lambda: lab.register(name, runs[real], actor, checkpoint=unsaved),
+        ),
+        (
+            "an unregistered version to promote",
+            lambda: lab.promote(ModelVersionRef(name=name, version=1), Stage.STAGING, actor, "go"),
+        ),
+    ):
+        _refuses(what, call, lab.events, who=who)
+    version = lab.register(name, runs[real], actor)
+    if (version.version, version.stage, version.registered_at) != (1, Stage.CANDIDATE, lab.now()):
+        raise AssertionError(f"{who} does not register a run as a new candidate, now")
+    lineage = version.lineage
+    if (version.checkpoint, lineage.model, lineage.data, lineage.record.run_id) != (
+        ended.checkpoint,
+        model,
+        ended.data,
+        runs[real],
+    ):
+        raise AssertionError(
+            f"{who} does not register a run with its model and its end's checkpoint and data"
+        )
+    if lineage.parent is not None or version.registered_by != actor:
+        raise AssertionError(f"{who} does not register a version as asked")
+    child = lab.register(name, runs[real], actor, parent=version.ref)
+    if (child.version, child.lineage.parent) != (2, version.ref):
+        raise AssertionError(f"{who} does not register a version with its parent")
+    checkpoints = [
+        e.checkpoint
+        for e in log.of_job(real)
+        if isinstance(e, JobCheckpointed) and e.checkpoint is not None
+    ]
+    if checkpoints:
+        earlier = lab.register(name, runs[real], actor, checkpoint=checkpoints[0])
+        if (earlier.version, earlier.checkpoint) != (3, checkpoints[0]):
+            raise AssertionError(f"{who} does not register a checkpoint it is asked to")
+    staged = lab.promote(version.ref, Stage.STAGING, actor, "ready")
+    change = staged.history[-1]
+    if (staged.stage, change.actor, change.t, change.reason, change.gates, change.overridden) != (
+        Stage.STAGING,
+        actor,
+        lab.now(),
+        "ready",
+        (),
+        False,
+    ):
+        raise AssertionError(f"{who} does not record a promotion as made")
+    _refuses(
+        "a promotion to the stage a version is in",
+        lambda: lab.promote(version.ref, Stage.STAGING, actor, "again"),
+        lab.events,
+        who=who,
+    )
+    if lab.promote(version.ref, Stage.PRODUCTION, actor, "ship").stage is not Stage.PRODUCTION:
+        raise AssertionError(f"{who} does not promote a staged version to production")
