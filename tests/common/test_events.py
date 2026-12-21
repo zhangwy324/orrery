@@ -117,6 +117,9 @@ def test_a_failed_job_only_restarts_or_ends() -> None:
         _log(_renumbered([*failed, _with(events[2], t=later)]))
     with pytest.raises(ValidationError, match="job_failed event before it restarts"):
         _log(_renumbered([*failed, _with(events[4], t=later)]))
+    completed = _with(events[8], t=later)
+    with pytest.raises(ValidationError, match="completes without restarting"):
+        _log(_renumbered([*failed, completed]))
     ended = _with(events[8], t=later, state=JobState.NODE_FAIL, checkpoint=None, data=())
     assert _log(_renumbered([*failed, ended])).ended()[0].state is JobState.NODE_FAIL
 
@@ -336,6 +339,14 @@ def test_accounting_with_a_job_twice_is_refused(tmp_path: Path) -> None:
     text = f"[{record.model_dump_json()}, {record.model_dump_json()}]"
     result.accounting.write_text(text)
     with pytest.raises(ConfigError, match="more than one"):
+        result.read_accounting()
+
+
+def test_accounting_with_carriage_returns_is_refused(tmp_path: Path) -> None:
+    result = ResultDir(tmp_path)
+    result.write_accounting([fixtures.training_job_accounting()])
+    result.accounting.write_bytes(result.accounting.read_bytes().replace(b"\n", b"\r\n"))
+    with pytest.raises(ConfigError, match="line ends in"):
         result.read_accounting()
 
 

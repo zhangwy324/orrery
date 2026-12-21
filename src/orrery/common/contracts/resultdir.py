@@ -80,8 +80,11 @@ class ResultDir(LabDir):
 
     def read_accounting(self) -> tuple[JobAccounting, ...]:
         """Parse ``accounting.json`` strictly: records sorted by job ID, one per job."""
+        text = _read(self.accounting)
+        if "\r" in text:
+            raise ConfigError(self.accounting, ["a line ends in \\r: lines end in \\n alone"])
         try:
-            records = _ACCOUNTING.validate_json(_read(self.accounting))
+            records = _ACCOUNTING.validate_json(text)
             if _by_job(records) != records:
                 raise ValueError("records are not sorted by job ID")
         except (ValidationError, ValueError) as error:

@@ -206,7 +206,8 @@ class EventLog(Contract):
     """A lab's events in order: each ``seq`` one more than the last, from 0, times never back.
 
     Each job's events tell one story: submitted first, once, under one run ID; started once,
-    before any checkpoint, failure or restart; after a failure only a restart or its end;
+    before any checkpoint, failure or restart; after a failure only a restart or its end,
+    not completed;
     ended last, once, and only cancelled if it never started. A job started but not ended
     is still running, or waiting to restart.
     """
@@ -268,6 +269,8 @@ def _check_story(job_id: JobId, story: list[JobEvent]) -> None:
             failed = True
         if isinstance(event, JobEnded) and not started and event.state is not JobState.CANCELLED:
             raise ValueError(f"job {job_id} ends {event.state} without starting")
+        if isinstance(event, JobEnded) and failed and event.state is JobState.COMPLETED:
+            raise ValueError(f"job {job_id} completes without restarting after its failure")
         ended = kind == "job_ended"
 
 
