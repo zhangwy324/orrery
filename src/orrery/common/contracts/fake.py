@@ -33,20 +33,22 @@ FAKE_BAND = 0.2
 _SOURCE = "fake performance model (orrery.common.FakePerformanceModel)"
 _COLLECTIVE_SHARE = 0.05
 """Exposed communication per parallel dimension in use, as a share of compute."""
-_OPTIMIZER_BYTES_PER_PARAM = 16
-"""Adam in mixed precision reads and writes about 16 bytes per parameter it updates."""
 
 
 _PARAMETER_BYTES = 2
 _GRADIENT_BYTES = 2
 _OPTIMIZER_STATE_BYTES = 12
 """Mixed-precision Adam: BF16 weights and gradients; FP32 master weights and two moments."""
-_ACTIVATION_BYTES = {None: 34, Recompute.SELECTIVE: 18, Recompute.FULL: 2}
-"""Activation bytes kept per token per hidden unit per layer, by recomputation (after
-Korthikanti et al., 2022, "Reducing Activation Recomputation in Large Transformer Models")."""
-_UNSPLIT_ACTIVATIONS = 0.3
-"""The share of a layer's activations tensor parallelism does not split without sequence
-parallelism (norms, dropout, residuals)."""
+# Activation bytes kept per token per hidden unit per layer for the backward pass, from
+# Korthikanti et al., 2022 ("Reducing Activation Recomputation in Large Transformer
+# Models"): 10 bytes tensor parallelism does not split without sequence parallelism, and
+# 24 it does. Attention is taken as fused (flash attention), which keeps none of the
+# paper's 5 * heads * sequence / width bytes of attention scores, so selective
+# recomputation, which drops just those, keeps as much as none. Full recomputation keeps
+# only each layer's 2-byte input.
+_UNSPLIT_ACTIVATION_BYTES = 10
+_SPLIT_ACTIVATION_BYTES = 24
+_FULL_RECOMPUTE_BYTES = 2
 _WORKSPACE_SHARE = 0.05
 """Temporary buffers and fragmentation, as a share of the rest of a stage's memory."""
 _RUNTIME_RESERVE = 0.05
@@ -142,7 +144,7 @@ def _held(dense: float, experts: float, plan: ParallelPlan, zero_stage: int) -> 
     if plan.zero_stage < zero_stage:
         return dense + experts
     replicas = plan.data_parallel_size * plan.context_parallel_size
-    return dense / replicas + experts / max(1, replicas // plan.expert_model_parallel_size)
+    return dense / replicas + experts / (replicas // plan.expert_model_parallel_size)
 
 
 def _step_flop(shape: _Shape, plan: ParallelPlan) -> float:
@@ -249,21 +251,22 @@ class FakePerformanceModel:
             compute=compute,
             communication=communication,
         )
-        # ZeRO shards the optimizer over the data-parallel ranks (with CP, as Megatron's
-        # distributed optimizer does), so every accelerator holds 1 / world_size of it.
-        if plan.zero_stage >= 1:
-            shard = world
-        else:
-            shard = plan.tensor_model_parallel_size * pp * plan.expert_model_parallel_size
+        # The optimizer step reads and writes every state its accelerator holds, so the
+        # busiest stage's parameters, gradients and optimizer state over memory bandwidth.
+        peak = self.memory(model, plan, cluster).peak
         bandwidth = accelerator.memory_bandwidth
-        optimizer = _modeled(
-            _OPTIMIZER_BYTES_PER_PARAM
-            * shape.parameters
-            / shard
+        updated = (peak.parameters, peak.gradients, peak.optimizer_state)
+        optimizer = _modeled_from(
+            math.fsum(v.magnitude for v in updated)
             / convert(bandwidth.magnitude, bandwidth.unit, Unit.B_PER_S),
             Unit.S,
-            f"{_OPTIMIZER_BYTES_PER_PARAM} * parameters / shards / memory_bandwidth",
-            memory_bandwidth=bandwidth,
+            "(parameters + gradients + optimizer_state) / memory_bandwidth, busiest stage",
+            {
+                "parameters": peak.parameters,
+                "gradients": peak.gradients,
+                "optimizer_state": peak.optimizer_state,
+                "memory_bandwidth": bandwidth,
+            },
         )
         parts = (compute, communication, bubble, optimizer)
         total_s = math.fsum(v.magnitude for v in parts)
@@ -335,12 +338,17 @@ class FakePerformanceModel:
         tp = plan.tensor_model_parallel_size
         pp = plan.pipeline_model_parallel_size
         ep = plan.expert_model_parallel_size
-        layers = shape.depth / pp
+        if shape.depth % pp:
+            raise ValueError(f"{shape.depth} layers do not split evenly over {pp} stages")
+        layers = shape.depth // pp
         tokens = plan.micro_batch_size * plan.seq_length / plan.context_parallel_size
-        split = 1 / tp
-        if tp > 1 and not plan.sequence_parallel:
-            split = _UNSPLIT_ACTIVATIONS + (1 - _UNSPLIT_ACTIVATIONS) / tp
-        per_layer = tokens * shape.width * _ACTIVATION_BYTES[plan.recompute_granularity] * split
+        sp = plan.sequence_parallel
+        if plan.recompute_granularity is Recompute.FULL:
+            per_token = _FULL_RECOMPUTE_BYTES / (tp if sp else 1)
+        else:
+            unsplit = _UNSPLIT_ACTIVATION_BYTES / (tp if sp else 1)
+            per_token = unsplit + _SPLIT_ACTIVATION_BYTES / tp
+        per_layer = tokens * shape.width * per_token
         microbatches = plan.gradient_accumulation_steps
         stages: list[StageMemory] = []
         for stage in range(pp):
