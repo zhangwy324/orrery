@@ -459,3 +459,58 @@ def test_an_ffn_width_not_given_is_four_times_the_hidden_width() -> None:
     assert _weights(factory(ScalingKnob(role=KnobRole.FFN, key="d_ff"), ffn=512)) < (
         _weights(with_knob)
     )
+
+
+def test_a_step_does_six_flop_per_active_parameter_per_token_and_a_run_its_steps_of_them() -> None:
+    # The tiny model's 20,578,304 parameters, all active, over 64 sequences of 1024 tokens.
+    cluster, placement = _node()
+    plan = _plan()
+    args = (fixtures.tiny_dense_model(), plan, cluster, placement, fixtures.h100_calibration())
+    run = _FAKE.training_run(*args, _tokens(plan.tokens_per_step * 10))
+    step_flop = 6 * 20_578_304 * 64 * 1024
+    compute = run.step.compute.derivation
+    assert compute is not None
+    assert compute.inputs["flop"].to(Unit.FLOP).magnitude == step_flop
+    assert run.flop.to(Unit.FLOP).magnitude == 10 * step_flop
+
+
+def _factory_model(*knobs: ScalingKnob, **config: int) -> FactoryModel:
+    return FactoryModel(
+        factory=FactoryRef("my_models.attention:build"),
+        config={"d_model": 256, "n_layers": 4, "vocab": 32000, **config},
+        scaling_knobs=(
+            ScalingKnob(role=KnobRole.WIDTH, key="d_model"),
+            ScalingKnob(role=KnobRole.DEPTH, key="n_layers"),
+            ScalingKnob(role=KnobRole.VOCAB, key="vocab"),
+            *knobs,
+        ),
+    )
+
+
+def test_a_factory_model_has_full_attention_and_as_many_experts_as_its_knob_sets() -> None:
+    # 4 layers of 4 * 256^2 attention weights (a key and a value head per query head) and
+    # 3 * 256 * 1024 weights per MLP, one MLP without an experts knob, and a 32,000 x 256
+    # embedding and output head; 2 bytes each.
+    def weights(experts: int) -> float:
+        return 2 * (4 * (4 * 256**2 + experts * 3 * 256 * 1024) + 2 * 32000 * 256)
+
+    assert _weights(_factory_model()) == pytest.approx(weights(1), rel=1e-12)
+    moe = _factory_model(ScalingKnob(role=KnobRole.EXPERTS, key="n_experts"), n_experts=4)
+    assert _weights(moe) == pytest.approx(weights(4), rel=1e-12)
+
+
+def test_a_config_without_key_value_heads_has_one_per_attention_head() -> None:
+    tiny = fixtures.tiny_dense_model()  # 4 key-value heads, one per attention head
+    config = tiny.config
+    assert isinstance(config, dict)
+    unset = HuggingFaceModel(config={k: v for k, v in config.items() if k != "num_key_value_heads"})
+    assert _weights(unset) == _weights(tiny)
+
+
+def test_a_single_stage_holds_each_expert_once_beside_the_dense_weights() -> None:
+    # Mixtral's 32 layers of 2 * 4096^2 query and output weights and 2 * 4096 * 1024 key
+    # and value weights, 8 experts of 3 * 4096 * 14336, and a 32,000 x 4096 embedding and
+    # head, 2 bytes each: an expert's MLP is not counted again as a dense one.
+    attention = 2 * 4096**2 + 2 * 4096 * 1024
+    parameters = 32 * (attention + 8 * 3 * 4096 * 14336) + 2 * 32000 * 4096
+    assert _weights(fixtures.moe_model()) == pytest.approx(2 * parameters, rel=1e-12)

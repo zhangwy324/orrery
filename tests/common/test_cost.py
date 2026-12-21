@@ -61,6 +61,15 @@ def test_a_step_total_may_differ_from_the_sum_by_rounding() -> None:
     assert _step(total=_v(10.0 * (1 + 1e-12))).total.magnitude == pytest.approx(10.0)
 
 
+def test_a_total_may_differ_from_the_sum_by_up_to_a_billionth_of_itself() -> None:
+    # The parts add up to 1e9 + 1 s, exactly a billionth (the tolerance) over the total, so
+    # an exclusive bound, or one that shrank as the total grew, would refuse them.
+    step = _step(
+        compute=_v(8e8), communication=_v(1e8), bubble=_v(5e7), optimizer=_v(5e7 + 1), total=_v(1e9)
+    )
+    assert step.total.magnitude == 1e9
+
+
 @pytest.mark.parametrize("part", ["compute", "communication", "bubble", "optimizer", "total"])
 @pytest.mark.parametrize(
     "provenance", [Provenance.MEASURED, Provenance.ASSUMED, Provenance.EXTRAPOLATED]

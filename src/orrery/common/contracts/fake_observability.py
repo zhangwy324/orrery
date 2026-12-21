@@ -158,14 +158,15 @@ class InMemoryTrackedRun:
 
 
 class InMemoryTracker:
-    """A ``Tracker`` that keeps every run in memory. It passes ``check_tracker``."""
+    """A ``Tracker`` whose runs live in memory; it remembers each run ID to refuse a second
+    ``init``. It passes ``check_tracker``."""
 
     def __init__(self) -> None:
-        self._runs: dict[str, InMemoryTrackedRun] = {}
+        self._run_ids: set[str] = set()
 
     def init(self, record: RunRecord, project: str) -> InMemoryTrackedRun:
-        if record.run_id in self._runs:
+        if record.run_id in self._run_ids:
             raise ValueError(f"the run {record.run_id} is already tracked")
         run = InMemoryTrackedRun(record, project)
-        self._runs[record.run_id] = run
+        self._run_ids.add(record.run_id)
         return run

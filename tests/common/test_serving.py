@@ -5,6 +5,7 @@ from orrery.common import (
     BatchState,
     FakePerformanceModel,
     HuggingFaceModel,
+    PeakCompute,
     Precision,
     Provenance,
     SequenceState,
@@ -142,6 +143,32 @@ def _serve(
 def _formula(cost: ServingIterationCost) -> str:
     assert cost.compute.derivation is not None
     return cost.compute.derivation.formula
+
+
+def test_an_iteration_as_math_bound_as_memory_bound_is_called_math_bound() -> None:
+    tiny, cluster = fixtures.tiny_dense_model(), fixtures.one_node_cluster()
+    args = (fixtures.decode_batch_state(), ServingLayout(), cluster, fixtures.h100_calibration())
+    derivation = _FAKE.serving_iteration(tiny, *args).compute.derivation
+    assert derivation is not None
+    flop, moved = derivation.inputs["flop"], derivation.inputs["bytes"]
+    # An accelerator whose BF16 peak is the iteration's FLOP a second and whose bandwidth
+    # is its bytes a second: both bounds take exactly 1 / FAKE_EFFICIENCY seconds.
+    node = cluster.node
+    accelerator = node.accelerator.model_copy(
+        update={
+            "memory_bandwidth": _v(moved.to(Unit.B).magnitude, Unit.B_PER_S, Provenance.ASSUMED),
+            "peak_compute": (
+                PeakCompute(
+                    precision=Precision.BF16,
+                    rate=_v(flop.to(Unit.FLOP).magnitude, Unit.FLOP_PER_S, Provenance.ASSUMED),
+                ),
+            ),
+        }
+    )
+    tied = cluster.model_copy(update={"node": node.model_copy(update={"accelerator": accelerator})})
+    cost = _FAKE.serving_iteration(tiny, *args[:2], tied, args[3])
+    assert cost.compute.to(Unit.S).magnitude == 2.0
+    assert _formula(cost).endswith("math-bound")
 
 
 def test_more_cached_tokens_make_a_slower_decode() -> None:
