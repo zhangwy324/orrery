@@ -380,6 +380,17 @@ def test_a_single_stage_holds_every_parameter_embedding_and_head_included() -> N
     assert _weights(untied) == pytest.approx(2 * parameters, rel=1e-12)
 
 
+def test_the_fake_counts_a_tied_output_head_apart_from_the_embedding() -> None:
+    # The tiny model ties its head to its embedding; the fake ignores that and holds both,
+    # about 20.6M parameters, as the fixture's docstring says.
+    parameters = 4 * (4 * 256**2 + 3 * 256 * 1024) + 2 * 32000 * 256
+    assert parameters == 20_578_304
+    tiny = fixtures.tiny_dense_model()
+    assert isinstance(tiny.config, dict)
+    assert tiny.config["tie_word_embeddings"] is True
+    assert _weights(tiny) == pytest.approx(2 * parameters, rel=1e-12)
+
+
 def test_activations_are_bytes_per_token_per_hidden_unit_per_layer() -> None:
     # Korthikanti et al.'s 10 + 24 bytes, no recomputation or tensor parallelism: 2 tokens
     # of 1024 per micro-batch, over the context ranks, 256 wide, 4 layers, 1 in flight.

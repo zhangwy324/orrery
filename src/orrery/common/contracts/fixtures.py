@@ -130,7 +130,12 @@ from orrery.common.core import (
 
 
 def tiny_dense_model() -> HuggingFaceModel:
-    """A Llama-style dense model of about 12M parameters, small enough to train on any host."""
+    """A Llama-style dense model, small enough to train on any host.
+
+    The fake performance model counts about 20.6M parameters: it ignores
+    ``tie_word_embeddings`` and counts the output head apart from the embedding, which
+    tied would make about 12.4M.
+    """
     return HuggingFaceModel(
         config={
             "model_type": "llama",
