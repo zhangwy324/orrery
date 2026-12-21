@@ -1620,8 +1620,13 @@ def _check_register_stopped(lab: LabAPI, who: str) -> None:
             if isinstance(e, JobCheckpointed) and e.job_id == job and e.checkpoint is not None
         ]
 
-    while not saved():
-        if job not in {q.job_id for q in lab.queue()}:
+    def queued() -> bool:
+        return job in {q.job_id for q in lab.queue()}
+
+    for _ in range(64):  # 1 s doubling: past any run's first checkpoint, well before 2**64 s
+        if saved():
+            break
+        if not queued():
             raise AssertionError(f"{who} ends a training run before it saves a checkpoint")
         _refuses(
             "a run that has not ended to register",
@@ -1631,14 +1636,20 @@ def _check_register_stopped(lab: LabAPI, who: str) -> None:
         )
         lab.run_until(VirtualTime(start + step))
         step *= 2
-    if job in {q.job_id for q in lab.queue()}:
-        lab.cancel(job)
+    else:
+        raise AssertionError(f"{who} does not run a training run to its first checkpoint")
+    if not queued():
+        raise AssertionError(f"{who} ends a training run as it saves its first checkpoint")
+    lab.cancel(job)
     (ended,) = (e for e in EventLog(events=lab.events()).ended() if e.job_id == job)
     if [r.source for r in ended.data] != [proxy.dataset]:
         raise AssertionError(f"{who} ends a stopped training run without the data it read")
     if ended.checkpoint != saved()[-1]:
         raise AssertionError(f"{who} ends a stopped training run without its last checkpoint")
-    version = lab.register(name, proxy.run_id, actor)
+    try:
+        version = lab.register(name, proxy.run_id, actor)
+    except ValueError as error:
+        raise AssertionError(f"{who} refuses to register a stopped run: {error}") from error
     if (version.checkpoint, version.lineage.data) != (ended.checkpoint, ended.data):
         raise AssertionError(f"{who} does not register a stopped run at its checkpoint and data")
 

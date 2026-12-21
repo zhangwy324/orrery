@@ -692,11 +692,28 @@ class _DropsAStoppedRunsData(FakeLab):
         )
 
 
+class _RegistersOnlyCompletedRuns(FakeLab):
+    def register(
+        self,
+        name: ModelName,
+        run_id: RunId,
+        actor: str,
+        *,
+        checkpoint: CheckpointRef | None = None,
+        parent: ModelVersionRef | None = None,
+    ) -> ModelVersion:
+        ended = [e for e in self.events() if isinstance(e, JobEnded) and e.run_id == run_id]
+        if ended and ended[0].state is not JobState.COMPLETED:
+            raise ValueError(f"{run_id} has not completed")
+        return super().register(name, run_id, actor, checkpoint=checkpoint, parent=parent)
+
+
 @pytest.mark.parametrize(
     ("kind", "match"),
     [
         (_DropsTheParent, "register a version with its parent"),
         (_DropsAStoppedRunsData, "without the data it read"),
+        (_RegistersOnlyCompletedRuns, "refuses to register a stopped run"),
         (_PromotesWithoutAReason, "record a promotion as made"),
         (_RegistersAnyCheckpoint, "a checkpoint its run did not save"),
     ],
@@ -790,7 +807,10 @@ def test_a_run_cancelled_after_a_failure_keeps_the_data_it_read_before(tmp_path:
     job = _submit(lab, fixtures.host_budget_training_request())
     lab.run_until(VirtualTime(1))  # a step or more in, before its first checkpoint
     lab.inject_failure(0)
-    assert [q.state for q in lab.queue()] == [JobState.PENDING]  # waits for its node
+    (waiting,) = lab.queue()
+    assert waiting.state is JobState.PENDING  # waits for its node
+    with pytest.raises(ValueError, match="has not ended"):
+        lab.register(fixtures.CHAT_MODEL, waiting.run_id, "dev")
     lab.cancel(job)
     (ended,) = EventLog(events=lab.events()).ended()
     assert (ended.state, ended.checkpoint) == (JobState.CANCELLED, None)
