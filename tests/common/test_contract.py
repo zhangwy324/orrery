@@ -10,7 +10,15 @@ import pytest
 import typing_extensions
 from pydantic import BaseModel, JsonValue, ValidationError
 
-from orrery.common import Contract, Derivation, FrozenMap, Provenance, Unit, Value
+from orrery.common import (
+    Contract,
+    Derivation,
+    FrozenMap,
+    Provenance,
+    Unit,
+    Value,
+    escape_json_line_breaks,
+)
 
 
 class Kind(StrEnum):
@@ -51,6 +59,38 @@ def test_contract_round_trip_keeps_infinity_and_nan() -> None:
     assert back.scale == math.inf
     nan = Sample.model_validate_json(Sample(name="x", layers=(), scale=math.nan).model_dump_json())
     assert math.isnan(nan.scale)
+
+
+_BREAKS = {"\x85": "\\u0085", "\u2028": "\\u2028", "\u2029": "\\u2029"}
+
+
+@pytest.mark.parametrize("indent", [None, 2])
+def test_contract_json_writes_yaml_1_1_line_breaks_as_escapes(indent: int | None) -> None:
+    text = "a\x85b\u2028c\u2029d"
+    sample = Sample(name=text, layers=(), tags=(text,), note="\u2028")
+    written = sample.model_dump_json(indent=indent)
+    assert not any(char in written for char in _BREAKS)
+    assert written.count("\\u0085") == 2 and written.count("\\u2028") == 3
+    assert written.count("\\u2029") == 2
+    assert json.loads(written) == json.loads(BaseModel.model_dump_json(sample, indent=indent))
+    assert Sample.model_validate_json(written) == sample
+
+
+def test_contract_json_without_yaml_1_1_line_breaks_is_pydantics_own() -> None:
+    # Other non-ASCII text, and escapes already in the text, are written as before (NFR-1).
+    sample = Sample(name='café ✓ \\u2028 \n\t"', layers=(Layer(width=1),), tags=("日本",))
+    assert sample.model_dump_json() == BaseModel.model_dump_json(sample)
+    assert "café ✓" in sample.model_dump_json()
+
+
+def test_escaping_json_line_breaks_changes_only_those_characters() -> None:
+    raw = json.dumps({"k\x85": "a\u2028b\u2029", "café": "\\u2028"}, ensure_ascii=False)
+    escaped = escape_json_line_breaks(raw)
+    assert escaped == raw.replace("\x85", "\\u0085").replace("\u2028", "\\u2028").replace(
+        "\u2029", "\\u2029"
+    )
+    assert json.loads(escaped) == json.loads(raw)
+    assert escape_json_line_breaks('{"café": 1}') == '{"café": 1}'
 
 
 def test_contract_rejects_unknown_fields() -> None:
