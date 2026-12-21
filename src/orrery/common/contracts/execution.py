@@ -184,8 +184,9 @@ class ServingJob(Contract):
     ``tokenizer`` it was trained with. ``layout`` is a one-device ``ServingLayout``, its
     precisions the weights' and KV cache's (FR-SV-4); ``max_model_len`` (prompt and output
     tokens of one request) and ``max_num_seqs`` (sequences batched at once) are vLLM's
-    engine limits, set by box 4 as box 3 makes no sizing choice (T1-D7). ``seed`` seeds
-    sampling for requests that give none.
+    engine limits, set by box 4 as box 3 makes no sizing choice (T1-D7); requests come one
+    at a time for now (T11-D11), so ``max_num_seqs`` matters once they come concurrently.
+    ``seed`` seeds sampling for requests that give none.
     """
 
     __hash__: ClassVar[None]  # for pyright: a model's config is a JSON payload (T21-D3)
@@ -238,16 +239,18 @@ class RequestResult(Contract):
     """What the engine returned for one request, at proxy scale (§7.1 step 5, T11-D11).
 
     ``text`` is the completion; token counts are by the job's tokenizer, and the cached
-    prompt tokens are those read from the prefix cache (at most the prompt's). ``ttft``
+    prompt tokens are those read from the prefix cache (at most the prompt's). As in vLLM
+    and the OpenAI API, a stop token counts as an output token, so a completion has at
+    least one, and ``stop`` may come at ``max_tokens``; ``length`` comes only there. ``ttft``
     (time to first token) and ``tpot`` (mean time per output token after the first) are
-    Measured times on the host; ``tpot`` is None when fewer than 2 tokens came out.
+    Measured positive times on the host; ``tpot`` is None when fewer than 2 tokens came out.
     """
 
     text: str
     finish_reason: FinishReason
     prompt_tokens: int = Field(ge=1)
     cached_prompt_tokens: int = Field(ge=0)
-    output_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=1)
     ttft: Value
     tpot: Value | None
 
@@ -268,6 +271,8 @@ class RequestResult(Contract):
                 raise ValueError(f"{name} is {value.provenance.name.title()}, not Measured")
             if value.unit.dimension is not Dimension.TIME:
                 raise ValueError(f"{name} is in {value.unit.value}, not a time")
+            if value.magnitude <= 0:
+                raise ValueError(f"{name} is {value.magnitude} {value.unit.value}, not positive")
         return self
 
 

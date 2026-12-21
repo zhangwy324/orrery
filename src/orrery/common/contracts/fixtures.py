@@ -650,7 +650,9 @@ def tiny_dense_serving_job() -> ServingJob:
 
 def serving_request() -> ServingRequest:
     """A greedy request for 16 tokens with a prompt of about 80 words, long enough that an
-    engine caching prefixes in blocks of 16 tokens reads part of it from cache when repeated.
+    engine caching prefixes in blocks of 16 tokens reads part of it from cache when repeated,
+    and far shorter than the serving job's ``max_model_len`` less ``max_tokens`` (about 100
+    Llama tokens of 1008).
     """
     return ServingRequest(
         prompt=(

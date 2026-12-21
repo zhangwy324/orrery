@@ -732,10 +732,9 @@ def _check_serving(runner: Runner, lab: LabDir, end: CheckpointRef) -> None:
         check_round_trip(result)
         if result.output_tokens > request.max_tokens:
             raise AssertionError(f"a runner gives {result.output_tokens} tokens for {what}")
-        if (result.finish_reason is FinishReason.LENGTH) != (
-            result.output_tokens == request.max_tokens
-        ):
-            raise AssertionError(f"a runner's finish reason for {what} is not its length's")
+        length = result.finish_reason is FinishReason.LENGTH
+        if length and result.output_tokens != request.max_tokens:
+            raise AssertionError(f"a runner finishes {what} for length short of max_tokens")
         if result.prompt_tokens + request.max_tokens > job.max_model_len:
             raise AssertionError(f"a runner serves {what} past the job's max_model_len")
         return result
@@ -744,10 +743,12 @@ def _check_serving(runner: Runner, lab: LabDir, end: CheckpointRef) -> None:
     again = served("a repeated request", request)
     if again.prompt_tokens != first.prompt_tokens or again.cached_prompt_tokens == 0:
         raise AssertionError("a repeated prompt is not read in part from the prefix cache")
-    one = served("a one-token request", request.model_copy(update={"max_tokens": 1}))
+    one = served(
+        "a one-token request", ServingRequest.model_validate({**dict(request), "max_tokens": 1})
+    )
     if one.tpot is not None:
         raise AssertionError("a one-token completion has a tpot")
-    too_long = request.model_copy(update={"max_tokens": job.max_model_len})
+    too_long = ServingRequest.model_validate({**dict(request), "max_tokens": job.max_model_len})
     _refuses(
         "a request past max_model_len", lambda: handle.submit_request(too_long), files, who=who
     )
@@ -785,7 +786,7 @@ def check_runner(make_runner: Callable[[LabDir], Runner]) -> None:
     second launch while live, and an eval of a checkpoint never saved or of another model
     or tokenizer; and it must take a launch again once killed. Then, serving that
     checkpoint, an engine must answer a request with at most ``max_tokens`` tokens,
-    ``length`` exactly when it gives ``max_tokens``, read a repeated prompt in part
+    ``length`` only when it gives ``max_tokens``, read a repeated prompt in part
     from its prefix cache, and give no tpot for one token; it must refuse a request past
     ``max_model_len``, a request once killed, a second launch while live, and serving a
     checkpoint never saved or of another model or tokenizer; and it must take a launch again
