@@ -16,6 +16,7 @@ from orrery.common import (
     VirtualTime,
     check_round_trip,
     fixtures,
+    parse_labels,
     standard_metrics,
 )
 
@@ -37,6 +38,17 @@ def test_a_metric_name_outside_prometheus_rules_is_refused(bad: Any) -> None:
 def test_a_label_name_outside_prometheus_rules_is_refused(bad: Any) -> None:
     with pytest.raises(ValueError):
         LabelName(bad)
+
+
+def test_parsed_labels_are_label_names_to_non_blank_values() -> None:
+    assert parse_labels({"gpu": "3", "node": "12"}) == {"gpu": "3", "node": "12"}
+    assert isinstance(parse_labels({}), FrozenMap)
+
+
+@pytest.mark.parametrize("bad", [{"gpu": 3}, {"gpu": ""}, {"gpu": " "}, {"a-b": "x"}, {"__x": "y"}])
+def test_labels_that_would_match_nothing_do_not_parse(bad: Any) -> None:
+    with pytest.raises(ValueError, match="not a label"):
+        parse_labels(bad)
 
 
 def _spec(name: str = "orrery_test_seconds", kind: MetricKind = MetricKind.GAUGE) -> MetricSpec:
@@ -151,6 +163,9 @@ def test_the_standard_metrics_keep_dcgm_and_vllm_names() -> None:
     assert standard_metrics.TIME_TO_FIRST_TOKEN.name == "vllm:time_to_first_token_seconds"
     assert standard_metrics.TIME_TO_FIRST_TOKEN.kind is MetricKind.HISTOGRAM
     assert standard_metrics.REQUESTS_WAITING.name == "vllm:num_requests_waiting"
+    # vLLM's per-request TPOT, not its per-token gap (vllm:time_per_output_token_seconds).
+    tpot = standard_metrics.TIME_PER_OUTPUT_TOKEN
+    assert tpot.name == "vllm:request_time_per_output_token_seconds"
     assert standard_metrics.JOB_PROGRESS.name == "orrery_job_progress_ratio"
     assert standard_metrics.JOB_PROGRESS.labels == ("job_id",)
 

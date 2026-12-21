@@ -10,69 +10,82 @@ band and derivation travel with it (T10-D1). Every metric is declared by a ``Met
 import re
 from collections.abc import Mapping
 from enum import StrEnum
-from typing import Any, Protocol, Self
+from typing import Any, ClassVar, Protocol, Self
 
-from pydantic import Field, GetCoreSchemaHandler, model_validator
+from pydantic import Field, GetCoreSchemaHandler, TypeAdapter, model_validator
 from pydantic_core import CoreSchema, core_schema
 
 from orrery.common.core import Contract, FrozenMap, NonBlank, Unit, Value, VirtualTime
 
-_METRIC_NAME = re.compile(r"[a-zA-Z_:][a-zA-Z0-9_:]*")
-_LABEL_NAME = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
 
+class _Name(str):
+    """A name by a Prometheus grammar, ``_pattern``, that does not start ``__``.
 
-def _str_schema(cls: type[str]) -> CoreSchema:
-    return core_schema.no_info_after_validator_function(
-        cls,
-        core_schema.str_schema(strict=True),
-        serialization=core_schema.plain_serializer_function_ser_schema(str, when_used="json"),
-    )
-
-
-class MetricName(str):
-    """A metric's name, by Prometheus's rules: ``[a-zA-Z_:][a-zA-Z0-9_:]*``.
-
-    ``MetricName("vllm:num_requests_waiting")``. Names starting ``__`` are Prometheus's own
-    and are refused, as is anything else outside the grammar, so a ``MetricName`` is always
-    well formed. In JSON it is a plain string.
+    Prometheus keeps names starting ``__`` for itself (``__name__`` is a metric's name as a
+    label); Orrery refuses them for metrics too.
     """
 
     __slots__ = ()
+    _pattern: ClassVar[str]
+    _what: ClassVar[str]
 
     def __new__(cls, value: str) -> Self:
         if (
             not isinstance(value, str)  # pyright: ignore[reportUnnecessaryIsInstance]
-            or not _METRIC_NAME.fullmatch(value)
+            or not re.fullmatch(cls._pattern, value)
             or value.startswith("__")
         ):
-            raise ValueError(f"not a metric name: {value!r}")
+            raise ValueError(f"not a {cls._what}: {value!r}")
         return super().__new__(cls, value)
 
     @classmethod
     def __get_pydantic_core_schema__(cls, source: Any, handler: GetCoreSchemaHandler) -> CoreSchema:
-        return _str_schema(cls)
+        return core_schema.no_info_after_validator_function(
+            cls,
+            core_schema.str_schema(strict=True, pattern=f"^{cls._pattern}$"),
+            serialization=core_schema.plain_serializer_function_ser_schema(str, when_used="json"),
+        )
 
 
-class LabelName(str):
+class MetricName(_Name):
+    """A metric's name, by Prometheus's rules: ``[a-zA-Z_:][a-zA-Z0-9_:]*``, not starting ``__``.
+
+    ``MetricName("vllm:num_requests_waiting")``; anything else raises ``ValueError``, so a
+    ``MetricName`` is always well formed. In JSON it is a plain string.
+    """
+
+    __slots__ = ()
+    _pattern = r"[a-zA-Z_:][a-zA-Z0-9_:]*"
+    _what = "metric name"
+
+
+class LabelName(_Name):
     """A label's name, by Prometheus's rules: ``[a-zA-Z_][a-zA-Z0-9_]*``, not starting ``__``.
 
     ``LabelName("gpu")``; anything else raises ``ValueError``. In JSON it is a plain string.
     """
 
     __slots__ = ()
+    _pattern = r"[a-zA-Z_][a-zA-Z0-9_]*"
+    _what = "label name"
 
-    def __new__(cls, value: str) -> Self:
-        if (
-            not isinstance(value, str)  # pyright: ignore[reportUnnecessaryIsInstance]
-            or not _LABEL_NAME.fullmatch(value)
-            or value.startswith("__")
-        ):
-            raise ValueError(f"not a label name: {value!r}")
-        return super().__new__(cls, value)
 
-    @classmethod
-    def __get_pydantic_core_schema__(cls, source: Any, handler: GetCoreSchemaHandler) -> CoreSchema:
-        return _str_schema(cls)
+_LABEL_VALUE: TypeAdapter[str] = TypeAdapter(NonBlank)
+
+
+def parse_labels(labels: Mapping[str, str]) -> FrozenMap[str]:
+    """``labels`` as label names to values: each name a ``LabelName``, each value ``NonBlank``.
+
+    Raises ``ValueError`` for anything else, such as ``{"gpu": 3}`` or ``{"gpu": ""}``, which
+    would otherwise match no sample, silently. Sinks parse a query's labels with it.
+    """
+    parsed: dict[str, str] = {}
+    for name, value in labels.items():
+        try:
+            parsed[LabelName(name)] = _LABEL_VALUE.validate_python(value)
+        except ValueError as error:
+            raise ValueError(f"not a label: {name!r}={value!r}") from error
+    return FrozenMap(parsed)
 
 
 class MetricKind(StrEnum):
@@ -175,8 +188,8 @@ class MetricSink(Protocol):
 
         ``labels`` matches by equality and may name only some of the metric's labels;
         ``start`` and ``end`` default to no bound. Samples come in time order, and in the
-        order emitted at equal times. Raises ``ValueError`` if ``name`` is not declared or
-        ``labels`` names a label the metric does not have (a misspelt label would otherwise
-        match nothing, silently).
+        order emitted at equal times, across series too. Raises ``ValueError`` if ``name``
+        is not declared, if ``labels`` does not parse (``parse_labels``), or if it names a
+        label the metric does not have: either would otherwise match nothing, silently.
         """
         ...

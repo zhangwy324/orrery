@@ -501,6 +501,7 @@ def time_to_first_token_sample() -> MetricSample:
             magnitude=0.42,
             unit=Unit.S,
             provenance=Provenance.MODELED,
+            band=(0.35, 0.5),
             derivation=Derivation(formula="queueing + prefill", source=_ILLUSTRATIVE),
         ),
         t=VirtualTime(7200.5),

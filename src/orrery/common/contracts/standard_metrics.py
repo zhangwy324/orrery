@@ -42,11 +42,11 @@ TIME_TO_FIRST_TOKEN = MetricSpec(
     help="One request's time from arrival to its first output token.",
 )
 TIME_PER_OUTPUT_TOKEN = MetricSpec(
-    name=MetricName("vllm:time_per_output_token_seconds"),
+    name=MetricName("vllm:request_time_per_output_token_seconds"),
     kind=MetricKind.HISTOGRAM,
     unit=Unit.S,
     labels=_SERVING,
-    help="One request's mean time between output tokens after the first.",
+    help="One request's mean time between output tokens after the first (TPOT).",
 )
 REQUESTS_WAITING = MetricSpec(
     name=MetricName("vllm:num_requests_waiting"),

@@ -145,7 +145,7 @@ class _AnyOrder(_Wrapped):
 
 class _StoresThenRefuses(_Wrapped):
     def emit(self, sample: MetricSample) -> None:
-        if sample.value.magnitude < 0:
+        if sample.name == "conformance_tokens_total" and sample.value.magnitude < 0:
             fixed = sample.value.model_validate({**dict(sample.value), "magnitude": 0.0})
             self.inner.emit(sample.model_validate({**dict(sample), "value": fixed}))
         self.inner.emit(sample)
@@ -164,6 +164,88 @@ class _AnswersUnknownLabels(_Wrapped):
         return self.inner.query(name, labels, start, end)
 
 
+class _SortsByLabels(_Wrapped):
+    def query(
+        self,
+        name: MetricName,
+        labels: Mapping[str, str] | None = None,
+        start: VirtualTime | None = None,
+        end: VirtualTime | None = None,
+    ) -> tuple[MetricSample, ...]:
+        found = self.inner.query(name, labels, start, end)
+        return tuple(sorted(found, key=lambda s: (s.t, sorted(s.labels.items()))))
+
+
+class _PrefixLabels(_Wrapped):
+    def query(
+        self,
+        name: MetricName,
+        labels: Mapping[str, str] | None = None,
+        start: VirtualTime | None = None,
+        end: VirtualTime | None = None,
+    ) -> tuple[MetricSample, ...]:
+        found = self.inner.query(name, None, start, end)
+        wanted = labels or {}
+        return tuple(s for s in found if all(s.labels[k].startswith(v) for k, v in wanted.items()))
+
+
+def _without_band(sample: MetricSample) -> MetricSample:
+    value = Value(
+        magnitude=sample.value.magnitude,
+        unit=sample.value.unit,
+        provenance=sample.value.provenance,
+        derivation=sample.value.derivation,
+    )
+    return MetricSample(name=sample.name, labels=sample.labels, value=value, t=sample.t)
+
+
+class _DropsBand(_Wrapped):
+    def emit(self, sample: MetricSample) -> None:
+        self.inner.emit(_without_band(sample))
+
+
+class _DropsCounters(_Wrapped):
+    def emit(self, sample: MetricSample) -> None:
+        if sample.name == "conformance_tokens_total" and sample.value.magnitude >= 0:
+            return
+        self.inner.emit(sample)
+
+
+class _StampsBeforeChecking(_Wrapped):
+    """Moves a series' latest time before checking the sample, even one it then refuses."""
+
+    def __init__(self, specs: Sequence[MetricSpec]) -> None:
+        super().__init__(specs)
+        self.latest: dict[tuple[str, frozenset[tuple[str, str]]], float] = {}
+
+    def emit(self, sample: MetricSample) -> None:
+        series = (sample.name, frozenset(sample.labels.items()))
+        if sample.t < self.latest.get(series, 0.0):
+            raise ValueError("earlier than the series' latest")
+        self.latest[series] = sample.t
+        self.inner.emit(sample)
+
+
+class _RefusesNegatives(_Wrapped):
+    def emit(self, sample: MetricSample) -> None:
+        if sample.value.magnitude < 0:
+            raise ValueError("negative")
+        self.inner.emit(sample)
+
+
+class _AnswersBlankLabels(_Wrapped):
+    def query(
+        self,
+        name: MetricName,
+        labels: Mapping[str, str] | None = None,
+        start: VirtualTime | None = None,
+        end: VirtualTime | None = None,
+    ) -> tuple[MetricSample, ...]:
+        if labels and "" in labels.values():
+            return ()
+        return self.inner.query(name, labels, start, end)
+
+
 @pytest.mark.parametrize(
     ("make_sink", "match"),
     [
@@ -174,6 +256,13 @@ class _AnswersUnknownLabels(_Wrapped):
         (_AnyOrder, "earlier than its series"),
         (_StoresThenRefuses, "stores a negative counter"),
         (_AnswersUnknownLabels, "label the metric lacks"),
+        (_SortsByLabels, "emit order"),
+        (_PrefixLabels, "by equality"),
+        (_DropsBand, "read back whole"),
+        (_DropsCounters, "valid samples emitted after refused ones"),
+        (_StampsBeforeChecking, "refuses a valid sample after refusing others"),
+        (_RefusesNegatives, "refuses a valid sample: negative"),
+        (_AnswersBlankLabels, "blank label value"),
     ],
 )
 def test_conformance_catches_a_sink_that_breaks_the_contract(

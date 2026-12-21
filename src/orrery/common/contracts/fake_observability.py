@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable, Mapping
 
-from orrery.common.contracts.metrics import MetricName, MetricSample, MetricSpec
+from orrery.common.contracts.metrics import MetricName, MetricSample, MetricSpec, parse_labels
 from orrery.common.core import VirtualTime
 
 
@@ -19,10 +19,8 @@ class InMemoryMetricSink:
             if spec.name in self._specs:
                 raise ValueError(f"the metric {spec.name} is declared twice")
             self._specs[spec.name] = spec
-        # Per metric, per series (its labels): the samples, each with its emit order.
-        self._series: dict[str, dict[frozenset[tuple[str, str]], list[tuple[int, MetricSample]]]]
-        self._series = {name: {} for name in self._specs}
-        self._emitted = 0
+        self._samples: dict[str, list[MetricSample]] = {name: [] for name in self._specs}
+        self._latest: dict[tuple[str, frozenset[tuple[str, str]]], VirtualTime] = {}
 
     def _spec(self, name: str) -> MetricSpec:
         spec = self._specs.get(name)
@@ -32,14 +30,15 @@ class InMemoryMetricSink:
 
     def emit(self, sample: MetricSample) -> None:
         self._spec(sample.name).check(sample)
-        series = self._series[sample.name].setdefault(frozenset(sample.labels.items()), [])
-        if series and sample.t < series[-1][1].t:
+        series = (sample.name, frozenset(sample.labels.items()))
+        latest = self._latest.get(series)
+        if latest is not None and sample.t < latest:
             raise ValueError(
                 f"a sample of {sample.name} at {float(sample.t)} s is earlier than its "
-                f"series' latest, at {float(series[-1][1].t)} s"
+                f"series' latest, at {float(latest)} s"
             )
-        series.append((self._emitted, sample))
-        self._emitted += 1
+        self._latest[series] = sample.t
+        self._samples[sample.name].append(sample)
 
     def query(
         self,
@@ -49,16 +48,16 @@ class InMemoryMetricSink:
         end: VirtualTime | None = None,
     ) -> tuple[MetricSample, ...]:
         spec = self._spec(name)
-        wanted = dict(labels or {})
+        wanted = parse_labels(labels or {})
         unknown = set(wanted) - set(spec.labels)
         if unknown:
             raise ValueError(f"{name} has no label {sorted(unknown)}")
         found = [
-            (sample.t, order, sample)
-            for key, series in self._series[name].items()
-            if all((label, value) in key for label, value in wanted.items())
-            for order, sample in series
-            if (start is None or sample.t >= start) and (end is None or sample.t < end)
+            sample
+            for sample in self._samples[name]
+            if all(sample.labels[label] == value for label, value in wanted.items())
+            and (start is None or sample.t >= start)
+            and (end is None or sample.t < end)
         ]
-        found.sort(key=lambda item: (item[0], item[1]))
-        return tuple(sample for _, _, sample in found)
+        # Emitted in order; a stable sort keeps that order at equal times.
+        return tuple(sorted(found, key=lambda sample: sample.t))

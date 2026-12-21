@@ -22,9 +22,14 @@ class VirtualTime(float):
     def __new__(cls, seconds: float) -> Self:
         if isinstance(seconds, bool) or not isinstance(seconds, int | float):  # pyright: ignore[reportUnnecessaryIsInstance]
             raise ValueError(f"not a virtual time: {seconds!r}")
-        if not math.isfinite(seconds) or seconds < 0:
+        try:
+            as_float = float(seconds)
+        except OverflowError:  # an int too large for a float
+            as_float = math.inf
+        if not math.isfinite(as_float) or as_float < 0:
             raise ValueError(f"a virtual time is finite and non-negative, not {seconds!r}")
-        return super().__new__(cls, seconds)
+        # + 0.0 turns -0.0 into 0.0, so equal times write the same JSON (NFR-1).
+        return super().__new__(cls, as_float + 0.0)
 
     def __repr__(self) -> str:
         return f"VirtualTime({float(self)!r})"

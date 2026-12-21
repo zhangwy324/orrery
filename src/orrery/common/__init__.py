@@ -56,6 +56,7 @@ from orrery.common.contracts import (
     check_performance_model,
     check_round_trip,
     fixtures,
+    parse_labels,
     standard_metrics,
 )
 from orrery.common.core import (
@@ -156,5 +157,6 @@ __all__ = [
     "convert",
     "fixtures",
     "load_config",
+    "parse_labels",
     "standard_metrics",
 ]

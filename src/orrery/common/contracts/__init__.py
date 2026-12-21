@@ -45,6 +45,7 @@ from orrery.common.contracts.metrics import (
     MetricSample,
     MetricSink,
     MetricSpec,
+    parse_labels,
 )
 from orrery.common.contracts.preset import Preset
 from orrery.common.contracts.runrecord import RunRecord, SoftwareVersions
@@ -117,5 +118,6 @@ __all__ = [
     "check_performance_model",
     "check_round_trip",
     "fixtures",
+    "parse_labels",
     "standard_metrics",
 ]
