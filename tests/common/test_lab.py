@@ -968,13 +968,13 @@ class _IgnoresAPendingCancel(FakeLab):
 
 
 class _ForgetsACancelledEnd(FakeLab):
-    """Drops the end of the first job cancelled once it started from its events, once a
-    later job is submitted."""
+    """Forgets the first cancelled running job's end once a later job is submitted."""
 
     def events(self, since: int = 0) -> tuple[LabEvent, ...]:
         super().events(since)  # its refusals
         events = super().events()
         cancelled = min(_cancelled_running(events), default=None)
+        # With none cancelled, nothing is dropped whatever ``later`` is.
         later = any(isinstance(e, JobSubmitted) and e.job_id > (cancelled or 0) for e in events)
         shown = [
             e for e in events if not (later and isinstance(e, JobEnded) and e.job_id == cancelled)
