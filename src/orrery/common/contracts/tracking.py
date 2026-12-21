@@ -13,7 +13,6 @@ and box 4 stamps their virtual time and logs them.
 """
 
 from collections.abc import Mapping
-from pathlib import PurePosixPath
 from typing import Protocol, Self
 
 from pydantic import Field, model_validator
@@ -43,13 +42,9 @@ class ArtifactRef(Contract):
 
     @model_validator(mode="after")
     def _inside(self) -> Self:
+        # A leading "/" makes an empty first part, so absolute paths are refused too.
         parts = self.path.split("/")
-        if (
-            "\\" in self.path
-            or ":" in self.path
-            or PurePosixPath(self.path).is_absolute()
-            or any(part in ("", ".", "..") for part in parts)
-        ):
+        if "\\" in self.path or ":" in self.path or any(part in ("", ".", "..") for part in parts):
             raise ValueError(f"artifact path {self.path!r} is not a relative path inside the run")
         return self
 
