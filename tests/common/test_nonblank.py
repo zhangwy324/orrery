@@ -185,19 +185,49 @@ def test_optional_versions_may_still_be_absent() -> None:
 _ONE = Value(magnitude=1.0, unit=Unit.S, provenance=Provenance.MODELED)
 
 
+def _located_messages(error: ValidationError) -> list[tuple[tuple[int | str, ...], str]]:
+    return [(e["loc"], e["msg"]) for e in error.errors()]
+
+
 @pytest.mark.parametrize("blank", _BLANKS, ids=ascii)
-def test_a_derivation_refuses_a_blank_input_name(blank: str) -> None:
-    with pytest.raises(ValidationError, match=r"inputs\n.*input name .* is blank"):
+def test_a_derivation_refuses_a_blank_input_name_at_its_key(blank: str) -> None:
+    with pytest.raises(ValidationError) as caught:
         Derivation(formula="x", inputs=FrozenMap({"x": _ONE, blank: _ONE}))
+    assert _located_messages(caught.value) == [
+        (("inputs", blank, "[key]"), f"input name {blank!r} is blank")
+    ]
 
 
 @pytest.mark.parametrize("blank", _BLANKS, ids=ascii)
-def test_a_derivation_refuses_a_blank_input_name_when_read(blank: str) -> None:
+def test_a_derivation_refuses_a_blank_input_name_at_its_key_when_read(blank: str) -> None:
     one: JsonValue = _ONE.model_dump(mode="json")
     Derivation.from_json_data({"formula": "x", "inputs": {"x": one}})  # valid as it stands
     with pytest.raises(ValidationError) as caught:
         Derivation.from_json_data({"formula": "x", "inputs": {"x": one, blank: one}})
-    assert [error["loc"] for error in caught.value.errors()] == [("inputs",)]
+    assert _located_messages(caught.value) == [
+        (("inputs", blank, "[key]"), f"input name {blank!r} is blank")
+    ]
+
+
+def test_a_derivation_reports_every_blank_input_name_at_its_own_key() -> None:
+    inputs = FrozenMap({"x": _ONE, "": _ONE, " ": _ONE, "y": _ONE, "\t": _ONE})
+    with pytest.raises(ValidationError) as caught:
+        Derivation(formula="x + y", inputs=inputs)
+    assert _located_messages(caught.value) == [
+        (("inputs", blank, "[key]"), f"input name {blank!r} is blank")
+        for blank in ("", "\t", " ")  # in the map's sorted order
+    ]
+
+
+def test_a_blank_input_name_in_a_nested_derivation_is_located_through_the_value() -> None:
+    one: dict[str, JsonValue] = _ONE.model_dump(mode="json")
+    inner: JsonValue = {"formula": "z", "inputs": {" ": one}}
+    outer: JsonValue = {"formula": "x", "inputs": {"x": {**one, "derivation": inner}}}
+    with pytest.raises(ValidationError) as caught:
+        Derivation.from_json_data(outer)
+    assert _located_messages(caught.value) == [
+        (("inputs", "x", "derivation", "inputs", " ", "[key]"), "input name ' ' is blank")
+    ]
 
 
 def test_a_derivation_keeps_an_input_name_with_surrounding_whitespace() -> None:
