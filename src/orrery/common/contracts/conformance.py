@@ -639,7 +639,9 @@ def _check_evals(runner: Runner, lab: LabDir, end: CheckpointRef) -> None:
         ("eval steps past its end", lambda: handle.step(job.steps + 1)),
     ):
         _refuses(what, call, state, who=who)
-    reports = cast(object, handle.step(job.steps - 1) + handle.step(1))
+    most = handle.step(job.steps - 1)
+    _refuses("a result one step before the eval is done", handle.result, state, who=who)
+    reports = cast(object, most + handle.step(1))
     if not isinstance(reports, tuple) or len(cast(tuple[object, ...], reports)) != job.steps:
         raise AssertionError(f"a runner does not report {job.steps} eval steps as tuples")
     for step, report in enumerate(cast(tuple[object, ...], reports), start=1):
@@ -665,6 +667,7 @@ def _check_evals(runner: Runner, lab: LabDir, end: CheckpointRef) -> None:
     again.step(1)
     again.kill()
     _refuses("the result of an eval killed part way", again.result, files, who=who)
+    _refuses("an eval step once killed part way", lambda: again.step(1), files, who=who)
 
 
 def check_runner(make_runner: Callable[[LabDir], Runner]) -> None:
