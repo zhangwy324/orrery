@@ -2,7 +2,13 @@
 
 from orrery.common.contracts import fixtures
 from orrery.common.contracts.conformance import check_performance_model, check_round_trip
-from orrery.common.contracts.cost import PerformanceModel, RunEstimate, StepCost
+from orrery.common.contracts.cost import (
+    MemoryReport,
+    PerformanceModel,
+    RunEstimate,
+    StageMemory,
+    StepCost,
+)
 from orrery.common.contracts.fake import FakePerformanceModel
 from orrery.common.contracts.hardware import (
     AcceleratorSpec,
@@ -58,6 +64,7 @@ __all__ = [
     "HuggingFaceModel",
     "KnobRole",
     "LinkSpec",
+    "MemoryReport",
     "ModelSpec",
     "NetworkTier",
     "NodeSpec",
@@ -73,6 +80,7 @@ __all__ = [
     "RunRecord",
     "ScalingKnob",
     "SoftwareVersions",
+    "StageMemory",
     "StepCost",
     "StorageSpec",
     "check_performance_model",

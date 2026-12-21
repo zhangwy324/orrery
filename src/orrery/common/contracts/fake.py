@@ -2,8 +2,10 @@
 
 It sizes a model from its config, prices a step at about 6 FLOP per active parameter per
 token at a fixed fraction of peak, and adds communication, bubble and optimizer time by
-rules of thumb. Every derivation says "fake". Boxes build and test against it until box 2's
-real model replaces it behind the same ``PerformanceModel`` protocol.
+rules of thumb. Memory is mixed-precision Adam's bytes per parameter, sharded by the plan,
+plus activations per micro-batch in flight. Every derivation says "fake". Boxes build and
+test against it until box 2's real model replaces it behind the same ``PerformanceModel``
+protocol.
 """
 
 import math
@@ -11,7 +13,7 @@ from dataclasses import dataclass
 
 from pydantic import JsonValue
 
-from orrery.common.contracts.cost import RunEstimate, StepCost
+from orrery.common.contracts.cost import MemoryReport, RunEstimate, StageMemory, StepCost
 from orrery.common.contracts.hardware import ClusterSpec, Placement
 from orrery.common.contracts.host import Calibration
 from orrery.common.contracts.workload import (
@@ -20,6 +22,7 @@ from orrery.common.contracts.workload import (
     KnobRole,
     ModelSpec,
     ParallelPlan,
+    Recompute,
 )
 from orrery.common.core import Derivation, Dimension, FrozenMap, Provenance, Unit, Value, convert
 
@@ -34,10 +37,34 @@ _OPTIMIZER_BYTES_PER_PARAM = 16
 """Adam in mixed precision reads and writes about 16 bytes per parameter it updates."""
 
 
+_PARAMETER_BYTES = 2
+_GRADIENT_BYTES = 2
+_OPTIMIZER_STATE_BYTES = 12
+"""Mixed-precision Adam: BF16 weights and gradients; FP32 master weights and two moments."""
+_ACTIVATION_BYTES = {None: 34, Recompute.SELECTIVE: 18, Recompute.FULL: 2}
+"""Activation bytes kept per token per hidden unit per layer, by recomputation (after
+Korthikanti et al., 2022, "Reducing Activation Recomputation in Large Transformer Models")."""
+_UNSPLIT_ACTIVATIONS = 0.3
+"""The share of a layer's activations tensor parallelism does not split without sequence
+parallelism (norms, dropout, residuals)."""
+_WORKSPACE_SHARE = 0.05
+"""Temporary buffers and fragmentation, as a share of the rest of a stage's memory."""
+_RUNTIME_RESERVE = 0.05
+"""The share of an accelerator's memory the runtime (CUDA context, NCCL buffers) keeps."""
+
+
 @dataclass(frozen=True)
 class _Shape:
     parameters: float
     active_parameters: float
+    width: int
+    depth: int
+    embedding: float
+    """One of the input embedding and the output head."""
+    dense_per_layer: float
+    """Parameters each layer holds once (attention, and a dense model's MLP)."""
+    experts_per_layer: float
+    """Expert MLP parameters per layer, all experts, which expert parallelism splits."""
 
 
 def _int(config: dict[str, JsonValue], key: str, default: int | None = None) -> int:
@@ -52,10 +79,16 @@ def _shape(
 ) -> _Shape:
     attention = 2 * width * width + 2 * width * width * kv
     mlp = 3 * width * ffn
-    embeddings = 2 * vocab * width
+    embedding = vocab * width
+    moe = experts > 1
     return _Shape(
-        parameters=depth * (attention + experts * mlp) + embeddings,
-        active_parameters=depth * (attention + active * mlp) + embeddings,
+        parameters=depth * (attention + experts * mlp) + 2 * embedding,
+        active_parameters=depth * (attention + active * mlp) + 2 * embedding,
+        width=width,
+        depth=depth,
+        embedding=embedding,
+        dense_per_layer=attention + (0 if moe else mlp),
+        experts_per_layer=experts * mlp if moe else 0,
     )
 
 
@@ -98,6 +131,18 @@ def _size(model: ModelSpec) -> _Shape:
         active=experts,
         kv=1.0,
     )
+
+
+def _held(dense: float, experts: float, plan: ParallelPlan, zero_stage: int) -> float:
+    """Parameters' worth of a state one accelerator holds: all of it, or its ZeRO shard.
+
+    ZeRO stage 1 shards optimizer state, 2 gradients too, 3 parameters too, over the ranks
+    holding the same parameters: DP x CP for dense ones, a factor EP fewer for experts.
+    """
+    if plan.zero_stage < zero_stage:
+        return dense + experts
+    replicas = plan.data_parallel_size * plan.context_parallel_size
+    return dense / replicas + experts / max(1, replicas // plan.expert_model_parallel_size)
 
 
 def _step_flop(shape: _Shape, plan: ParallelPlan) -> float:
@@ -284,3 +329,77 @@ class FakePerformanceModel:
                 time=time,
             ),
         )
+
+    def memory(self, model: ModelSpec, plan: ParallelPlan, cluster: ClusterSpec) -> MemoryReport:
+        shape = _size(model)
+        tp = plan.tensor_model_parallel_size
+        pp = plan.pipeline_model_parallel_size
+        ep = plan.expert_model_parallel_size
+        layers = shape.depth / pp
+        tokens = plan.micro_batch_size * plan.seq_length / plan.context_parallel_size
+        split = 1 / tp
+        if tp > 1 and not plan.sequence_parallel:
+            split = _UNSPLIT_ACTIVATIONS + (1 - _UNSPLIT_ACTIVATIONS) / tp
+        per_layer = tokens * shape.width * _ACTIVATION_BYTES[plan.recompute_granularity] * split
+        microbatches = plan.gradient_accumulation_steps
+        stages: list[StageMemory] = []
+        for stage in range(pp):
+            embeddings = (stage == 0) + (stage == pp - 1)
+            dense = (layers * shape.dense_per_layer + embeddings * shape.embedding) / tp
+            experts = layers * shape.experts_per_layer / (tp * ep)
+            in_flight = min(pp - stage, microbatches)
+            parameters = _modeled(
+                _PARAMETER_BYTES * _held(dense, experts, plan, 3),
+                Unit.B,
+                "2 bytes * parameters held",
+            )
+            gradients = _modeled(
+                _GRADIENT_BYTES * _held(dense, experts, plan, 2), Unit.B, "2 bytes * gradients held"
+            )
+            optimizer_state = _modeled(
+                _OPTIMIZER_STATE_BYTES * _held(dense, experts, plan, 1),
+                Unit.B,
+                "12 bytes * optimizer state held",
+            )
+            activations = _modeled(
+                per_layer * layers * in_flight,
+                Unit.B,
+                "bytes per layer * layers * micro-batches in flight",
+            )
+            rest = (parameters, gradients, optimizer_state, activations)
+            rest_bytes = math.fsum(v.magnitude for v in rest)
+            workspace = _modeled(
+                _WORKSPACE_SHARE * rest_bytes, Unit.B, f"{_WORKSPACE_SHARE} * the rest"
+            )
+            total = _modeled_from(
+                rest_bytes + workspace.magnitude,
+                Unit.B,
+                "parameters + gradients + optimizer_state + activations + workspace",
+                {
+                    "parameters": parameters,
+                    "gradients": gradients,
+                    "optimizer_state": optimizer_state,
+                    "activations": activations,
+                    "workspace": workspace,
+                },
+            )
+            stages.append(
+                StageMemory(
+                    stage=stage,
+                    parameters=parameters,
+                    gradients=gradients,
+                    optimizer_state=optimizer_state,
+                    activations=activations,
+                    workspace=workspace,
+                    total=total,
+                )
+            )
+        memory = cluster.node.accelerator.memory
+        capacity = _modeled(
+            (1 - _RUNTIME_RESERVE) * convert(memory.magnitude, memory.unit, Unit.B),
+            Unit.B,
+            f"(1 - {_RUNTIME_RESERVE}) * memory",
+            exact=True,
+            memory=memory,
+        )
+        return MemoryReport(stages=tuple(stages), capacity=capacity)

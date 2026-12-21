@@ -9,6 +9,7 @@ from orrery.common import (
     ClusterSpec,
     Contract,
     FakePerformanceModel,
+    MemoryReport,
     ModelSpec,
     ParallelPlan,
     PerformanceModel,
@@ -205,6 +206,37 @@ class _Measured(FakePerformanceModel):
         )
 
 
+class _MemoryEdit(FakePerformanceModel):
+    """The fake's memory report, changed by ``edit``."""
+
+    def edit(self, report: MemoryReport) -> MemoryReport:
+        raise NotImplementedError
+
+    def memory(self, model: ModelSpec, plan: ParallelPlan, cluster: ClusterSpec) -> MemoryReport:
+        return self.edit(super().memory(model, plan, cluster))
+
+
+class _OneStage(_MemoryEdit):
+    def edit(self, report: MemoryReport) -> MemoryReport:
+        return MemoryReport(stages=report.stages[:1], capacity=report.capacity)
+
+
+class _Roomy(_MemoryEdit):
+    def edit(self, report: MemoryReport) -> MemoryReport:
+        return report.model_copy(update={"capacity": _modeled(report.capacity, 1e15)})
+
+
+class _UnsettledMemory(_MemoryEdit):
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def edit(self, report: MemoryReport) -> MemoryReport:
+        self.calls += 1
+        if self.calls % 2:
+            return report
+        return report.model_copy(update={"capacity": _modeled(report.capacity, 1.0)})
+
+
 class _Flat(FakePerformanceModel):
     """Every run is one step, however many tokens."""
 
@@ -231,6 +263,9 @@ class _Flat(FakePerformanceModel):
         (_ExtraStep(), "steps of"),
         (_CheapHours(), "not its time times"),
         (_Flat(), "steps of"),
+        (_OneStage(), "has 1 stages, not the plan's 4"),
+        (_Roomy(), "more than the accelerator's memory"),
+        (_UnsettledMemory(), "different reports for equal inputs"),
     ],
 )
 def test_a_performance_model_that_breaks_its_contract_fails_conformance(
