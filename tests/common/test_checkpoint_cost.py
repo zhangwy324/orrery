@@ -130,3 +130,9 @@ def test_checkpoint_times_carry_the_fakes_band_and_their_inputs() -> None:
     assert set(cost.save.derivation.inputs) == {"size", "storage_write_bandwidth"}
     assert cost.load.derivation is not None
     assert set(cost.load.derivation.inputs) == {"size", "storage_read_bandwidth"}
+
+
+def test_a_checkpoint_holds_every_expert() -> None:
+    size = _checkpoint(model=fixtures.moe_model()).size.to(Unit.B).magnitude
+    # Mixtral-8x7B: 46.7B parameters in all, 12.9B active per token (2 of 8 experts).
+    assert size == pytest.approx(14 * 46.7e9, rel=1e-2)

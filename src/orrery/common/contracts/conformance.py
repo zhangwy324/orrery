@@ -171,6 +171,7 @@ def check_performance_model(model: PerformanceModel) -> None:
             ("loaded", cost.load, storage.read_bandwidth),
         ):
             fastest = size / bandwidth.to(Unit.B_PER_S).magnitude
+            # SUM_TOLERANCE serves here as the float rounding allowed on a bound.
             if time.to(Unit.S).magnitude < fastest * (1 - SUM_TOLERANCE):
                 raise AssertionError(
                     f"a checkpoint is {what} faster than the storage's bandwidth allows"

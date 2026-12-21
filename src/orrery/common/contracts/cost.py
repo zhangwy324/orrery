@@ -184,7 +184,7 @@ class CheckpointCost(Contract):
     """Writing one training checkpoint to the cluster's storage, and reading it back (T9-D8).
 
     ``size`` is the whole checkpoint, every rank's share together; ``save`` is the time
-    training stalls while it is written; ``load`` the time a restart spends reading it.
+    training stalls while it is written; ``load`` the time a restart from it spends reading it.
     Asynchronous checkpointing, which stalls training less, comes later.
     """
 
@@ -236,5 +236,5 @@ class PerformanceModel(Protocol):
     def checkpoint(
         self, model: ModelSpec, plan: ParallelPlan, cluster: ClusterSpec
     ) -> CheckpointCost:
-        """Saving a checkpoint of ``model`` trained under ``plan`` to ``cluster``'s storage."""
+        """Saving and loading a checkpoint of ``model``, trained under ``plan``, on ``cluster``."""
         ...

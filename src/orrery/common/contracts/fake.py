@@ -375,14 +375,19 @@ class FakePerformanceModel:
                 _PARAMETER_BYTES * _held(dense, experts, plan, 3),
                 Unit.B,
                 "2 bytes * parameters held",
+                exact=True,
             )
             gradients = _modeled(
-                _GRADIENT_BYTES * _held(dense, experts, plan, 2), Unit.B, "2 bytes * gradients held"
+                _GRADIENT_BYTES * _held(dense, experts, plan, 2),
+                Unit.B,
+                "2 bytes * gradients held",
+                exact=True,
             )
             optimizer_state = _modeled(
                 _OPTIMIZER_STATE_BYTES * _held(dense, experts, plan, 1),
                 Unit.B,
                 "12 bytes * optimizer state held",
+                exact=True,
             )
             activations = _modeled(
                 per_layer * layers * in_flight,
@@ -430,8 +435,9 @@ class FakePerformanceModel:
     def checkpoint(
         self, model: ModelSpec, plan: ParallelPlan, cluster: ClusterSpec
     ) -> CheckpointCost:
-        # Every rank writes its shard at once, so the storage's aggregate bandwidth bounds
-        # it; the plan only decides who writes what, so the fake does not read it.
+        # Every rank writes its shard at once at the storage's aggregate bandwidth. A
+        # simplification box 2 should not copy: the fake does not read the plan, so a
+        # one-node job writes as fast as the whole fleet, where its nodes' links bound it.
         size = _modeled(
             _CHECKPOINT_BYTES * _size(model).parameters,
             Unit.B,
