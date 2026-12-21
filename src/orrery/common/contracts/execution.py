@@ -11,7 +11,8 @@ from a checkpoint (T11-D7). After a relaunch box 4 logs only steps past the late
 logged, so a tracked run keeps one curve (T11-D8).
 
 An ``EvalJob`` evaluates a saved checkpoint the same way, batch by batch, and its handle
-gives an ``EvalResult`` once done (T11-D10, GAP-2).
+gives an ``EvalResult`` once done (T11-D10, GAP-2). A ``ServingJob`` runs the real engine
+on a checkpoint; box 4 sends it requests one at a time and gets Measured timings back.
 
 Every refusal by a handle or a runner is a ``ValueError`` that changes nothing.
 """
@@ -22,8 +23,23 @@ from typing import Annotated, ClassVar, Literal, Protocol, Self, overload
 
 from pydantic import Field, field_validator, model_validator
 
-from orrery.common.contracts.workload import HfDatasetId, HfModelId, ModelSpec, ParallelPlan
-from orrery.common.core import Contract, FrozenMap, LabDir, NonBlank, Provenance, RunId, Value
+from orrery.common.contracts.workload import (
+    HfDatasetId,
+    HfModelId,
+    ModelSpec,
+    ParallelPlan,
+    ServingLayout,
+)
+from orrery.common.core import (
+    Contract,
+    Dimension,
+    FrozenMap,
+    LabDir,
+    NonBlank,
+    Provenance,
+    RunId,
+    Value,
+)
 
 
 class DatasetSource(Contract):
@@ -161,8 +177,98 @@ class EvalJob(Contract):
         return self
 
 
-RealJob = Annotated[TrainingJob | EvalJob, Field(discriminator="kind")]
-"""The proxy side of a resolved job (T11-D1), told apart by ``kind``; serving jobs join it."""
+class ServingJob(Contract):
+    """A proxy serving a saved checkpoint through the real engine (FR-SV-1, T11-D11).
+
+    ``run_id`` is the serving run's own; ``checkpoint`` another run's, with the ``model`` and
+    ``tokenizer`` it was trained with. ``layout`` is a one-device ``ServingLayout``, its
+    precisions the weights' and KV cache's (FR-SV-4); ``max_model_len`` (prompt and output
+    tokens of one request) and ``max_num_seqs`` (sequences batched at once) are vLLM's
+    engine limits, set by box 4 as box 3 makes no sizing choice (T1-D7). ``seed`` seeds
+    sampling for requests that give none.
+    """
+
+    __hash__: ClassVar[None]  # for pyright: a model's config is a JSON payload (T21-D3)
+
+    kind: Literal["serving"] = "serving"
+    run_id: RunId
+    model: ModelSpec
+    tokenizer: HfModelId
+    checkpoint: CheckpointRef
+    layout: ServingLayout
+    max_model_len: int = Field(ge=1)
+    max_num_seqs: int = Field(ge=1)
+    seed: int
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        if self.layout.accelerators != 1:
+            raise ValueError(f"a real job runs on one device, not {self.layout.accelerators}")
+        if self.checkpoint.run_id == self.run_id:
+            raise ValueError(f"a serving run {self.run_id} serves another run's checkpoint")
+        return self
+
+
+RealJob = Annotated[TrainingJob | EvalJob | ServingJob, Field(discriminator="kind")]
+"""The proxy side of a resolved job (T11-D1), told apart by ``kind``."""
+
+
+class ServingRequest(Contract):
+    """One completion request: a text prompt and OpenAI-style sampling (T11-D11).
+
+    ``prompt`` is text, not empty (whitespace is text); ``max_tokens`` at least 1;
+    ``temperature`` finite and at least 0 (0 is greedy), default 1 as OpenAI's; ``seed``
+    None to use the job's.
+    """
+
+    prompt: str = Field(min_length=1)
+    max_tokens: int = Field(ge=1)
+    temperature: float = Field(default=1.0, ge=0, allow_inf_nan=False)
+    seed: int | None = None
+
+
+class FinishReason(StrEnum):
+    """Why a completion ended, as OpenAI names it: a stop token, or ``max_tokens`` reached."""
+
+    STOP = "stop"
+    LENGTH = "length"
+
+
+class RequestResult(Contract):
+    """What the engine returned for one request, at proxy scale (§7.1 step 5, T11-D11).
+
+    ``text`` is the completion; token counts are by the job's tokenizer, and the cached
+    prompt tokens are those read from the prefix cache (at most the prompt's). ``ttft``
+    (time to first token) and ``tpot`` (mean time per output token after the first) are
+    Measured times on the host; ``tpot`` is None when fewer than 2 tokens came out.
+    """
+
+    text: str
+    finish_reason: FinishReason
+    prompt_tokens: int = Field(ge=1)
+    cached_prompt_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
+    ttft: Value
+    tpot: Value | None
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        if self.cached_prompt_tokens > self.prompt_tokens:
+            raise ValueError(
+                f"{self.cached_prompt_tokens} cached tokens of a {self.prompt_tokens}-token prompt"
+            )
+        if (self.tpot is None) != (self.output_tokens < 2):
+            raise ValueError(
+                f"tpot is given only for 2 or more output tokens, not {self.output_tokens}"
+            )
+        for name, value in (("ttft", self.ttft), ("tpot", self.tpot)):
+            if value is None:
+                continue
+            if value.provenance is not Provenance.MEASURED:
+                raise ValueError(f"{name} is {value.provenance.name.title()}, not Measured")
+            if value.unit.dimension is not Dimension.TIME:
+                raise ValueError(f"{name} is in {value.unit.value}, not a time")
+        return self
 
 
 def _measured_values(values: FrozenMap[Value], what: str) -> FrozenMap[Value]:
@@ -313,6 +419,36 @@ class EvalHandle(Protocol):
         ...
 
 
+class ServingHandle(Protocol):
+    """A running engine, as ``Runner.launch`` returns it for a ``ServingJob`` (T11-D9).
+
+    It serves until killed: it has no steps and no end, and is launched again if killed.
+    """
+
+    @property
+    def job(self) -> ServingJob:
+        """The serving job the handle runs."""
+        ...
+
+    @property
+    def alive(self) -> bool:
+        """True until ``kill``."""
+        ...
+
+    def submit_request(self, request: ServingRequest) -> RequestResult:
+        """Serve ``request`` and return its result, blocking until it is done (T11-D11).
+
+        Refused once killed, and for a request whose prompt and ``max_tokens`` together pass
+        the job's ``max_model_len``, as vLLM's API refuses it. Requests served one after
+        another share the prefix cache: a prompt repeated is read from it in part.
+        """
+        ...
+
+    def kill(self) -> None:
+        """Stop the engine at once; again does nothing."""
+        ...
+
+
 class Runner(Protocol):
     """Starts real jobs: box 3 provides it, ``FakeRunner`` is the fake. Checked by ``check_runner``.
 
@@ -324,11 +460,15 @@ class Runner(Protocol):
     def launch(self, job: TrainingJob) -> TrainingHandle: ...
     @overload
     def launch(self, job: EvalJob) -> EvalHandle: ...
-    def launch(self, job: TrainingJob | EvalJob) -> TrainingHandle | EvalHandle:
+    @overload
+    def launch(self, job: ServingJob) -> ServingHandle: ...
+    def launch(
+        self, job: TrainingJob | EvalJob | ServingJob
+    ) -> TrainingHandle | EvalHandle | ServingHandle:
         """Start ``job`` from its first step. Refused while a live handle runs its run ID.
 
-        An eval is refused for a checkpoint not saved in the lab directory, or saved by a
-        job of another model or tokenizer.
+        An eval or serving job is refused for a checkpoint not saved in the lab directory, or
+        saved by a job of another model or tokenizer.
         """
         ...
 

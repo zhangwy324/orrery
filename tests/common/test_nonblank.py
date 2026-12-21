@@ -81,6 +81,8 @@ _NOT_NAMES = {
     ("SoftwareVersions", "python"),
     ("SoftwareVersions", "platform"),
     ("SoftwareVersions", "packages"),  # package names to their versions
+    ("ServingRequest", "prompt"),  # text sent to the engine: whitespace is text
+    ("RequestResult", "text"),  # text the engine returned, possibly empty
 }
 
 _BLANKS = ["", " ", "\t\n", "\u00a0", "\u3000", "\u0085", "\u2028 \u2029"]

@@ -11,6 +11,7 @@ from orrery.common import (
     EvalJob,
     EvalResult,
     FakeRunner,
+    FinishReason,
     FrozenMap,
     HfDatasetId,
     Hyperparameters,
@@ -19,8 +20,12 @@ from orrery.common import (
     ParallelPlan,
     Provenance,
     RealJob,
+    RequestResult,
     RunId,
     Runner,
+    ServingJob,
+    ServingLayout,
+    ServingRequest,
     StepReport,
     TrainingHandle,
     TrainingJob,
@@ -78,12 +83,15 @@ def test_execution_fixtures_round_trip() -> None:
 
 
 def test_a_real_job_is_told_apart_by_kind() -> None:
-    real: TypeAdapter[TrainingJob | EvalJob] = TypeAdapter(RealJob)
-    training, evaluation = fixtures.tiny_dense_training_job(), fixtures.tiny_dense_eval_job()
-    assert real.validate_json(training.model_dump_json()) == training
-    assert real.validate_json(evaluation.model_dump_json()) == evaluation
+    real: TypeAdapter[TrainingJob | EvalJob | ServingJob] = TypeAdapter(RealJob)
+    for job in (
+        fixtures.tiny_dense_training_job(),
+        fixtures.tiny_dense_eval_job(),
+        fixtures.tiny_dense_serving_job(),
+    ):
+        assert real.validate_json(job.model_dump_json()) == job
     with pytest.raises(ValidationError):
-        real.validate_json('{"kind": "serving"}')
+        real.validate_json('{"kind": "data"}')
 
 
 def test_a_training_job_runs_on_one_device() -> None:
@@ -311,3 +319,105 @@ def test_the_fake_eval_records_each_dataset_in_order(tmp_path: Path) -> None:
     handle = runner.launch(_eval(datasets=sources))
     handle.step(4)
     assert tuple(r.source for r in handle.result().data) == sources
+
+
+def _serving(**changes: Any) -> ServingJob:
+    return ServingJob.model_validate({**dict(fixtures.tiny_dense_serving_job()), **changes})
+
+
+def _seconds(magnitude: float, provenance: Provenance = Provenance.MEASURED) -> Value:
+    return Value(magnitude=magnitude, unit=Unit.MS, provenance=provenance)
+
+
+def _request_result(**changes: Any) -> RequestResult:
+    fields = {
+        "text": "w0 w1",
+        "finish_reason": FinishReason.LENGTH,
+        "prompt_tokens": 10,
+        "cached_prompt_tokens": 9,
+        "output_tokens": 2,
+        "ttft": _seconds(3.0),
+        "tpot": _seconds(4.0),
+    }
+    return RequestResult.model_validate({**fields, **changes})
+
+
+def test_serving_fixtures_round_trip() -> None:
+    for contract in (
+        fixtures.tiny_dense_serving_job(),
+        fixtures.serving_request(),
+        _request_result(),
+    ):
+        check_round_trip(contract)
+
+
+def test_a_serving_job_runs_on_one_device_and_serves_another_runs_checkpoint() -> None:
+    with pytest.raises(ValidationError, match="one device, not 2"):
+        _serving(layout=ServingLayout(tensor_parallel_size=2))
+    with pytest.raises(ValidationError, match="serves another run's checkpoint"):
+        _serving(run_id=RunId("run-1"))
+    for limits in ({"max_model_len": 0}, {"max_num_seqs": 0}, {"max_num_seqs": True}):
+        with pytest.raises(ValidationError):
+            _serving(**limits)
+
+
+def test_a_serving_request_refuses_invalid_sampling() -> None:
+    for fields in (
+        {"prompt": "", "max_tokens": 1},
+        {"prompt": "x", "max_tokens": 0},
+        {"prompt": "x", "max_tokens": 1, "temperature": -0.1},
+        {"prompt": "x", "max_tokens": 1, "temperature": float("nan")},
+        {"prompt": "x", "max_tokens": "1"},
+    ):
+        with pytest.raises(ValidationError):
+            ServingRequest.model_validate(fields)
+    request = ServingRequest(prompt=" ", max_tokens=1)  # whitespace is text
+    assert (request.temperature, request.seed) == (1.0, None)
+
+
+def test_a_request_result_keeps_its_counts_and_timings_consistent() -> None:
+    with pytest.raises(ValidationError, match="11 cached tokens of a 10-token prompt"):
+        _request_result(cached_prompt_tokens=11)
+    with pytest.raises(ValidationError, match="tpot is given only for 2 or more"):
+        _request_result(output_tokens=1)
+    with pytest.raises(ValidationError, match="tpot is given only for 2 or more"):
+        _request_result(tpot=None)
+    assert _request_result(output_tokens=1, tpot=None, text="w0").tpot is None
+    with pytest.raises(ValidationError, match="ttft is Modeled, not Measured"):
+        _request_result(ttft=_seconds(3.0, Provenance.MODELED))
+    with pytest.raises(ValidationError, match="tpot is in tokens, not a time"):
+        _request_result(tpot=Value(magnitude=1.0, unit=Unit.TOKENS, provenance=Provenance.MEASURED))
+
+
+def _serving_runner(tmp_path: Path) -> FakeRunner:
+    runner = FakeRunner(LabDir(tmp_path))
+    trained = runner.launch(fixtures.tiny_dense_training_job())
+    trained.step(10)
+    trained.save()
+    trained.kill()
+    return runner
+
+
+def test_the_fake_engine_caches_a_shared_prompt_start_but_never_the_last_token(
+    tmp_path: Path,
+) -> None:
+    engine = _serving_runner(tmp_path).launch(fixtures.tiny_dense_serving_job())
+    first = engine.submit_request(ServingRequest(prompt="a b c d", max_tokens=3))
+    assert (first.prompt_tokens, first.cached_prompt_tokens) == (4, 0)
+    shared = engine.submit_request(ServingRequest(prompt="a b x y z", max_tokens=3))
+    assert shared.cached_prompt_tokens == 2
+    same = engine.submit_request(ServingRequest(prompt="a b c d", max_tokens=3))
+    assert same.cached_prompt_tokens == 3
+    assert same.ttft.magnitude < first.ttft.magnitude
+    assert (same.output_tokens, same.text, same.finish_reason) == (
+        3,
+        "w0 w1 w2",
+        FinishReason.LENGTH,
+    )
+
+
+def test_the_fake_engine_refuses_a_request_past_max_model_len(tmp_path: Path) -> None:
+    engine = _serving_runner(tmp_path).launch(_serving(max_model_len=6))
+    assert engine.submit_request(ServingRequest(prompt="a b c", max_tokens=3)).output_tokens == 3
+    with pytest.raises(ValueError, match="pass the job's max_model_len of 6"):
+        engine.submit_request(ServingRequest(prompt="a b c", max_tokens=4))

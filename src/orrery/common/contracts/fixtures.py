@@ -24,6 +24,8 @@ from orrery.common.contracts.execution import (
     EvalResult,
     HfDatasetId,
     Hyperparameters,
+    ServingJob,
+    ServingRequest,
     TrainingJob,
 )
 from orrery.common.contracts.fake import FakePerformanceModel
@@ -628,4 +630,37 @@ def tiny_dense_eval_result() -> EvalResult:
             ),
             fineweb_edu_data_record(),
         ),
+    )
+
+
+def tiny_dense_serving_job() -> ServingJob:
+    """Run 4 serving the tiny dense training job's last checkpoint on one device: illustrative."""
+    trained = tiny_dense_training_job()
+    return ServingJob(
+        run_id=RunId("run-4"),
+        model=trained.model,
+        tokenizer=trained.tokenizer,
+        checkpoint=CheckpointRef(run_id=trained.run_id, step=trained.steps),
+        layout=ServingLayout(),
+        max_model_len=1024,
+        max_num_seqs=8,
+        seed=1234,
+    )
+
+
+def serving_request() -> ServingRequest:
+    """A greedy request for 16 tokens with a prompt of about 80 words, long enough that an
+    engine caching prefixes in blocks of 16 tokens reads part of it from cache when repeated.
+    """
+    return ServingRequest(
+        prompt=(
+            "You are a careful assistant for a small research lab. The lab trains compact "
+            "language models on a single desktop GPU and keeps a record of every run: the "
+            "data it read, the seed it used, the checkpoints it saved and the losses it "
+            "measured. A researcher asks you to explain, in two short sentences, why saving "
+            "checkpoints often matters when a long training job can be interrupted by a "
+            "hardware failure at any time. Answer plainly and do not use lists."
+        ),
+        max_tokens=16,
+        temperature=0.0,
     )
