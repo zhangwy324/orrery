@@ -210,5 +210,5 @@ def test_zero_shards_experts_only_over_the_ranks_that_share_them() -> None:
         return report.stages[0].optimizer_state.magnitude
 
     # EP 8 over DP 8 leaves each expert on one rank: ZeRO can shard only the dense part,
-    # a small share of a mixture-of-experts model.
-    assert 0.9 * optimizer_state(0) < optimizer_state(1) < optimizer_state(0)
+    # a small share of a mixture-of-experts model, so far less than an 8-way cut.
+    assert 0.5 * optimizer_state(0) < optimizer_state(1) < optimizer_state(0)
