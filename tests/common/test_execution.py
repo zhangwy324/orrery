@@ -2,7 +2,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import TypeAdapter, ValidationError
+from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from orrery.common import (
     CheckpointRef,
@@ -374,6 +374,16 @@ def test_a_serving_job_serves_no_longer_context_than_its_model_states() -> None:
 def test_a_serving_job_on_a_model_stating_no_context_takes_any_length() -> None:
     by_id = HuggingFaceModel.model_validate_json('{"model_id": "meta-llama/Meta-Llama-3-70B"}')
     assert _serving(model=by_id, max_model_len=10**6).max_model_len == 10**6
+
+
+def test_a_serving_job_on_a_model_with_rope_scaling_is_not_capped() -> None:
+    # vLLM stretches a context by its rope scaling, which the cap does not read.
+    config: JsonValue = {
+        "max_position_embeddings": 1024,
+        "rope_scaling": {"type": "yarn", "factor": 4.0},
+    }
+    model = HuggingFaceModel(config=config)
+    assert _serving(model=model, max_model_len=4096).max_model_len == 4096
 
 
 def test_a_serving_request_refuses_invalid_sampling() -> None:

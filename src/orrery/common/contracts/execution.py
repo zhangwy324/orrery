@@ -26,6 +26,7 @@ from pydantic import Field, field_validator, model_validator
 from orrery.common.contracts.workload import (
     HfDatasetId,
     HfModelId,
+    HuggingFaceModel,
     ModelSpec,
     ParallelPlan,
     ServingLayout,
@@ -188,8 +189,10 @@ class ServingJob(Contract):
     engine limits, set by box 4 as box 3 makes no sizing choice (T1-D7); ``max_model_len``
     is at most the model's context where the model states one (as ``Preset`` reads it:
     a Hugging Face config's ``max_position_embeddings``, or a factory config's value under
-    its context knob), as vLLM refuses a longer one. Requests come one at a time for now
-    (T11-D11), so ``max_num_seqs`` matters once they come concurrently.
+    its context knob), as vLLM refuses a longer one. That reads less than vLLM does, so it
+    refuses only what vLLM would: a config with ``rope_scaling``, which vLLM stretches the
+    context by, is not capped (T52-D3). Requests come one at a time for now (T11-D11), so
+    ``max_num_seqs`` matters once they come concurrently.
     ``seed`` seeds sampling for requests that give none.
     """
 
@@ -211,12 +214,20 @@ class ServingJob(Contract):
             raise ValueError(f"a real job runs on one device, not {self.layout.accelerators}")
         if self.checkpoint.run_id == self.run_id:
             raise ValueError(f"a serving run {self.run_id} serves another run's checkpoint")
-        context = max_context(self.model)
+        context = _serving_context(self.model)
         if context is not None and self.max_model_len > context:
             raise ValueError(
                 f"max_model_len {self.max_model_len} exceeds the model's context of {context}"
             )
         return self
+
+
+def _serving_context(model: ModelSpec) -> int | None:
+    """The model's context as vLLM would at least allow it, or None for no cap."""
+    if isinstance(model, HuggingFaceModel) and isinstance(model.config, dict):
+        if model.config.get("rope_scaling") is not None:
+            return None
+    return max_context(model)
 
 
 RealJob = Annotated[TrainingJob | EvalJob | ServingJob, Field(discriminator="kind")]

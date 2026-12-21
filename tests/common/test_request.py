@@ -777,7 +777,7 @@ _BROKEN: list[tuple[str, Resolver, str]] = [
     (
         "serving short of the model's context",
         _Broken(_on_checkpoint_job(fixtures.serving_job_request(), max_model_len=512)),
-        "max_model_len to 512, not the 1024 its model's context caps it at",
+        "max_model_len to 512, not 1024, its model's context",
     ),
     ("fidelity", _Broken(_on(fixtures.preset_training_request(), _sampled)), "runs at sampled"),
     ("dead-end nearest", _InfeasibleNearest(), "infeasible too"),
