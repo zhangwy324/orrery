@@ -60,6 +60,11 @@ def test_a_version_written_otherwise_is_refused(text: str) -> None:
         ModelVersionRef.parse(text)
 
 
+def test_a_version_that_is_not_text_is_refused() -> None:
+    with pytest.raises(ValueError, match="not a model version"):
+        ModelVersionRef.parse(4)  # pyright: ignore[reportArgumentType]
+
+
 @pytest.mark.parametrize("name", ["chat-model", "Llama-3.1-8B", "m", "a_b"])
 def test_a_model_name_is_a_portable_folder_name(name: str) -> None:
     assert ModelName(name) == name
@@ -157,7 +162,7 @@ def test_an_override_with_every_gate_passed_is_refused() -> None:
 
 @pytest.mark.parametrize("field", ["actor", "reason"])
 def test_a_move_says_who_and_why(field: str) -> None:
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match=field):
         _change(**{field: " "})
 
 
@@ -204,19 +209,20 @@ def test_a_versions_checkpoint_is_of_the_run_its_lineage_records() -> None:
         _version(checkpoint=CheckpointRef(run_id=RunId("run-2"), step=10))
 
 
-def test_a_version_is_not_its_own_parent() -> None:
+@pytest.mark.parametrize("parent", ["chat-model:v1", "chat-model:v2"])
+def test_a_versions_parent_of_its_own_name_is_an_earlier_version(parent: str) -> None:
     lineage = fixtures.tiny_dense_lineage()
-    own = Lineage.model_validate(
-        {**dict(lineage), "parent": ModelVersionRef.parse("chat-model:v1")}
-    )
-    with pytest.raises(ValidationError, match="its own parent"):
-        _version(lineage=own)
-    parent = Lineage.model_validate(
-        {**dict(lineage), "parent": ModelVersionRef.parse("chat-model:v1")}
-    )
-    assert _version(version=2, lineage=parent).lineage.parent == ModelVersionRef.parse(
-        "chat-model:v1"
-    )
+    later = Lineage.model_validate({**dict(lineage), "parent": ModelVersionRef.parse(parent)})
+    with pytest.raises(ValidationError, match="not an earlier version"):
+        _version(lineage=later)
+
+
+def test_a_versions_parent_may_be_an_earlier_version_or_another_models() -> None:
+    lineage = fixtures.tiny_dense_lineage()
+    for version, parent in ((2, "chat-model:v1"), (1, "base-model:v7")):
+        ref = ModelVersionRef.parse(parent)
+        parented = Lineage.model_validate({**dict(lineage), "parent": ref})
+        assert _version(version=version, lineage=parented).lineage.parent == ref
 
 
 def test_a_versions_gates_evaluated_its_own_checkpoint() -> None:

@@ -29,9 +29,9 @@ _MODEL_NAME = re.compile(r"[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9_-])?")
 class ModelName(str):
     """A registered model's name, ``"chat-model"``: ASCII letters, digits, ``.``, ``_``, ``-``.
 
-    It starts with a letter or digit and does not end with ``.``, so it names a folder on
-    every platform and ``"<name>:v<n>"`` reads back unambiguously. Anything else raises
-    ``ValueError``. In JSON it is a plain string.
+    It starts with a letter or digit and does not end with ``.``, so ``"<name>:v<n>"``
+    reads back unambiguously; case matters. Anything else raises ``ValueError``. In JSON it
+    is a plain string.
     """
 
     __slots__ = ()
@@ -62,7 +62,7 @@ class ModelVersionRef(Contract):
     @classmethod
     def parse(cls, text: str) -> Self:
         """Read ``"<name>:v<n>"``, as the CLI takes it; anything else raises ``ValueError``."""
-        match = _REF.fullmatch(text)
+        match = _REF.fullmatch(text) if isinstance(text, str) else None  # pyright: ignore[reportUnnecessaryIsInstance]
         if match is None:
             raise ValueError(f"not a model version: {text!r}; write it as <name>:v<n>")
         return cls(name=ModelName(match["name"]), version=int(match["version"]))
@@ -209,8 +209,9 @@ class ModelVersion(Contract):
                 f"the checkpoint is of {self.checkpoint.run_id}, the lineage's record of "
                 f"{self.lineage.record.run_id}"
             )
-        if self.lineage.parent == self.ref:
-            raise ValueError(f"{self.ref} cannot be its own parent")
+        parent = self.lineage.parent
+        if parent is not None and parent.name == self.name and parent.version >= self.version:
+            raise ValueError(f"{self.ref}'s parent {parent} is not an earlier version")
         stage, t = Stage.CANDIDATE, self.registered_at
         for change in self.history:
             if change.from_stage is not stage:

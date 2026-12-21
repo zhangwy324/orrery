@@ -1066,20 +1066,22 @@ def check_registry(make_registry: Callable[[], ModelRegistry]) -> None:
         raise AssertionError("a registry does not give back its names, sorted")
     if registry.versions(name) != (first, second) or registry.get(second.ref) != second:
         raise AssertionError("a registry does not give back the versions it registered")
-    # A copy: a caller changing a version's config payload changes nothing in the registry.
-    got = registry.get(v1)
-    config = got.lineage.record.config
-    if isinstance(config, dict):
-        config["tokens"] = 1
-    if registry.get(v1) != expected:
-        raise AssertionError("a registry can be changed through a version it gave back")
+    # Copies: a caller changing a version's config payload changes nothing in the registry.
+    for given in (first, registry.get(v1), registry.versions(name)[0]):
+        config = given.lineage.record.config
+        if isinstance(config, dict):
+            config["tokens"] = 1
+        if registry.get(v1) != expected:
+            raise AssertionError("a registry can be changed through a version it gave back")
 
     def everything() -> object:
         return (registry.names(), *(registry.versions(n) for n in (name, other_name)))
 
     run2 = CheckpointRef(run_id=RunId("run-2"), step=10)
     unregistered = ModelVersionRef(name=name, version=9)
-    orphan = Lineage.model_validate({**dict(lineage), "parent": unregistered})
+    orphan = Lineage.model_validate(
+        {**dict(lineage), "parent": ModelVersionRef(name=ModelName("base-model"), version=1)}
+    )
     staged = fixtures.staged_model_version().history[0]
     gate, failed = fixtures.passing_gate_result(), fixtures.failing_gate_result()
     elsewhere = gate.model_validate(
