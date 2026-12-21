@@ -162,6 +162,7 @@ from orrery.common.core import (
     Contract,
     Derivation,
     Dimension,
+    FrozenJson,
     FrozenMap,
     IdMinter,
     IdsIssued,
@@ -178,7 +179,9 @@ from orrery.common.core import (
     VirtualTime,
     convert,
     escape_json_line_breaks,
+    freeze_json,
     load_config,
+    thaw_json,
 )
 
 __all__ = [
@@ -223,6 +226,7 @@ __all__ = [
     "FakeTrainingHandle",
     "Fidelity",
     "FinishReason",
+    "FrozenJson",
     "FrozenMap",
     "GateResult",
     "HfDatasetId",
@@ -352,7 +356,9 @@ __all__ = [
     "convert",
     "escape_json_line_breaks",
     "fixtures",
+    "freeze_json",
     "load_config",
     "parse_labels",
     "standard_metrics",
+    "thaw_json",
 ]

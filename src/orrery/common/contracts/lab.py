@@ -11,7 +11,7 @@ Every refusal by a lab is a ``ValueError`` that changes nothing.
 
 from collections.abc import Iterable
 from enum import StrEnum
-from typing import ClassVar, Literal, Protocol, Self
+from typing import Literal, Protocol, Self
 
 from pydantic import Field, model_validator
 
@@ -45,8 +45,6 @@ class ConfirmedJob(Contract):
     the resolver relaxed a rule; an interactive user sets them by answering, a scenario or
     script by an explicit setting. A flag the job does not need may still be set.
     """
-
-    __hash__: ClassVar[None]  # for pyright: a model's config is a JSON payload (T21-D3)
 
     resolved: ResolvedJob
     accept_defaults: bool = False
@@ -137,8 +135,6 @@ class Promotion(Contract):
     override, or what the registry refused. While running it may hold the results of the
     gates that have ended.
     """
-
-    __hash__: ClassVar[None] = None  # its version holds a run record
 
     id: int = Field(ge=1)
     ref: ModelVersionRef

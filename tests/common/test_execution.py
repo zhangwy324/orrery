@@ -43,6 +43,7 @@ from orrery.common import (
     check_round_trip,
     check_runner,
     fixtures,
+    freeze_json,
 )
 
 
@@ -480,7 +481,7 @@ def test_a_serving_job_on_a_model_stating_no_context_takes_any_length() -> None:
 
 
 def _rope_model(key: str, rope: JsonValue) -> HuggingFaceModel:
-    return HuggingFaceModel(config={"max_position_embeddings": 1024, key: rope})
+    return HuggingFaceModel(config=freeze_json({"max_position_embeddings": 1024, key: rope}))
 
 
 @pytest.mark.parametrize("key", ["rope_scaling", "rope_parameters"])

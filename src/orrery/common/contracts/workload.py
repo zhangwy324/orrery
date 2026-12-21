@@ -3,12 +3,12 @@
 import keyword
 import re
 from enum import StrEnum
-from typing import Annotated, Any, ClassVar, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import Field, GetCoreSchemaHandler, JsonValue, model_validator
+from pydantic import Field, GetCoreSchemaHandler, model_validator
 from pydantic_core import CoreSchema, core_schema
 
-from orrery.common.core import Contract, NonBlank
+from orrery.common.core import Contract, FrozenJson, FrozenMap, NonBlank
 
 
 class Precision(StrEnum):
@@ -126,8 +126,8 @@ class HfDatasetId(str):
         )
 
 
-def _config_object(config: JsonValue, what: str) -> dict[str, JsonValue]:
-    if not isinstance(config, dict):
+def _config_object(config: FrozenJson, what: str) -> FrozenMap[FrozenJson]:
+    if not isinstance(config, FrozenMap):
         raise ValueError(f"{what} must be a JSON object")
     return config
 
@@ -136,18 +136,13 @@ class HuggingFaceModel(Contract):
     """A model as Hugging Face describes it: a hub id, or the contents of its ``config.json``.
 
     Exactly one of ``model_id`` and ``config`` is given. Common does not read the config;
-    the boxes that build or trace the model do. A model given by config holds a mapping, so
-    it is not hashable (one given by id is). Pyright types every one as unhashable, since
-    it cannot tell the two apart.
+    the boxes that build or trace the model do. The config is frozen JSON, its keys sorted
+    (T32-D1).
     """
-
-    # config is a JSON payload (a Hugging Face config.json), stored as given.
-    mutable_fields: ClassVar[frozenset[str]] = frozenset({"config"})
-    __hash__: ClassVar[None]  # for pyright: unhashable (T21-D3)
 
     kind: Literal["huggingface"] = "huggingface"
     model_id: HfModelId | None = None
-    config: JsonValue = None
+    config: FrozenJson = None
 
     @model_validator(mode="after")
     def _one_source(self) -> Self:
@@ -162,16 +157,13 @@ class FactoryModel(Contract):
     """User PyTorch code: ``build(config) -> nn.Module``, with its config and scaling knobs.
 
     Each knob names a top-level config key holding a positive integer; a role appears at
-    most once.
+    most once. The config is frozen JSON, its keys sorted (T32-D1); a factory that needs
+    plain dicts and lists gets them from ``thaw_json``.
     """
-
-    # config is a JSON payload passed to the factory as given.
-    mutable_fields: ClassVar[frozenset[str]] = frozenset({"config"})
-    __hash__: ClassVar[None]  # for pyright: unhashable (T21-D3)
 
     kind: Literal["factory"] = "factory"
     factory: FactoryRef
-    config: JsonValue
+    config: FrozenJson
     scaling_knobs: tuple[ScalingKnob, ...] = ()
 
     @model_validator(mode="after")
@@ -197,9 +189,9 @@ ModelSpec = Annotated[HuggingFaceModel | FactoryModel, Field(discriminator="kind
 def max_context(model: ModelSpec) -> int | None:
     """The longest sequence the model's contract states it takes, or None if it states none."""
     match model:
-        case HuggingFaceModel(config=dict() as config):
+        case HuggingFaceModel(config=FrozenMap() as config):
             value = config.get("max_position_embeddings")
-        case FactoryModel(config=dict() as config, scaling_knobs=knobs):
+        case FactoryModel(config=FrozenMap() as config, scaling_knobs=knobs):
             keys = [knob.key for knob in knobs if knob.role is KnobRole.CONTEXT]
             value = config.get(keys[0]) if keys else None
         case _:

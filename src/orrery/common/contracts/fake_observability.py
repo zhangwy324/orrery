@@ -82,7 +82,7 @@ class InMemoryTrackedRun:
             self._project = _NON_BLANK.validate_python(project)
         except ValidationError as error:
             raise ValueError(f"not a project: {project!r}") from error
-        self._record = RunRecord.model_validate_json(record.model_dump_json())
+        self._record = record
         self._finished = False
         self._history: dict[str, list[LoggedValue]] = {}
         self._artifacts: list[ArtifactRef] = []

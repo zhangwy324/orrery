@@ -14,6 +14,7 @@ from orrery.common import (
     Recompute,
     ScalingKnob,
     check_round_trip,
+    freeze_json,
 )
 
 
@@ -42,7 +43,7 @@ def test_a_malformed_factory_reference_is_refused(ref: str) -> None:
 
 def test_a_hugging_face_model_is_named_by_id_or_given_by_config() -> None:
     by_id = HuggingFaceModel(model_id=HfModelId("meta-llama/Meta-Llama-3-70B"))
-    by_config = HuggingFaceModel(config={"model_type": "llama", "hidden_size": 64})
+    by_config = HuggingFaceModel(config=freeze_json({"model_type": "llama", "hidden_size": 64}))
     check_round_trip(by_id)
     check_round_trip(by_config)
 
@@ -70,11 +71,13 @@ def test_a_malformed_hugging_face_id_is_refused(model_id: str) -> None:
 @pytest.mark.parametrize("config", [[1, 2], "llama", 3])
 def test_a_hugging_face_config_must_be_an_object(config: JsonValue) -> None:
     with pytest.raises(ValidationError, match="config must be a JSON object"):
-        HuggingFaceModel(config=config)
+        HuggingFaceModel(config=freeze_json(config))
 
 
 def _factory(config: JsonValue, *knobs: ScalingKnob) -> FactoryModel:
-    return FactoryModel(factory=FactoryRef("models.tiny:build"), config=config, scaling_knobs=knobs)
+    return FactoryModel(
+        factory=FactoryRef("models.tiny:build"), config=freeze_json(config), scaling_knobs=knobs
+    )
 
 
 def test_a_factory_model_names_its_scaling_knobs() -> None:

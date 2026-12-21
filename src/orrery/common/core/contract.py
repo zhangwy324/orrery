@@ -2,11 +2,10 @@
 
 import collections.abc
 import enum
-import inspect
 import json
 import typing
 from collections.abc import Callable
-from typing import Annotated, Any, ClassVar, Self, dataclass_transform
+from typing import Annotated, Any, Self, dataclass_transform
 
 import typing_extensions
 from pydantic import (
@@ -20,6 +19,7 @@ from pydantic import (
     TypeAdapter,
 )
 
+from orrery.common.core.frozenjson import FrozenJson, thaw_json
 from orrery.common.core.frozenmap import FrozenMap
 
 # Pyright reads dataclass behaviour, frozen included, from the metaclass and from class
@@ -85,28 +85,15 @@ class Contract(BaseModel, metaclass=_ContractMeta):
     bytes (NFR-1); a ``FrozenMap`` rather than a ``dict``. A field typed ``list``, ``set``,
     ``frozenset``, ``dict``, any other mapping, an iterator, any other iterable but a tuple,
     ``str``, ``bytes`` or ``FrozenMap``, a pydantic model that is not a Contract, or
-    ``JsonValue`` raises ``TypeError`` at import.
+    ``JsonValue`` raises ``TypeError`` at import. So every contract hashes.
 
-    The one exception is a field named in ``mutable_fields``, a frozenset the subclass sets
-    with a comment saying why the field is safe, such as a JSON payload stored as given
-    (``RunRecord.config``).
-    Such a field must not be changed in place, and makes the contract unhashable unless
-    it defines ``__hash__`` (or inherits one a class defined). Without one, the class must
-    declare ``__hash__: ClassVar[None]``, which tells pyright it is unhashable and changes
-    nothing at runtime; a class with ``mutable_fields`` and neither raises ``TypeError``.
-    A field holding another contract is accepted even if that contract has
-    ``mutable_fields``: the exception, and its reason, carry over (a ``Preset`` holds a
-    ``ModelSpec``, whose config is one). A contract whose field can hold an
-    unhashable contract (one declaring ``__hash__`` None) must declare its hash too
-    (``Preset``, whose model may be given by config).
+    A JSON payload, such as a model's config, is a ``FrozenJson`` field (T32-D2).
 
     The check runs at definition and again once pydantic completes the model (for forward
     references). When it fails on completion, the ``TypeError`` is raised on first use;
     pydantic has already marked the model complete, so code that catches the error could
     still use the class. Nothing should catch it.
     """
-
-    mutable_fields: ClassVar[frozenset[str]] = frozenset()
 
     model_config = ConfigDict(
         frozen=True,
@@ -129,36 +116,13 @@ class Contract(BaseModel, metaclass=_ContractMeta):
 
     @classmethod
     def _check_field_types(cls) -> None:
-        if not isinstance(cls.mutable_fields, frozenset):  # pyright: ignore[reportUnnecessaryIsInstance]
-            raise TypeError(f"{cls.__name__}.mutable_fields must be a frozenset of field names")
-        unknown = cls.mutable_fields - set(cls.model_fields)
-        if unknown:
-            raise TypeError(f"{cls.__name__}.mutable_fields names no field: {sorted(unknown)}")
         for name, field in cls.model_fields.items():
-            if name in cls.mutable_fields:
-                continue
             found = _part(field.annotation, _is_mutable)
             if found is not None:
                 raise TypeError(
                     f"{cls.__name__}.{name} has the mutable type {found}: use a tuple, "
-                    "or list the field in mutable_fields with the reason it is safe"
+                    "a FrozenMap, or FrozenJson for a JSON payload"
                 )
-        # Only after the field checks: Contract itself completes before these helpers exist.
-        if cls.mutable_fields:
-            reason = "has mutable_fields"
-        else:
-            fields = cls.model_fields.values()
-            holds = (_part(f.annotation, _is_unhashable_contract) for f in fields)
-            found = next((h for h in holds if h is not None), None)
-            if found is None:
-                return
-            reason = f"holds the unhashable {found}"
-        if _hash_declared(cls):
-            return
-        raise TypeError(
-            f"{cls.__name__} {reason} but no __hash__: define one, or declare "
-            "__hash__: ClassVar[None] so pyright knows it is unhashable"
-        )
 
     if not typing.TYPE_CHECKING:  # pyright keeps BaseModel's signature
 
@@ -167,17 +131,18 @@ class Contract(BaseModel, metaclass=_ContractMeta):
             return escape_json_line_breaks(super().model_dump_json(*args, **kwargs))
 
     @classmethod
-    def from_json_data(cls, data: JsonValue) -> Self:
-        """Parse ``data``, already-decoded JSON such as a stored record's field, strictly.
+    def from_json_data(cls, data: JsonValue | FrozenJson) -> Self:
+        """Parse ``data``, already-decoded JSON such as a stored record's config, strictly.
 
         The same rules as ``model_validate_json()``: objects for nested contracts, strings
-        for enums, arrays for tuples. ``data`` must itself be JSON data: a mapping key that
-        is not a string, or a tuple, raises ``ValidationError`` rather than being converted.
+        for enums, arrays for tuples. ``data`` must itself be JSON data or its frozen form
+        (``FrozenJson``): a mapping key that is not a string, or a value with no JSON form,
+        raises ``ValidationError`` rather than being converted.
         """
-        return cls.model_validate_json(json.dumps(_JSON.validate_python(data, strict=True)))
+        return cls.model_validate_json(json.dumps(thaw_json(_JSON.validate_python(data))))
 
 
-_JSON: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
+_JSON: TypeAdapter[FrozenJson] = TypeAdapter(FrozenJson)
 
 # YAML 1.1 line breaks, which PyYAML reads as breaks even inside a quoted string, so
 # load_config refuses them raw (T23-D1). JSON holds them raw only inside strings, where
@@ -195,40 +160,10 @@ def escape_json_line_breaks(text: str) -> str:
     return text.translate(_LINE_BREAK_ESCAPES)
 
 
-def _declares_unhashable(cls: type[BaseModel]) -> bool:
-    """Whether ``cls`` says it is unhashable: ``__hash__: ClassVar[None]`` or ``None``."""
-    origin = cls.__pydantic_generic_metadata__["origin"]
-    if origin is not None:  # G[int] says what G says
-        return _declares_unhashable(origin)
-    hash_func: Any = cls.__hash__  # pyright types BaseModel's as None
-    return "__hash__" in inspect.get_annotations(cls) or hash_func is None
-
-
-def _hash_declared(cls: type[BaseModel]) -> bool:
-    """Whether pyright and Python agree on ``cls``'s hash (T21-D3).
-
-    Pyright gives every Contract subclass a hash unless the class itself declares
-    ``__hash__``, so an unhashable one must say so. A ``__hash__`` that a class defined
-    (inherited or not), or a declared ``None``, is honest; pydantic's generated one hashes
-    every field, and raises on a mapping. A parametrised generic, ``G[int]``, is the
-    class pyright sees as ``G``, so ``G``'s declaration counts.
-    """
-    origin = cls.__pydantic_generic_metadata__["origin"]
-    if origin is not None:
-        return _hash_declared(origin)
-    if _declares_unhashable(cls):
-        return True
-    # Pydantic names its generated hash ``hash_func``; if it were renamed to end in
-    # ``__hash__``, test_a_contract_with_mutable_fields_must_declare_its_hash would fail.
-    hash_func: Any = cls.__hash__
-    return hash_func.__qualname__.endswith(".__hash__")
-
-
 # Anything iterable holds other values: lists, sets, frozensets (whose JSON order varies
 # between processes), dicts, deques, abstract collections, iterators, and models that are
 # not Contracts. Strings, bytes, tuples, FrozenMaps, enum members (a Flag is iterable) and
-# Contracts are iterable but immutable. A Contract field is accepted even when that
-# contract has mutable_fields: its own check, and its reasons, cover them.
+# Contracts are iterable but immutable.
 _MUTABLE = (collections.abc.Iterable,)
 _IMMUTABLE = (str, bytes, tuple, FrozenMap, enum.Enum, Contract)
 _ALIASES = (typing.TypeAliasType, typing_extensions.TypeAliasType)
@@ -238,10 +173,6 @@ _NOT_HOLDERS = (type, collections.abc.Callable)  # pyright: ignore[reportUnknown
 
 def _is_mutable(base: type) -> bool:
     return issubclass(base, _MUTABLE) and not issubclass(base, _IMMUTABLE)
-
-
-def _is_unhashable_contract(base: type) -> bool:
-    return issubclass(base, Contract) and _declares_unhashable(base)
 
 
 def _part(

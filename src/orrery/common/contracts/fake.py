@@ -14,8 +14,6 @@ protocol.
 import math
 from dataclasses import dataclass
 
-from pydantic import JsonValue
-
 from orrery.common.contracts.cost import (
     CheckpointCost,
     MemoryReport,
@@ -38,7 +36,16 @@ from orrery.common.contracts.workload import (
     Recompute,
     ServingLayout,
 )
-from orrery.common.core import Derivation, Dimension, FrozenMap, Provenance, Unit, Value, convert
+from orrery.common.core import (
+    Derivation,
+    Dimension,
+    FrozenJson,
+    FrozenMap,
+    Provenance,
+    Unit,
+    Value,
+    convert,
+)
 
 FAKE_EFFICIENCY = 0.5
 """The fraction of peak compute, and of memory bandwidth, the fake's work runs at."""
@@ -96,7 +103,7 @@ class _Shape:
     """Expert MLP parameters per layer, all experts, which expert parallelism splits."""
 
 
-def _int(config: dict[str, JsonValue], key: str, default: int | None = None) -> int:
+def _int(config: FrozenMap[FrozenJson], key: str, default: int | None = None) -> int:
     value = config.get(key, default)
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ValueError(f"the fake performance model needs a positive integer {key!r}")
@@ -124,7 +131,7 @@ def _shape(
 
 def _size(model: ModelSpec) -> _Shape:
     if isinstance(model, HuggingFaceModel):
-        if not isinstance(model.config, dict):
+        if not isinstance(model.config, FrozenMap):
             raise ValueError("the fake performance model cannot size a model given by hub id")
         c = model.config
         if "num_local_experts" not in c and any("expert" in key for key in c):
@@ -145,7 +152,7 @@ def _size(model: ModelSpec) -> _Shape:
         )
     assert isinstance(model, FactoryModel)
     c = model.config
-    assert isinstance(c, dict)
+    assert isinstance(c, FrozenMap)
     knobs = {knob.role: knob.key for knob in model.scaling_knobs}
     for needed in (KnobRole.WIDTH, KnobRole.DEPTH, KnobRole.VOCAB):
         if needed not in knobs:
