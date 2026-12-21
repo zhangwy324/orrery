@@ -38,6 +38,7 @@ from orrery.common.contracts.host import (
 )
 from orrery.common.contracts.metrics import MetricSample
 from orrery.common.contracts.preset import Preset
+from orrery.common.contracts.runrecord import RunRecord, SoftwareVersions
 from orrery.common.contracts.standard_metrics import GPU_UTILIZATION, TIME_TO_FIRST_TOKEN
 from orrery.common.contracts.workload import (
     BatchState,
@@ -47,7 +48,7 @@ from orrery.common.contracts.workload import (
     SequenceState,
     ServingLayout,
 )
-from orrery.common.core import Derivation, FrozenMap, Provenance, Unit, Value, VirtualTime
+from orrery.common.core import Derivation, FrozenMap, Provenance, RunId, Unit, Value, VirtualTime
 
 
 def tiny_dense_model() -> HuggingFaceModel:
@@ -515,4 +516,20 @@ def measured_time_to_first_token_sample() -> MetricSample:
         labels=FrozenMap({"deployment": "chat-deploy", "model_name": "chat-model:v4"}),
         value=Value(magnitude=0.031, unit=Unit.S, provenance=Provenance.MEASURED),
         t=VirtualTime(7200.5),
+    )
+
+
+def tiny_dense_run_record() -> RunRecord:
+    """The record of a tiny dense proxy run on the desktop host: illustrative versions."""
+    return RunRecord(
+        run_id=RunId("run-1"),
+        seed=1234,
+        versions=SoftwareVersions(
+            orrery="0.0.0",
+            python="3.13.0",
+            platform="illustrative",
+            packages=FrozenMap({"orrery-lab": "0.0.0", "pydantic": "2.14.4"}),
+        ),
+        config={"model": "tiny-dense", "tokens": 240_000_000},
+        host_profile=desktop_host_profile(),
     )
