@@ -29,6 +29,7 @@ from orrery.common.contracts.workload import (
     ModelSpec,
     ParallelPlan,
     ServingLayout,
+    max_context,
 )
 from orrery.common.core import (
     Contract,
@@ -184,8 +185,11 @@ class ServingJob(Contract):
     ``tokenizer`` it was trained with. ``layout`` is a one-device ``ServingLayout``, its
     precisions the weights' and KV cache's (FR-SV-4); ``max_model_len`` (prompt and output
     tokens of one request) and ``max_num_seqs`` (sequences batched at once) are vLLM's
-    engine limits, set by box 4 as box 3 makes no sizing choice (T1-D7); requests come one
-    at a time for now (T11-D11), so ``max_num_seqs`` matters once they come concurrently.
+    engine limits, set by box 4 as box 3 makes no sizing choice (T1-D7); ``max_model_len``
+    is at most the model's context where the model states one (as ``Preset`` reads it:
+    a Hugging Face config's ``max_position_embeddings``, or a factory config's value under
+    its context knob), as vLLM refuses a longer one. Requests come one at a time for now
+    (T11-D11), so ``max_num_seqs`` matters once they come concurrently.
     ``seed`` seeds sampling for requests that give none.
     """
 
@@ -207,6 +211,11 @@ class ServingJob(Contract):
             raise ValueError(f"a real job runs on one device, not {self.layout.accelerators}")
         if self.checkpoint.run_id == self.run_id:
             raise ValueError(f"a serving run {self.run_id} serves another run's checkpoint")
+        context = max_context(self.model)
+        if context is not None and self.max_model_len > context:
+            raise ValueError(
+                f"max_model_len {self.max_model_len} exceeds the model's context of {context}"
+            )
         return self
 
 

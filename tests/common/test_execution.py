@@ -14,6 +14,7 @@ from orrery.common import (
     FinishReason,
     FrozenMap,
     HfDatasetId,
+    HuggingFaceModel,
     Hyperparameters,
     LabDir,
     LrSchedule,
@@ -359,6 +360,20 @@ def test_a_serving_job_runs_on_one_device_and_serves_another_runs_checkpoint() -
     for limits in ({"max_model_len": 0}, {"max_num_seqs": 0}, {"max_num_seqs": True}):
         with pytest.raises(ValidationError):
             _serving(**limits)
+
+
+def test_a_serving_job_serves_no_longer_context_than_its_model_states() -> None:
+    # The tiny dense model's config states a 1024-token context, as vLLM would read it.
+    assert _serving(max_model_len=1024).max_model_len == 1024
+    with pytest.raises(ValidationError, match="1025 exceeds the model's context of 1024"):
+        _serving(max_model_len=1025)
+    with pytest.raises(ValidationError, match="exceeds the model's context of 1024"):
+        _serving(max_model_len=10**6)
+
+
+def test_a_serving_job_on_a_model_stating_no_context_takes_any_length() -> None:
+    by_id = HuggingFaceModel.model_validate_json('{"model_id": "meta-llama/Meta-Llama-3-70B"}')
+    assert _serving(model=by_id, max_model_len=10**6).max_model_len == 10**6
 
 
 def test_a_serving_request_refuses_invalid_sampling() -> None:
