@@ -860,7 +860,8 @@ def _resolved(
 ) -> ResolvedTrainingJob:
     """A real training resolution: the tiny dense proxy on the desktop, keeping the target's
     tokens per parameter (``ratio_origin`` says whether it is derived from the target or
-    the default) unless ``budget`` (hours; the default if None) caps it."""
+    the default) unless the request sets its tokens or ``budget`` (hours; the default if
+    None) caps it."""
     host = desktop_cluster()
     model = tiny_dense_model() if request.proxy.model is None else request.proxy.model
     plan = _proxy_plan()
@@ -871,7 +872,10 @@ def _resolved(
     target_ratio = tokens / target_estimate.parameters.magnitude
     parameters = fake_parameter_count(model).magnitude
     # Rounded first, so a proxy of the target's own model trains exactly the target's tokens.
-    steps = math.ceil(round(target_ratio * parameters) / plan.tokens_per_step)
+    proxy_target = round(target_ratio * parameters)
+    if request.proxy.training_tokens is not None:
+        proxy_target = round(request.proxy.training_tokens.magnitude)
+    steps = math.ceil(proxy_target / plan.tokens_per_step)
     hours = _DEFAULT_BUDGET if budget is None else budget
     step_s = (
         FakePerformanceModel()
@@ -916,6 +920,8 @@ def _resolved(
         )
     conflicts: tuple[Conflict, ...] = ()
     steps_origin = Origin.DERIVED if ratio_origin is Origin.DERIVED else Origin.DEFAULT
+    if request.proxy.training_tokens is not None:
+        steps_origin = Origin.USER
     if capped:
         steps_origin = Origin.DERIVED
         used = proxy_tokens(proxy) / parameters
@@ -1006,6 +1012,14 @@ def preset_training_resolution() -> ResolvedTrainingJob:
     )
 
 
+def _same_as_target() -> RuleApplication:
+    return RuleApplication(
+        rule=ProxyRule.SAME_AS_TARGET,
+        fields=tuple(f"target.{field}" for field in _TARGET),
+        note="no target given, so the target is the proxy on the host",
+    )
+
+
 def host_budget_training_request() -> TrainingJobRequest:
     """ "Train a model of size X on my machine for 8 hours": no target (ARCHITECTURE §8)."""
     return TrainingJobRequest(
@@ -1033,13 +1047,7 @@ def host_budget_training_resolution() -> ResolvedTrainingJob:
         ratio_origin=Origin.DEFAULT,
         budget=8,
         proxy_model_origin=Origin.USER,
-        extra_rules=(
-            RuleApplication(
-                rule=ProxyRule.SAME_AS_TARGET,
-                fields=tuple(f"target.{field}" for field in _TARGET),
-                note="no target given, so the target is the proxy on the host",
-            ),
-        ),
+        extra_rules=(_same_as_target(),),
     )
 
 
@@ -1083,6 +1091,66 @@ def proxied_training_resolution() -> ResolvedTrainingJob:
         ratio_origin=Origin.DERIVED,
         budget=12,
         proxy_model_origin=Origin.USER,
+    )
+
+
+_SHORT_STEPS = 128
+"""How many steps the short training fixtures' proxies run: past the default 100-step warmup,
+and few enough that a lab check can train several to their end."""
+
+
+def _short_proxy_tokens() -> Value:
+    return Value(
+        magnitude=float(_SHORT_STEPS * _proxy_plan().tokens_per_step),
+        unit=Unit.TOKENS,
+        provenance=Provenance.ASSUMED,
+    )
+
+
+def short_training_request() -> TrainingJobRequest:
+    """``proxied_training_request`` with the proxy's tokens set, to 128 steps: the target is
+    as large, but a lab check runs the proxy in a moment."""
+    return TrainingJobRequest(
+        target=TrainingTargetRequest(
+            model=large_dense_model(), cluster=multi_rack_cluster(), nodes=16
+        ),
+        proxy=TrainingProxyRequest(model=tiny_dense_model(), training_tokens=_short_proxy_tokens()),
+    )
+
+
+def short_training_resolution() -> ResolvedTrainingJob:
+    """The proxied fixture's target; the proxy trains the 128 steps the request sets."""
+    return _resolved(
+        short_training_request(),
+        _proxied_target(),
+        _proxied_origins(),
+        ratio_origin=Origin.DERIVED,
+        proxy_model_origin=Origin.USER,
+    )
+
+
+def short_host_training_request() -> TrainingJobRequest:
+    """``host_budget_training_request`` with the tokens set, to 128 steps, instead of a budget:
+    no target, so a one-node job."""
+    return TrainingJobRequest(
+        proxy=TrainingProxyRequest(model=tiny_dense_model(), training_tokens=_short_proxy_tokens())
+    )
+
+
+def short_host_training_resolution() -> ResolvedTrainingJob:
+    """No target, so the target is the proxy: the tiny model on the desktop, for 128 steps."""
+    return _resolved(
+        short_host_training_request(),
+        TrainingTarget(
+            model=tiny_dense_model(),
+            cluster=desktop_cluster(),
+            plan=_proxy_plan(),
+            training_tokens=_short_proxy_tokens(),
+        ),
+        _marked(Origin.DERIVED, *_TARGET),
+        ratio_origin=Origin.DEFAULT,
+        proxy_model_origin=Origin.USER,
+        extra_rules=(_same_as_target(),),
     )
 
 
@@ -1287,6 +1355,8 @@ def resolutions() -> tuple[tuple[JobRequest, ResolvedJob | Infeasible], ...]:
         (preset_training_request(), preset_training_resolution()),
         (host_budget_training_request(), host_budget_training_resolution()),
         (proxied_training_request(), proxied_training_resolution()),
+        (short_training_request(), short_training_resolution()),
+        (short_host_training_request(), short_host_training_resolution()),
         (conflicting_budget_training_request(), conflicting_budget_training_resolution()),
         (default_proxy_training_request(), default_proxy_training_resolution()),
         (oversized_proxy_training_request(), oversized_proxy_infeasible()),

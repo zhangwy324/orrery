@@ -1451,8 +1451,9 @@ def check_lab_api(
     ``make_lab(cluster, lab_dir)`` builds a lab at time 0 over ``cluster`` in an empty
     ``lab_dir``, able to run the request fixtures, Real ones included, with no gates on its
     stages. ``fail(lab, run_id)`` makes the live Real job of ``run_id`` in ``lab`` fail on its
-    own at its proxy's next working call, as ``check_runner``'s hook does (T63-D3). On the
-    multi-rack fixture cluster, a lab must:
+    own at its proxy's next working call, as ``check_runner``'s hook does (T63-D3). The Real
+    jobs run are the short fixtures and the conflicting one, since no check depends on how
+    many steps a proxy runs (T80-D1). On the multi-rack fixture cluster, a lab must:
 
     - resolve each fixture under a new run ID;
     - refuse to confirm a job without accepting the defaults it uses, or the conflicts it has;
@@ -1521,10 +1522,10 @@ def _check_lab(lab: LabAPI, who: str) -> None:
     if [n.node for n in lab.nodes()] != list(range(fixtures.multi_rack_cluster().node_count)):
         raise AssertionError("a lab does not list its cluster's nodes")
 
-    real = _resolved(lab, fixtures.proxied_training_request())
+    real = _resolved(lab, fixtures.short_training_request())
     modeled = _resolved(lab, fixtures.modeled_training_request())
     conflicting = _resolved(lab, fixtures.conflicting_budget_training_request())
-    small = _resolved(lab, fixtures.host_budget_training_request())
+    small = _resolved(lab, fixtures.short_host_training_request())
     run_ids = [r.proxy.run_id for r in (real, conflicting, small) if r.proxy is not None]
     if len(set(run_ids)) != 3:
         raise AssertionError("a lab does not resolve each request under a new run ID")
@@ -1537,7 +1538,7 @@ def _check_lab(lab: LabAPI, who: str) -> None:
         ),
     ):
         _refuses(what, call, state, who=who)
-    foreign = FakeResolver().resolve(fixtures.proxied_training_request(), RunId("run-99"))
+    foreign = FakeResolver().resolve(fixtures.short_training_request(), RunId("run-99"))
     assert not isinstance(foreign, Infeasible)
     _refuses(
         "a job it did not resolve",
@@ -1615,7 +1616,7 @@ def _check_lab(lab: LabAPI, who: str) -> None:
     if any(ended[j] is not JobState.COMPLETED for j in ended if j not in (first, pending[0])):
         raise AssertionError("a lab does not complete a job nobody cancelled or failed")
     late = lab.submit(
-        lab.confirm(_resolved(lab, fixtures.host_budget_training_request()), accept_defaults=True)
+        lab.confirm(_resolved(lab, fixtures.short_host_training_request()), accept_defaults=True)
     )
     if [(q.job_id, q.state) for q in lab.queue()] != [(late, JobState.RUNNING)]:
         raise AssertionError("a lab with free nodes does not start a job")
@@ -1640,7 +1641,7 @@ def _check_lab(lab: LabAPI, who: str) -> None:
 
 
 def _submit_real_training(lab: LabAPI) -> tuple[JobId, TrainingJob]:
-    resolved = _resolved(lab, fixtures.proxied_training_request())
+    resolved = _resolved(lab, fixtures.short_training_request())
     proxy = resolved.proxy
     assert isinstance(proxy, TrainingJob)
     return lab.submit(lab.confirm(resolved, accept_defaults=True)), proxy
