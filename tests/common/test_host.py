@@ -176,6 +176,19 @@ def test_compute_bound_ops_are_sized_in_flop_and_memory_bound_ones_in_bytes(
         EfficiencyCurve(op=op, precision=Precision.BF16, size_unit=wrong, points=(_point(1),))
 
 
+@pytest.mark.parametrize("op", [OpKind.GEMM, OpKind.ATTENTION])
+def test_a_compute_bound_curve_is_not_at_an_integer_precision(op: OpKind) -> None:
+    with pytest.raises(ValidationError, match="would count integer ops"):
+        EfficiencyCurve(op=op, precision=Precision.INT8, size_unit=Unit.FLOP, points=(_point(1),))
+
+
+def test_a_memory_bound_curve_may_be_at_an_integer_precision() -> None:
+    curve = EfficiencyCurve(
+        op=OpKind.MEMCPY, precision=Precision.INT8, size_unit=Unit.B, points=(_point(1),)
+    )
+    assert curve.precision is Precision.INT8
+
+
 def test_a_curve_size_unit_must_be_a_size() -> None:
     with pytest.raises(ValidationError, match="not time"):
         EfficiencyCurve(
@@ -230,7 +243,9 @@ def test_the_calibration_fixture_is_assumed_for_the_fixture_accelerator() -> Non
     assert calibration.provenance is Provenance.ASSUMED
     assert calibration.accelerator == fixtures.h100_accelerator().name
     for op in OpKind:
-        assert calibration.curve(op, Precision.BF16) is not None
+        curve = calibration.curve(op, Precision.BF16)
+        assert curve is not None
+        assert curve.size_unit.dimension is op.size_dimension
     assert calibration.curve(OpKind.GEMM, Precision.FP8) is not None
 
 

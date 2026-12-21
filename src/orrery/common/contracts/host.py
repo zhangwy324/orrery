@@ -96,8 +96,10 @@ class EfficiencyCurve(Contract):
     """Efficiency against op size for one op kind and precision; sizes strictly increase.
 
     ``size_unit`` is the unit of every point's size and must measure the op kind's size
-    dimension: FLOP for a compute-bound kind, bytes for a memory-bound one (T27-D2). How to
-    read between points is the performance model's choice (T8-D8).
+    dimension: FLOP for a compute-bound kind, bytes for a memory-bound one (T27-D2). A
+    compute-bound curve at an integer precision is refused, since its sizes would be
+    integer ops, which no unit counts yet (T27-D6). How to read between points is the
+    performance model's choice (T8-D8).
     """
 
     op: OpKind
@@ -113,6 +115,10 @@ class EfficiencyCurve(Contract):
                 f"a {self.op} curve is sized in {wanted}, not {self.size_unit.dimension} "
                 f"({self.size_unit.value!r})"
             )
+        if wanted is Dimension.COMPUTE and self.precision.is_integer:
+            raise ValueError(
+                f"a {self.op} curve at {self.precision} would count integer ops, not FLOP"
+            )
         sizes = [p.size for p in self.points]
         if any(a >= b for a, b in itertools.pairwise(sizes)):
             raise ValueError("efficiency points must have strictly increasing sizes")
@@ -123,7 +129,7 @@ class Calibration(Contract):
     """Per-op efficiency curves for one accelerator (PRD §6.2), with their source.
 
     Measured when calibration runs on the host produced it; Assumed when it is a catalogue
-    curve taken from published benchmarks (T27-D1). The label is required. Each
+    curve or user input (PRD §4.5, T27-D1). The label is required. Each
     (op, precision) has at most one curve (T8-D8).
     """
 
