@@ -163,6 +163,7 @@ class Contract(BaseModel, metaclass=_ContractMeta):
     if not typing.TYPE_CHECKING:  # pyright keeps BaseModel's signature
 
         def model_dump_json(self, *args, **kwargs):
+            """Pydantic's JSON, with U+0085, U+2028 and U+2029 escaped (T38-D1)."""
             return escape_json_line_breaks(super().model_dump_json(*args, **kwargs))
 
     @classmethod

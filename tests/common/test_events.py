@@ -384,10 +384,12 @@ def test_events_holding_yaml_1_1_line_breaks_are_written_escaped(tmp_path: Path)
 
 def test_accounting_holding_yaml_1_1_line_breaks_is_written_escaped(tmp_path: Path) -> None:
     result = ResultDir(tmp_path)
-    record = fixtures.training_job_accounting()
-    time = record.accelerator_time
+    time = fixtures.training_job_accounting().accelerator_time
     derivation = Derivation(formula=_BREAKS, source=_BREAKS)
-    record = _accounting(accelerator_time=time.model_copy(update={"derivation": derivation}))
+    time = Value(
+        magnitude=time.magnitude, unit=time.unit, provenance=time.provenance, derivation=derivation
+    )
+    record = _accounting(accelerator_time=time)
     result.write_accounting([record])
     raw = result.accounting.read_bytes()
     assert _without_raw_breaks(raw) and raw.count(b"a\\u0085b\\u2028c\\u2029d") == 2
