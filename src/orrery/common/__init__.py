@@ -4,7 +4,6 @@ This package's root is its public API: other boxes import it, never the modules 
 """
 
 from orrery.common.contracts import (
-    FAKE_EFFICIENCY,
     AcceleratorSpec,
     Calibration,
     ClusterSpec,
@@ -67,7 +66,6 @@ from orrery.common.core import (
 )
 
 __all__ = [
-    "FAKE_EFFICIENCY",
     "MAX_DERIVATION_DEPTH",
     "AcceleratorSpec",
     "Calibration",

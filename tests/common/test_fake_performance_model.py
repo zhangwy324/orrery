@@ -4,7 +4,6 @@ from typing import Any
 import pytest
 
 from orrery.common import (
-    FAKE_EFFICIENCY,
     Calibration,
     ClusterSpec,
     FactoryModel,
@@ -256,7 +255,7 @@ def test_the_fake_needs_a_flop_peak_at_the_plan_precision(precision: Precision) 
 def test_mfu_is_the_fixed_efficiency_scaled_by_the_compute_share() -> None:
     for step in (_step(), fixtures.large_dense_step_cost()):
         assert step.mfu.magnitude == pytest.approx(
-            FAKE_EFFICIENCY * step.compute.magnitude / step.total.magnitude
+            0.5 * step.compute.magnitude / step.total.magnitude  # the fake's fixed efficiency
         )
 
 
@@ -336,3 +335,18 @@ def test_the_fake_refuses_experts_it_cannot_read() -> None:
                 }
             )
         )
+
+
+def test_the_fake_bands_its_estimates_twenty_percent_either_way() -> None:
+    run = fixtures.large_dense_run_estimate()
+    step = run.step
+    for value in (
+        *step.parts,
+        step.total,
+        step.mfu,
+        run.time,
+        run.accelerator_time,
+        run.flop,
+        run.throughput,
+    ):
+        assert value.band == pytest.approx((0.8 * value.magnitude, 1.2 * value.magnitude))
