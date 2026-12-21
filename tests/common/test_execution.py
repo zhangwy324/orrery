@@ -376,14 +376,25 @@ def test_a_serving_job_on_a_model_stating_no_context_takes_any_length() -> None:
     assert _serving(model=by_id, max_model_len=10**6).max_model_len == 10**6
 
 
-def test_a_serving_job_on_a_model_with_rope_scaling_is_not_capped() -> None:
+def _rope_model(key: str, rope: JsonValue) -> HuggingFaceModel:
+    return HuggingFaceModel(config={"max_position_embeddings": 1024, key: rope})
+
+
+@pytest.mark.parametrize("key", ["rope_scaling", "rope_parameters"])
+def test_a_serving_job_on_a_model_with_rope_scaling_is_not_capped(key: str) -> None:
     # vLLM stretches a context by its rope scaling, which the cap does not read.
-    config: JsonValue = {
-        "max_position_embeddings": 1024,
-        "rope_scaling": {"type": "yarn", "factor": 4.0},
-    }
-    model = HuggingFaceModel(config=config)
+    model = _rope_model(key, {"rope_type": "yarn", "factor": 4.0})
     assert _serving(model=model, max_model_len=4096).max_model_len == 4096
+
+
+def test_a_serving_job_on_a_model_with_default_rope_is_capped() -> None:
+    # Transformers v5 writes default rope parameters on unscaled models.
+    model = _rope_model("rope_parameters", {"rope_type": "default", "rope_theta": 10000.0})
+    with pytest.raises(ValidationError, match="exceeds the model's context of 1024"):
+        _serving(model=model, max_model_len=4096)
+    legacy = _rope_model("rope_scaling", {"type": "default"})
+    with pytest.raises(ValidationError, match="exceeds the model's context of 1024"):
+        _serving(model=legacy, max_model_len=4096)
 
 
 def test_a_serving_request_refuses_invalid_sampling() -> None:

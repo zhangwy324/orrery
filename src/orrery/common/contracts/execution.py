@@ -21,7 +21,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, ClassVar, Literal, Protocol, Self, overload
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, JsonValue, field_validator, model_validator
 
 from orrery.common.contracts.workload import (
     HfDatasetId,
@@ -189,10 +189,11 @@ class ServingJob(Contract):
     engine limits, set by box 4 as box 3 makes no sizing choice (T1-D7); ``max_model_len``
     is at most the model's context where the model states one (as ``Preset`` reads it:
     a Hugging Face config's ``max_position_embeddings``, or a factory config's value under
-    its context knob), as vLLM refuses a longer one. That reads less than vLLM does, so it
-    refuses only what vLLM would: a config with ``rope_scaling``, which vLLM stretches the
-    context by, is not capped (T52-D3). Requests come one at a time for now (T11-D11), so
-    ``max_num_seqs`` matters once they come concurrently.
+    its context knob), as vLLM refuses a longer one. That reads less than vLLM does, so for
+    a Hugging Face config it refuses only what vLLM would by default: a config whose
+    ``rope_scaling`` or ``rope_parameters`` names a rope type other than ``default``, which
+    vLLM stretches the context by, is not capped (T52-D3). Requests come one at a time for
+    now (T11-D11), so ``max_num_seqs`` matters once they come concurrently.
     ``seed`` seeds sampling for requests that give none.
     """
 
@@ -225,9 +226,24 @@ class ServingJob(Contract):
 def _serving_context(model: ModelSpec) -> int | None:
     """The model's context as vLLM would at least allow it, or None for no cap."""
     if isinstance(model, HuggingFaceModel) and isinstance(model.config, dict):
-        if model.config.get("rope_scaling") is not None:
-            return None
+        for key in ("rope_scaling", "rope_parameters"):
+            if _scales_rope(model.config.get(key)):
+                return None
     return max_context(model)
+
+
+def _scales_rope(rope: JsonValue) -> bool:
+    """Whether rope settings may stretch the context: anything but none or the default type.
+
+    Transformers v5 writes ``rope_parameters`` with ``rope_type`` ``default`` on every
+    unscaled model, which stretches nothing.
+    """
+    if rope is None:
+        return False
+    if isinstance(rope, dict):
+        kind = rope.get("rope_type", rope.get("type"))
+        return kind != "default"
+    return True
 
 
 RealJob = Annotated[TrainingJob | EvalJob | ServingJob, Field(discriminator="kind")]
