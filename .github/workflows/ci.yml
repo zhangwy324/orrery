@@ -37,7 +37,7 @@ jobs:
       - name: Type check
         run: uv run --locked pyright
       - name: Test
-        run: uv run --locked pytest
+        run: uv run --locked pytest -n auto
 
   checks:
     # The one required status check: passes only when every OS job passed.

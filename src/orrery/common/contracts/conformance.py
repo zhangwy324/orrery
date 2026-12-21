@@ -1451,8 +1451,10 @@ def check_lab_api(
     ``make_lab(cluster, lab_dir)`` builds a lab at time 0 over ``cluster`` in an empty
     ``lab_dir``, able to run the request fixtures, Real ones included, with no gates on its
     stages. ``fail(lab, run_id)`` makes the live Real job of ``run_id`` in ``lab`` fail on its
-    own at its proxy's next working call, as ``check_runner``'s hook does (T63-D3). On the
-    multi-rack fixture cluster, a lab must:
+    own at its proxy's next working call, as ``check_runner``'s hook does (T63-D3). The Real
+    jobs run are the short fixtures and the conflicting one: no check needs a long proxy, only
+    steps run before a node fails and before a checkpoint (T80-D1). On the multi-rack
+    fixture cluster, a lab must:
 
     - resolve each fixture under a new run ID;
     - refuse to confirm a job without accepting the defaults it uses, or the conflicts it has;
@@ -1462,7 +1464,8 @@ def check_lab_api(
     - refuse a past time, an unknown node, a node already down, and an ended or unknown job
       to cancel;
     - cancel a pending and a running job, freeing its nodes;
-    - fail a running job's node, and restart the job;
+    - fail the node of a running job that has run steps but may have saved none, and restart
+      the job;
     - end every job, once, by the time its work is long done, completing the restarted job
       and each it never cancels or fails;
     - keep accounting that agrees with its events and charges every job that ran
@@ -1521,10 +1524,10 @@ def _check_lab(lab: LabAPI, who: str) -> None:
     if [n.node for n in lab.nodes()] != list(range(fixtures.multi_rack_cluster().node_count)):
         raise AssertionError("a lab does not list its cluster's nodes")
 
-    real = _resolved(lab, fixtures.proxied_training_request())
+    real = _resolved(lab, fixtures.short_training_request())
     modeled = _resolved(lab, fixtures.modeled_training_request())
     conflicting = _resolved(lab, fixtures.conflicting_budget_training_request())
-    small = _resolved(lab, fixtures.host_budget_training_request())
+    small = _resolved(lab, fixtures.short_host_training_request())
     run_ids = [r.proxy.run_id for r in (real, conflicting, small) if r.proxy is not None]
     if len(set(run_ids)) != 3:
         raise AssertionError("a lab does not resolve each request under a new run ID")
@@ -1537,7 +1540,7 @@ def _check_lab(lab: LabAPI, who: str) -> None:
         ),
     ):
         _refuses(what, call, state, who=who)
-    foreign = FakeResolver().resolve(fixtures.proxied_training_request(), RunId("run-99"))
+    foreign = FakeResolver().resolve(fixtures.short_training_request(), RunId("run-99"))
     assert not isinstance(foreign, Infeasible)
     _refuses(
         "a job it did not resolve",
@@ -1580,8 +1583,13 @@ def _check_lab(lab: LabAPI, who: str) -> None:
     ):
         _refuses(what, call, state, who=who)
 
-    lab.run_until(VirtualTime(1000))
-    _refuses("a past time", lambda: lab.run_until(VirtualTime(999)), state, who=who)
+    # Two steps and a half into the first job: it has steps to lose, and no checkpoint yet.
+    assert isinstance(real, ResolvedTrainingJob) and isinstance(real.proxy, TrainingJob)
+    work = real.target_estimate.run.time
+    step = convert(work.magnitude, work.unit, Unit.S) / real.proxy.steps
+    struck = VirtualTime(2.5 * step)
+    lab.run_until(struck)
+    _refuses("a past time", lambda: lab.run_until(VirtualTime(struck - 1)), state, who=who)
     victim = running[first].nodes[0]
     lab.inject_failure(victim)
     _refuses("a failure of a node already down", lambda: lab.inject_failure(victim), state, who=who)
@@ -1591,10 +1599,10 @@ def _check_lab(lab: LabAPI, who: str) -> None:
     ):
         raise AssertionError("a lab does not fail a running job's node and its job")
     lab.pause()
-    if lab.now() != VirtualTime(1000):
+    if lab.now() != struck:
         raise AssertionError("a lab's clock moves while paused")
     snap = lab.snapshot()
-    if (snap.id, snap.t) != (1, VirtualTime(1000)) or lab.snapshot().id != 2:
+    if (snap.id, snap.t) != (1, struck) or lab.snapshot().id != 2:
         raise AssertionError("a lab does not number its snapshots from 1 at the clock's time")
 
     lab.run_until(VirtualTime(1e9))  # long past every job's work
@@ -1615,7 +1623,7 @@ def _check_lab(lab: LabAPI, who: str) -> None:
     if any(ended[j] is not JobState.COMPLETED for j in ended if j not in (first, pending[0])):
         raise AssertionError("a lab does not complete a job nobody cancelled or failed")
     late = lab.submit(
-        lab.confirm(_resolved(lab, fixtures.host_budget_training_request()), accept_defaults=True)
+        lab.confirm(_resolved(lab, fixtures.short_host_training_request()), accept_defaults=True)
     )
     if [(q.job_id, q.state) for q in lab.queue()] != [(late, JobState.RUNNING)]:
         raise AssertionError("a lab with free nodes does not start a job")
@@ -1634,13 +1642,12 @@ def _check_lab(lab: LabAPI, who: str) -> None:
     if [r.job_id for r in lab.accounting([third, first])] != [first, third]:
         raise AssertionError("a lab does not give accounting by job ID")
     _refuses("accounting of an unknown job", lambda: lab.accounting([JobId(99)]), state, who=who)
-    assert isinstance(real.proxy, TrainingJob)
     _check_register_and_promote(lab, real.proxy.model, first, second, late, who)
     _check_register_stopped(lab, who)
 
 
 def _submit_real_training(lab: LabAPI) -> tuple[JobId, TrainingJob]:
-    resolved = _resolved(lab, fixtures.proxied_training_request())
+    resolved = _resolved(lab, fixtures.short_training_request())
     proxy = resolved.proxy
     assert isinstance(proxy, TrainingJob)
     return lab.submit(lab.confirm(resolved, accept_defaults=True)), proxy

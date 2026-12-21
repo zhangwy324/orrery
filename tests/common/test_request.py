@@ -89,6 +89,24 @@ def test_every_request_fixture_and_its_resolution_round_trip() -> None:
         check_round_trip(result)
 
 
+def test_the_short_fixtures_train_the_tokens_their_requests_set() -> None:
+    short = fixtures.short_training_resolution()
+    host = fixtures.short_host_training_resolution()
+    for resolved in (short, host):
+        proxy = _proxy_of(resolved)
+        tokens = resolved.request.proxy.training_tokens
+        assert tokens is not None and proxy.steps * proxy.plan.tokens_per_step == tokens.magnitude
+        assert proxy.steps == 128
+        assert resolved.origin("proxy", "steps") is Origin.USER
+        assert ProxyRule.TOKENS_PER_PARAMETER not in {r.rule for r in resolved.proxy_plan}
+        assert resolved.conflicts == ()
+    # The same target as the full-length fixtures: a cluster job, and one on the host's node.
+    assert short.target == fixtures.proxied_training_resolution().target
+    assert host.resources == fixtures.host_budget_training_resolution().resources
+    for untargeted in (host, fixtures.host_budget_training_resolution()):
+        assert ProxyRule.SAME_AS_TARGET in {r.rule for r in untargeted.proxy_plan}
+
+
 def test_an_empty_request_sets_nothing_on_either_side() -> None:
     request = TrainingJobRequest()
     assert request.target == TrainingTargetRequest()

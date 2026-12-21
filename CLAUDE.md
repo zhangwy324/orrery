@@ -18,8 +18,10 @@ uv sync --locked
 uv run ruff check
 uv run ruff format --check
 uv run pyright
-uv run pytest
+uv run pytest -n auto
 ```
+
+`-n auto` runs the tests in parallel (pytest-xdist). It stays on the command line, not in pytest's `addopts`, because mutmut runs pytest in its own process.
 
 Changes to GPU paths need a local `uv run pytest` on a CUDA machine as well, since CI skips `gpu` tests.
 

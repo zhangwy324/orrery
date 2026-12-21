@@ -209,7 +209,7 @@ def _kinds(events: Iterable[LabEvent]) -> list[str]:
 def test_the_fake_lab_runs_jobs_first_in_first_out(tmp_path: Path) -> None:
     lab = _fake(fixtures.multi_rack_cluster(), LabDir(tmp_path))
     big = _submit(lab, fixtures.modeled_training_request())  # all 16 nodes
-    small = _submit(lab, fixtures.host_budget_training_request())  # 1 node, waits anyway
+    small = _submit(lab, fixtures.short_host_training_request())  # 1 node, waits anyway
     assert [(q.job_id, q.state) for q in lab.queue()] == [
         (big, JobState.RUNNING),
         (small, JobState.PENDING),
@@ -450,7 +450,7 @@ def test_the_fake_lab_writes_a_result_directory_that_reads_back(tmp_path: Path) 
 def test_the_same_lab_history_gives_the_same_events(tmp_path: Path) -> None:
     def run(folder: str) -> tuple[LabEvent, ...]:
         lab = _fake(fixtures.multi_rack_cluster(), LabDir(tmp_path / folder))
-        _submit(lab, fixtures.proxied_training_request())
+        _submit(lab, fixtures.short_training_request())
         _submit(lab, fixtures.modeled_training_request())
         lab.inject_failure(5)
         lab.run_until(VirtualTime(3e8))
@@ -752,6 +752,25 @@ class _EndsFailedJobs(FakeLab):
         super().inject_failure(node)
         for job_id in running:
             self.cancel(job_id)
+
+
+class _EndsFailedJobsThatSavedNothing(FakeLab):
+    """Ends a job whose node failed after it ran steps but before it saved any."""
+
+    def inject_failure(self, node: int) -> None:
+        lost = [j.job_id for j in self._running() if node in j.nodes and j.data and j.saved == 0]
+        super().inject_failure(node)
+        for job_id in lost:
+            self.cancel(job_id)
+
+
+class _LogsLostStepsAgain(FakeLab):
+    """Logs the steps a restarted job runs again, which its tracker already has."""
+
+    def inject_failure(self, node: int) -> None:
+        for job in self._running():
+            job.logged = 0
+        super().inject_failure(node)
 
 
 # Labs that break one part of a guard, and nothing else the check looks at: each case fails
@@ -1125,6 +1144,7 @@ class _AccountsAJobUnderAnotherRun(FakeLab):
         (_ChargesNothing, "charges it no accelerator time"),
         (_KeepsCancelledNodes, "free a cancelled running job's nodes"),
         (_EndsFailedJobs, "does not restart a job whose node failed"),
+        (_EndsFailedJobsThatSavedNothing, "does not restart a job whose node failed"),
         (_LetsOwnFailuresOut, "lets a job's own failure out"),
         (_BlamesTheFleet, "own failure as its reason"),
         (_LosesNothing, "loses no work"),
@@ -1165,6 +1185,11 @@ def test_conformance_catches_a_lab_that_breaks_the_contract(
         _check(kind)
 
 
+def test_conformance_runs_steps_again_after_a_node_failure() -> None:
+    with pytest.raises(ValueError, match="step 1 is before the run's latest, 2"):  # the tracker's
+        _check(_LogsLostStepsAgain)
+
+
 @pytest.mark.parametrize(
     ("kind", "match"),
     [
@@ -1195,8 +1220,8 @@ def test_an_ended_event_is_what_the_lab_reports(tmp_path: Path) -> None:
 
 
 def _trained(lab: FakeLab) -> RunId:
-    """Run the proxied training fixture to its end, and give its run."""
-    _submit(lab, fixtures.proxied_training_request())
+    """Run the short training fixture to its end, and give its run."""
+    _submit(lab, fixtures.short_training_request())
     lab.run_until(VirtualTime(2e7))
     (ended,) = EventLog(events=lab.events()).ended()
     return ended.run_id
@@ -1842,8 +1867,8 @@ def test_a_modeled_run_cannot_be_registered_for_want_of_a_model(tmp_path: Path) 
         lab.register(fixtures.CHAT_MODEL, ended.run_id, "dev")
 
 
-_WORK = fixtures.proxied_training_resolution().target_estimate.run.time.magnitude
-"""The proxied training fixture's work, in virtual seconds: four checkpoints over it."""
+_WORK = fixtures.short_training_resolution().target_estimate.run.time.magnitude
+"""The short training fixture's work, in virtual seconds: four checkpoints over it."""
 
 
 def _saved(lab: FakeLab) -> list[CheckpointRef]:
@@ -1855,7 +1880,7 @@ def _saved(lab: FakeLab) -> list[CheckpointRef]:
 
 
 def _proxy_dataset() -> DatasetSource:
-    proxy = fixtures.proxied_training_resolution().proxy
+    proxy = fixtures.short_training_resolution().proxy
     assert isinstance(proxy, TrainingJob)
     return proxy.dataset
 
@@ -1864,7 +1889,7 @@ def test_a_cancelled_run_ends_with_its_data_and_registers_at_its_last_checkpoint
     tmp_path: Path,
 ) -> None:
     lab = _fake(fixtures.multi_rack_cluster(), LabDir(tmp_path))
-    job = _submit(lab, fixtures.proxied_training_request())
+    job = _submit(lab, fixtures.short_training_request())
     lab.run_until(VirtualTime(_WORK * 0.6))  # past two quarterly checkpoints
     lab.cancel(job)
     (ended,) = EventLog(events=lab.events()).ended()
@@ -1878,7 +1903,7 @@ def test_a_cancelled_run_ends_with_its_data_and_registers_at_its_last_checkpoint
 
 
 def test_a_timed_out_run_ends_with_its_data_and_registers(tmp_path: Path) -> None:
-    resolved = fixtures.proxied_training_resolution()
+    resolved = fixtures.short_training_resolution()
     limit = Value(magnitude=_WORK * 0.3, unit=Unit.S, provenance=Provenance.ASSUMED)
     limited = resolved.model_validate(
         {
@@ -1900,7 +1925,7 @@ def test_a_timed_out_run_ends_with_its_data_and_registers(tmp_path: Path) -> Non
         runner=FakeRunner(LabDir(tmp_path)),
         tracker=InMemoryTracker(),
     )
-    _submit(lab, fixtures.proxied_training_request())
+    _submit(lab, fixtures.short_training_request())
     lab.run_until(VirtualTime(_WORK * 2))
     (ended,) = EventLog(events=lab.events()).ended()
     (saved,) = _saved(lab)
@@ -1929,7 +1954,7 @@ def test_a_run_cancelled_after_a_failure_keeps_the_data_it_read_before(tmp_path:
 
 def test_a_run_cancelled_before_its_first_step_ends_with_no_data(tmp_path: Path) -> None:
     lab = _fake(fixtures.multi_rack_cluster(), LabDir(tmp_path))
-    job = _submit(lab, fixtures.proxied_training_request())
+    job = _submit(lab, fixtures.short_training_request())
     assert [q.state for q in lab.queue()] == [JobState.RUNNING]
     lab.cancel(job)
     (ended,) = EventLog(events=lab.events()).ended()
@@ -1978,7 +2003,7 @@ def test_a_run_failing_on_its_own_ends_failed_and_registers_at_its_checkpoint(
     tmp_path: Path,
 ) -> None:
     lab, runner = _failing_lab(tmp_path)
-    job = _submit(lab, fixtures.proxied_training_request())
+    job = _submit(lab, fixtures.short_training_request())
     lab.run_until(VirtualTime(_WORK * 0.35))  # past the first quarterly checkpoint
     (queued,) = lab.queue()
     runner.fail(queued.run_id, JobFailure.OOM)
@@ -2004,7 +2029,7 @@ def test_a_run_failing_on_its_own_restarts_from_its_checkpoint_within_its_retrie
     tmp_path: Path,
 ) -> None:
     lab, runner = _failing_lab(tmp_path, retries=1)
-    job = _submit(lab, fixtures.proxied_training_request())
+    job = _submit(lab, fixtures.short_training_request())
     lab.run_until(VirtualTime(_WORK * 0.35))
     runner.fail(lab.queue()[0].run_id)  # a crash
     lab.run_until(VirtualTime(_WORK * 0.45))
@@ -2022,7 +2047,7 @@ def test_a_run_failing_on_its_own_restarts_from_its_checkpoint_within_its_retrie
 
 def test_a_run_failing_on_its_own_past_its_retries_ends_failed(tmp_path: Path) -> None:
     lab, runner = _failing_lab(tmp_path, retries=1)
-    _submit(lab, fixtures.proxied_training_request())
+    _submit(lab, fixtures.short_training_request())
     for t in (0.35, 0.45, 0.55):  # fail, restart from 0.25, then fail again
         lab.run_until(VirtualTime(_WORK * t))
         if lab.queue():
@@ -2034,7 +2059,7 @@ def test_a_run_failing_on_its_own_past_its_retries_ends_failed(tmp_path: Path) -
 
 def test_a_node_failure_does_not_use_up_a_jobs_retries(tmp_path: Path) -> None:
     lab, runner = _failing_lab(tmp_path, retries=1)
-    _submit(lab, fixtures.proxied_training_request())
+    _submit(lab, fixtures.short_training_request())
     lab.run_until(VirtualTime(_WORK * 0.35))
     lab.inject_failure(0)
     lab.run_until(VirtualTime(_WORK * 0.35 + 3600))  # repaired, restarted
@@ -2064,7 +2089,7 @@ def test_a_failed_checkpoint_save_saves_nothing_and_restarts_from_the_start(
 ) -> None:
     lab, runner = _failing_lab(tmp_path, retries=1)
     _failing_save(monkeypatch, runner, at=1)
-    job = _submit(lab, fixtures.proxied_training_request())
+    job = _submit(lab, fixtures.short_training_request())
     lab.run_until(VirtualTime(_WORK * 3))
     story = _kinds(EventLog(events=lab.events()).of_job(job))
     assert story[:4] == ["job_submitted", "job_started", "job_failed", "job_restarted"]
@@ -2083,7 +2108,7 @@ def test_a_failed_final_save_ends_the_run_failed_at_its_last_checkpoint(
 ) -> None:
     lab, runner = _failing_lab(tmp_path)
     _failing_save(monkeypatch, runner, at=4)  # three quarterly saves, then the end's
-    _submit(lab, fixtures.proxied_training_request())
+    _submit(lab, fixtures.short_training_request())
     lab.run_until(VirtualTime(_WORK * 3))
     (ended,) = EventLog(events=lab.events()).ended()
     *_, last = _saved(lab)

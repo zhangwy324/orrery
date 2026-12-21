@@ -17,6 +17,7 @@ dev = [
   "mutmut==3.10.0",
   "pyright[nodejs]",
   "pytest",
+  "pytest-xdist>=3.9.0",
   "ruff",
   "types-pyyaml>=6.0.12.20261220",
 ]
