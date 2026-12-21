@@ -58,10 +58,12 @@ class ResultDir(LabDir):
     def read_events(self) -> EventLog:
         """Parse ``events.jsonl`` strictly; ``ConfigError`` names the line that fails."""
         text = _read(self.events)
+        if "\r" in text:
+            raise ConfigError(self.events, ["a line ends in \\r: lines end in \\n alone"])
         events: list[LabEvent] = []
         for number, line in enumerate(text.split("\n")[:-1] if text else (), start=1):
             try:
-                events.append(_EVENT.validate_json(line, strict=True))
+                events.append(_EVENT.validate_json(line))
             except ValidationError as error:
                 raise ConfigError(self.events, [f"line {number}: {error}"]) from error
         if text and not text.endswith("\n"):
@@ -79,7 +81,7 @@ class ResultDir(LabDir):
     def read_accounting(self) -> tuple[JobAccounting, ...]:
         """Parse ``accounting.json`` strictly: records sorted by job ID, one per job."""
         try:
-            records = _ACCOUNTING.validate_json(_read(self.accounting), strict=True)
+            records = _ACCOUNTING.validate_json(_read(self.accounting))
             if _by_job(records) != records:
                 raise ValueError("records are not sorted by job ID")
         except (ValidationError, ValueError) as error:

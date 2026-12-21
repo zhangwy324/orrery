@@ -1,13 +1,13 @@
 """What happened in the lab: job and node events, and each job's accounting (GAP-1).
 
-Box 4 records an event for every change to a job or a node, on the virtual clock, and
+Box 4 records an event for every change to a job or a node of its one cluster (a lab
+has one, so a node is its number), on the virtual clock, and
 keeps a ``JobAccounting`` record per job in Slurm's ``sacct`` terms (FR-SCH-3). Both go
 into a scenario's result directory (``ResultDir``), which box 5 renders. Job states use
 Slurm's names (FR-IF-1). Serving, autoscaler and rollout events come with their epics.
 """
 
 import itertools
-from collections.abc import Iterable
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 
@@ -190,8 +190,11 @@ def _own_checkpoint(run_id: RunId, checkpoint: CheckpointRef | None) -> None:
 
 
 def _accelerator_time(value: Value, what: str) -> None:
+    """Accelerator time on virtual GPUs: non-negative, and Modeled."""
     if value.unit.dimension is not Dimension.ACCELERATOR_TIME or value.magnitude < 0:
         raise ValueError(f"{what} is a non-negative accelerator time, not {value.unit}")
+    if value.provenance is not Provenance.MODELED:
+        raise ValueError(f"{what} on virtual GPUs is Modeled")
 
 
 type JobEvent = JobSubmitted | JobStarted | JobCheckpointed | JobFailed | JobRestarted | JobEnded
@@ -203,8 +206,9 @@ class EventLog(Contract):
     """A lab's events in order: each ``seq`` one more than the last, from 0, times never back.
 
     Each job's events tell one story: submitted first, once, under one run ID; started once,
-    before any checkpoint, failure or restart; a restart only after a failure; ended last,
-    once. A job started but not ended is still running.
+    before any checkpoint, failure or restart; after a failure only a restart or its end;
+    ended last, once, and only cancelled if it never started. A job started but not ended
+    is still running, or waiting to restart.
     """
 
     events: tuple[LabEvent, ...] = ()
@@ -233,10 +237,6 @@ class EventLog(Contract):
         """Every job's end, in order."""
         return tuple(e for e in self.events if isinstance(e, JobEnded))
 
-    @classmethod
-    def of(cls, events: Iterable[LabEvent]) -> Self:
-        return cls(events=tuple(events))
-
 
 def _check_story(job_id: JobId, story: list[JobEvent]) -> None:
     first, *rest = story
@@ -258,12 +258,16 @@ def _check_story(job_id: JobId, story: list[JobEvent]) -> None:
             started = True
         elif kind in _RUNNING and not started:
             raise ValueError(f"job {job_id} has a {kind} event before it started")
+        if failed and kind not in ("job_restarted", "job_ended"):
+            raise ValueError(f"job {job_id} has a {kind} event before it restarts")
         if kind == "job_restarted":
             if not failed:
                 raise ValueError(f"job {job_id} restarts without failing")
             failed = False
         if kind == "job_failed":
             failed = True
+        if isinstance(event, JobEnded) and not started and event.state is not JobState.CANCELLED:
+            raise ValueError(f"job {job_id} ends {event.state} without starting")
         ended = kind == "job_ended"
 
 
@@ -304,8 +308,6 @@ class JobAccounting(Contract):
         if (self.start is None) != (self.accelerators == 0):
             raise ValueError("a job that started has accelerators, and only such a job")
         _accelerator_time(self.accelerator_time, "accelerator time")
-        if self.accelerator_time.provenance is not Provenance.MODELED:
-            raise ValueError("accelerator time on virtual GPUs is Modeled")
         return self
 
     @property

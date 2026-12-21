@@ -109,6 +109,28 @@ def test_a_job_restarts_only_after_a_failure() -> None:
         _log(_renumbered([*events[:8], events[7]]))
 
 
+def test_a_failed_job_only_restarts_or_ends() -> None:
+    events = _events()
+    failed = [events[0], events[1], events[4]]
+    later = VirtualTime(6000)
+    with pytest.raises(ValidationError, match="job_checkpointed event before it restarts"):
+        _log(_renumbered([*failed, _with(events[2], t=later)]))
+    with pytest.raises(ValidationError, match="job_failed event before it restarts"):
+        _log(_renumbered([*failed, _with(events[4], t=later)]))
+    ended = _with(events[8], t=later, state=JobState.NODE_FAIL, checkpoint=None, data=())
+    assert _log(_renumbered([*failed, ended])).ended()[0].state is JobState.NODE_FAIL
+
+
+@pytest.mark.parametrize("state", [JobState.COMPLETED, JobState.FAILED, JobState.TIMEOUT])
+def test_a_job_that_never_started_ends_only_cancelled(state: JobState) -> None:
+    events = _events()
+    never = _with(events[8], state=state, checkpoint=None, data=())
+    with pytest.raises(ValidationError, match=f"ends {state} without starting"):
+        _log(_renumbered([events[0], never]))
+    cancelled = _with(never, state=JobState.CANCELLED)
+    assert _log(_renumbered([events[0], cancelled])).ended()[0].state is JobState.CANCELLED
+
+
 def test_nothing_follows_a_jobs_end() -> None:
     events = _events()
     with pytest.raises(ValidationError, match="job_checkpointed event after it ended"):
@@ -135,17 +157,11 @@ def test_a_job_does_not_end_pending_or_running(state: JobState) -> None:
         JobEnded(seq=0, t=VirtualTime(0), state=state, job_id=_JOB_ID, run_id=_RUN)
 
 
-def test_an_events_checkpoint_is_its_own_runs() -> None:
+@pytest.mark.parametrize("index", [2, 7, 8])  # checkpointed, restarted, ended
+def test_an_events_checkpoint_is_its_own_runs(index: int) -> None:
     other = CheckpointRef(run_id=RunId("run-2"), step=5)
     with pytest.raises(ValidationError, match="run-2's, not run-1's"):
-        JobEnded(
-            seq=0,
-            t=VirtualTime(0),
-            state=JobState.COMPLETED,
-            checkpoint=other,
-            job_id=_JOB_ID,
-            run_id=_RUN,
-        )
+        _with(_events()[index], checkpoint=other)
 
 
 def test_an_eval_jobs_end_carries_its_own_result() -> None:
@@ -175,6 +191,7 @@ def test_an_eval_jobs_end_carries_its_own_result() -> None:
     [
         Value(magnitude=1.0, unit=Unit.S, provenance=Provenance.MODELED),
         Value(magnitude=-1.0, unit=Unit.GPU_H, provenance=Provenance.MODELED),
+        Value(magnitude=1.0, unit=Unit.GPU_H, provenance=Provenance.MEASURED),
     ],
 )
 def test_a_failures_lost_work_is_accelerator_time(lost: Value) -> None:
@@ -189,7 +206,7 @@ def test_an_event_of_an_unknown_kind_is_refused() -> None:
         EventLog.model_validate_json('{"events": [{"kind": "job_teleported", "seq": 0, "t": 0}]}')
 
 
-def test_a_job_state_is_slurms_name() -> None:
+def test_a_job_state_is_slurms_name_and_an_event_its_kind() -> None:
     submitted = JobSubmitted(seq=0, t=VirtualTime(0), job_id=_JOB_ID, run_id=_RUN)
     assert '"kind":"job_submitted"' in submitted.model_dump_json()
     assert JobState("NODE_FAIL") is JobState.NODE_FAIL
@@ -285,6 +302,7 @@ def test_an_empty_event_log_is_an_empty_file(tmp_path: Path) -> None:
         ("not json\n", "line 1"),
         ('{"kind": "node_resumed", "seq": 0, "t": 0, "node": 0}', "no line end"),
         ('{"kind": "node_resumed", "seq": 1, "t": 0, "node": 0}\n', "seq 1"),
+        ('{"kind": "node_resumed", "seq": 0, "t": 0, "node": 0}\r\n', "line ends in"),
     ],
 )
 def test_events_that_do_not_parse_strictly_are_refused(
