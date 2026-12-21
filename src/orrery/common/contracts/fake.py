@@ -212,8 +212,7 @@ def fake_parameter_count(model: ModelSpec) -> Value:
 
     Every weight matrix, experts included and norms left out, with an output head apart
     from the embedding even when the config sets ``tie_word_embeddings``. Box 2 traces it
-    for real;
-    the resolver's fixtures take it from here (T12-D7).
+    for real; the resolver's fixtures take it from here (T12-D7).
     """
     return _modeled(_size(model).parameters, Unit.ONE, "parameters from the config", exact=True)
 
