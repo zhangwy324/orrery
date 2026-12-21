@@ -14,21 +14,26 @@ An ``EvalJob`` evaluates a saved checkpoint the same way, batch by batch, and it
 gives an ``EvalResult`` once done (T11-D10, GAP-2). A ``ServingJob`` runs the real engine
 on a checkpoint; box 4 sends it requests one at a time and gets Measured timings back.
 
-Every refusal by a handle or a runner is a ``ValueError`` that changes nothing.
+Every refusal by a handle or a runner is a ``ValueError`` that changes nothing. A job
+failing on its own, out of memory or crashed, is a ``RealJobFailed`` from the handle's
+working call; the handle is then dead and its run ID free, so box 4 relaunches it from
+its last checkpoint (FR-RL-2, T47-D1 to T47-D3).
 """
 
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, ClassVar, Literal, Protocol, Self, overload
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, JsonValue, field_validator, model_validator
 
 from orrery.common.contracts.workload import (
     HfDatasetId,
     HfModelId,
+    HuggingFaceModel,
     ModelSpec,
     ParallelPlan,
     ServingLayout,
+    max_context,
 )
 from orrery.common.core import (
     Contract,
@@ -184,8 +189,14 @@ class ServingJob(Contract):
     ``tokenizer`` it was trained with. ``layout`` is a one-device ``ServingLayout``, its
     precisions the weights' and KV cache's (FR-SV-4); ``max_model_len`` (prompt and output
     tokens of one request) and ``max_num_seqs`` (sequences batched at once) are vLLM's
-    engine limits, set by box 4 as box 3 makes no sizing choice (T1-D7); requests come one
-    at a time for now (T11-D11), so ``max_num_seqs`` matters once they come concurrently.
+    engine limits, set by box 4 as box 3 makes no sizing choice (T1-D7); ``max_model_len``
+    is at most the model's context where the model states one (as ``Preset`` reads it:
+    a Hugging Face config's ``max_position_embeddings``, or a factory config's value under
+    its context knob), as vLLM refuses a longer one. That reads less than vLLM does, so for
+    a Hugging Face config it refuses only what vLLM would by default: a config whose
+    ``rope_scaling`` or ``rope_parameters`` names a rope type other than ``default``, which
+    vLLM stretches the context by, is not capped (T52-D3). Requests come one at a time for
+    now (T11-D11), so ``max_num_seqs`` matters once they come concurrently.
     ``seed`` seeds sampling for requests that give none.
     """
 
@@ -207,7 +218,35 @@ class ServingJob(Contract):
             raise ValueError(f"a real job runs on one device, not {self.layout.accelerators}")
         if self.checkpoint.run_id == self.run_id:
             raise ValueError(f"a serving run {self.run_id} serves another run's checkpoint")
+        context = _serving_context(self.model)
+        if context is not None and self.max_model_len > context:
+            raise ValueError(
+                f"max_model_len {self.max_model_len} exceeds the model's context of {context}"
+            )
         return self
+
+
+def _serving_context(model: ModelSpec) -> int | None:
+    """The model's context as vLLM would at least allow it, or None for no cap."""
+    if isinstance(model, HuggingFaceModel) and isinstance(model.config, dict):
+        for key in ("rope_scaling", "rope_parameters"):
+            if _scales_rope(model.config.get(key)):
+                return None
+    return max_context(model)
+
+
+def _scales_rope(rope: JsonValue) -> bool:
+    """Whether rope settings may stretch the context: anything but none or the default type.
+
+    Transformers v5 writes ``rope_parameters`` with ``rope_type`` ``default`` on every
+    unscaled model, which stretches nothing.
+    """
+    if rope is None:
+        return False
+    if isinstance(rope, dict):
+        kind = rope.get("rope_type", rope.get("type"))
+        return kind != "default"
+    return True
 
 
 RealJob = Annotated[TrainingJob | EvalJob | ServingJob, Field(discriminator="kind")]
@@ -276,6 +315,38 @@ class RequestResult(Contract):
         return self
 
 
+class JobFailure(StrEnum):
+    """Why a real job failed on its own: out of memory box 3 could not degrade away (NFR-2),
+    or a crash of its worker.
+    """
+
+    OOM = "oom"
+    CRASH = "crash"
+
+
+class RealJobFailed(Exception):
+    """A real job failed on its own (T47-D1): its ``reason`` and box 3's ``detail``.
+
+    Not a ``ValueError``: a refusal changes nothing, while this ends the job. A handle's
+    working call raises it (training ``step`` and ``save``, eval ``step``, serving
+    ``submit_request``), only for a call the contract takes; a kill never does (T47-D2).
+    Until that call raises, the handle is alive and holds its run ID, even if its worker
+    has already died; then it is dead as if killed, and its runner has freed the run ID.
+    The steps done are as before the call, whose reports are lost, and a save that failed
+    has left no checkpoint folder it had not saved before, so a checkpoint is written
+    whole or not at all (T47-D3).
+    """
+
+    def __init__(self, reason: JobFailure, detail: str) -> None:
+        reason = JobFailure(reason)  # a reason box 3 read from its worker, parsed once
+        super().__init__(reason, detail)  # both in args, so it pickles across processes
+        self.reason = reason
+        self.detail = detail
+
+    def __str__(self) -> str:
+        return f"the job failed ({self.reason.value}): {self.detail}"
+
+
 def _measured_values(values: FrozenMap[Value], what: str) -> FrozenMap[Value]:
     for key, value in values.items():
         if not key.strip():
@@ -326,7 +397,8 @@ class EvalResult(Contract):
 class TrainingHandle(Protocol):
     """A running training job, as ``Runner.launch`` or ``Runner.relaunch`` returns it.
 
-    It is alive until ``kill``; then every ``step`` and ``save`` is refused. A job run to its
+    It is alive until ``kill``, or until its job fails on its own and ``step`` or ``save``
+    raises ``RealJobFailed``; then every ``step`` and ``save`` is refused. A job run to its
     end stays alive, holding its run ID, until box 4 kills it.
     """
 
@@ -347,7 +419,7 @@ class TrainingHandle(Protocol):
 
     @property
     def alive(self) -> bool:
-        """True until ``kill``, a job run to its end included."""
+        """True until ``kill`` or a failure, a job run to its end included."""
         ...
 
     @property
@@ -360,18 +432,22 @@ class TrainingHandle(Protocol):
 
         ``n`` is an ``int`` of at least 1 that does not pass the job's ``steps``. Blocks
         until the steps are done (T11-D4). Every report holds the step's ``train/loss``.
+        Raises ``RealJobFailed`` if the job fails on its own, ``steps_done`` left as it was.
         """
         ...
 
     def save(self) -> CheckpointRef:
         """Save a checkpoint at ``steps_done``, blocking until it is written, and return it.
 
-        Saving twice at one step gives one checkpoint.
+        Saving twice at one step gives one checkpoint. Raises ``RealJobFailed`` if the job
+        fails on its own, leaving no checkpoint it had not saved before.
         """
         ...
 
     def kill(self) -> None:
-        """Stop the job at once, losing work since its last checkpoint; again does nothing."""
+        """Stop the job at once, losing work since its last checkpoint; again, or once the
+        job has failed, does nothing.
+        """
         ...
 
 
@@ -379,8 +455,8 @@ class EvalHandle(Protocol):
     """A running eval, as ``Runner.launch`` returns it for an ``EvalJob`` (T11-D9, T11-D10).
 
     It steps over the eval's batches like a training job, saves nothing, and is not
-    relaunched: an eval killed part way is launched again. ``result`` is ready once every
-    step is done, a killed eval's included.
+    relaunched: an eval killed part way, or failed (``RealJobFailed`` from ``step``), is
+    launched again. ``result`` is ready once every step is done, a killed eval's included.
     """
 
     @property
@@ -400,14 +476,15 @@ class EvalHandle(Protocol):
 
     @property
     def alive(self) -> bool:
-        """True until ``kill``, an eval run to its end included."""
+        """True until ``kill`` or a failure, an eval run to its end included."""
         ...
 
     def step(self, n: int) -> tuple[StepReport, ...]:
         """Run the next ``n`` batches and return a report per batch, in order.
 
         ``n`` is an ``int`` of at least 1 that does not pass the job's ``steps``. Blocks
-        until the batches are done; reports may hold no Values.
+        until the batches are done; reports may hold no Values. Raises ``RealJobFailed``
+        if the eval fails on its own, ``steps_done`` left as it was.
         """
         ...
 
@@ -420,14 +497,14 @@ class EvalHandle(Protocol):
         ...
 
     def kill(self) -> None:
-        """Stop the eval at once; again does nothing."""
+        """Stop the eval at once; again, or once it has failed, does nothing."""
         ...
 
 
 class ServingHandle(Protocol):
     """A running engine, as ``Runner.launch`` returns it for a ``ServingJob`` (T11-D9).
 
-    It serves until killed: it has no steps and no end, and is launched again if killed.
+    It serves until killed or failed: it has no steps and no end, and is launched again.
     """
 
     @property
@@ -437,20 +514,21 @@ class ServingHandle(Protocol):
 
     @property
     def alive(self) -> bool:
-        """True until ``kill``."""
+        """True until ``kill`` or a failure."""
         ...
 
     def submit_request(self, request: ServingRequest) -> RequestResult:
         """Serve ``request`` and return its result, blocking until it is done (T11-D11).
 
-        Refused once killed, and for a request whose prompt and ``max_tokens`` together pass
-        the job's ``max_model_len``, as vLLM's API refuses it. Requests served one after
-        another share the prefix cache: a prompt repeated is read from it in part.
+        Refused once killed or failed, and for a request whose prompt and ``max_tokens``
+        together pass the job's ``max_model_len``, as vLLM's API refuses it. Requests served
+        one after another share the prefix cache: a prompt repeated is read from it in part.
+        Raises ``RealJobFailed`` if the engine fails on its own.
         """
         ...
 
     def kill(self) -> None:
-        """Stop the engine at once; again does nothing."""
+        """Stop the engine at once; again, or once it has failed, does nothing."""
         ...
 
 
@@ -458,7 +536,9 @@ class Runner(Protocol):
     """Starts real jobs: box 3 provides it, ``FakeRunner`` is the fake. Checked by ``check_runner``.
 
     A runner works in one lab directory. At most one live handle runs a run ID at a time;
-    jobs of different run IDs may run at once.
+    jobs of different run IDs may run at once. A handle that raised ``RealJobFailed`` is no
+    longer live. ``launch`` and ``relaunch`` never raise it: a job failing as it starts
+    fails at its handle's first working call (T47-D2).
     """
 
     @overload

@@ -240,8 +240,9 @@ class ServingJobRequest(Contract):
 
     Its fields are a ``ServingJob``'s, named the same, but its run ID, model and tokenizer,
     which are always the checkpoint's run's (T12-D23): what the request leaves out the
-    resolver fills in. A layout given here is for one device. Serving fleets and their
-    traffic are box 4's.
+    resolver fills in. A layout given here is for one device. A ``max_model_len`` past the
+    checkpoint's model's context resolves to no ``ServingJob``, so the resolver gives it
+    ``Infeasible`` (T12-D23). Serving fleets and their traffic are box 4's.
     """
 
     __hash__: ClassVar[None]  # for pyright: a model's config is a JSON payload (T21-D3)

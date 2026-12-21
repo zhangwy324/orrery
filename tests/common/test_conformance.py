@@ -11,15 +11,18 @@ from orrery.common import (
     ClusterSpec,
     Contract,
     FakePerformanceModel,
+    FrozenMap,
     MemoryReport,
     ModelSpec,
     ParallelPlan,
     PerformanceModel,
     Placement,
+    Precision,
     Provenance,
     RunEstimate,
     ServingIterationCost,
     ServingLayout,
+    ServingMemory,
     StepCost,
     Unit,
     Value,
@@ -92,16 +95,25 @@ def test_a_contract_that_loads_differently_through_load_config_fails() -> None:
     assert _comparisons == 2
 
 
-@pytest.mark.parametrize(
-    "contract",
-    [
-        _Ok(name="x", scale=math.inf),  # reads back from JSON (T7-D14), not a YAML 1.2 number
-        _Ok(name="a\x85b"),  # PyYAML would read U+0085 (NEL) as a line break
-    ],
-)
-def test_a_contract_that_does_not_load_through_load_config_fails(contract: _Ok) -> None:
+def test_a_contract_that_does_not_load_through_load_config_fails() -> None:
+    # Infinity reads back from JSON (T7-D14) but is not a YAML 1.2 number.
     with pytest.raises(AssertionError, match="does not load through load_config"):
-        check_round_trip(contract)
+        check_round_trip(_Ok(name="x", scale=math.inf))
+
+
+class _Labelled(Contract):
+    name: str
+    labels: FrozenMap[str]
+    inner: _Ok
+
+
+@pytest.mark.parametrize("char", ["\x85", "\u2028", "\u2029"])
+def test_a_contract_holding_a_yaml_1_1_line_break_round_trips(char: str) -> None:
+    # PyYAML reads NEL, LS and PS as line breaks, so they must be written escaped.
+    text = f"a{char}b"
+    check_round_trip(
+        _Labelled(name=text, labels=FrozenMap({text: text}), inner=_Ok(name=text, sizes=(1,)))
+    )
 
 
 def _modeled(value: Value, magnitude: float) -> Value:
@@ -311,6 +323,60 @@ class _UnsettledServing(_ServingEdit):
         return 1.0 + self.calls % 2
 
 
+class _ServingMemoryEdit(FakePerformanceModel):
+    """The fake's serving memory, changed by ``edit``."""
+
+    def edit(self, memory: ServingMemory, layout: ServingLayout) -> ServingMemory:
+        raise NotImplementedError
+
+    def serving_memory(
+        self, model: ModelSpec, layout: ServingLayout, cluster: ClusterSpec
+    ) -> ServingMemory:
+        return self.edit(super().serving_memory(model, layout, cluster), layout)
+
+
+class _RoomyServing(_ServingMemoryEdit):
+    def edit(self, memory: ServingMemory, layout: ServingLayout) -> ServingMemory:
+        return memory.model_copy(update={"capacity": _modeled(memory.capacity, 1e15)})
+
+
+class _AssumedServingMemory(_ServingMemoryEdit):
+    """Its KV tokens are labelled Assumed, built without validation."""
+
+    def edit(self, memory: ServingMemory, layout: ServingLayout) -> ServingMemory:
+        assumed = memory.kv_tokens.model_copy(update={"provenance": Provenance.ASSUMED})
+        return ServingMemory.model_construct(
+            weights=memory.weights,
+            kv_cache_per_token=memory.kv_cache_per_token,
+            capacity=memory.capacity,
+            kv_tokens=assumed,
+        )
+
+
+class _UnsettledServingMemory(_ServingMemoryEdit):
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def edit(self, memory: ServingMemory, layout: ServingLayout) -> ServingMemory:
+        self.calls += 1
+        if self.calls % 2:
+            return memory
+        return memory.model_copy(update={"kv_tokens": _modeled(memory.kv_tokens, 0.0)})
+
+
+class _FewerTokens(_ServingMemoryEdit):
+    """Holds no KV tokens when ``layout`` has ``field`` at ``value``."""
+
+    def __init__(self, field: str, value: object) -> None:
+        self.field = field
+        self.value = value
+
+    def edit(self, memory: ServingMemory, layout: ServingLayout) -> ServingMemory:
+        if getattr(layout, self.field) != self.value:
+            return memory
+        return memory.model_copy(update={"kv_tokens": _modeled(memory.kv_tokens, 0.0)})
+
+
 class _Flat(FakePerformanceModel):
     """Every run is one step, however many tokens."""
 
@@ -346,6 +412,14 @@ class _Flat(FakePerformanceModel):
         (_CacheSpeedsUp(), "more cached tokens is faster"),
         (_PrefillSpeedsUp(), "more new tokens is faster"),
         (_UnsettledServing(), "serving_iteration gives different costs"),
+        (_RoomyServing(), "serving memory offers more than the accelerator's memory"),
+        (_UnsettledServingMemory(), "serving_memory gives different reports"),
+        (_AssumedServingMemory(), "ServingMemory does not read back from its JSON"),
+        (
+            _FewerTokens("kv_cache_precision", Precision.FP8),
+            "an FP8 KV cache holds fewer tokens than a BF16 one",
+        ),
+        (_FewerTokens("tensor_parallel_size", 8), "TP 8 holds fewer KV tokens than TP 4"),
     ],
 )
 def test_a_performance_model_that_breaks_its_contract_fails_conformance(

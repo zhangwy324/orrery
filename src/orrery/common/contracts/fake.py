@@ -5,7 +5,8 @@ token at a fixed fraction of peak, and adds communication, bubble and optimizer 
 rules of thumb. Memory is mixed-precision Adam's bytes per parameter, sharded by the plan,
 plus activations per micro-batch in flight; a checkpoint is its weights and optimizer
 state over the storage's bandwidth; a serving iteration is a roofline over its FLOP and
-the weights and KV cache it reads. Every derivation says "fake". Boxes build and
+the weights and KV cache it reads; a serving replica caches as many tokens as fit beside
+its weights. Every derivation says "fake". Boxes build and
 test against it until box 2's real model replaces it behind the same ``PerformanceModel``
 protocol.
 """
@@ -20,6 +21,7 @@ from orrery.common.contracts.cost import (
     MemoryReport,
     RunEstimate,
     ServingIterationCost,
+    ServingMemory,
     StageMemory,
     StepCost,
 )
@@ -499,21 +501,9 @@ class FakePerformanceModel:
     ) -> ServingIterationCost:
         shape = _size(model)
         accelerator = cluster.node.accelerator
-        if layout.accelerators > cluster.accelerator_count:
-            raise ValueError(
-                f"the layout needs {layout.accelerators} accelerators, "
-                f"the cluster has {cluster.accelerator_count}"
-            )
-        if layout.expert_parallel_size > 1 and shape.experts_per_layer == 0:
-            raise ValueError("expert parallelism needs a mixture-of-experts model")
+        # Refuses a layout that cannot run, or whose weights do not fit.
+        self.serving_memory(model, layout, cluster)
         weights = shape.parameters * _STORED_BYTES[layout.weight_precision]
-        memory = accelerator.memory
-        usable = (1 - _RUNTIME_RESERVE) * convert(memory.magnitude, memory.unit, Unit.B)
-        if weights / layout.accelerators > usable:
-            raise ValueError(
-                f"the weights take {weights / layout.accelerators / 2**30:.1f} GiB an "
-                f"accelerator, more than {accelerator.name}'s usable memory"
-            )
         # Weights with no peak of their own (integer, or a format the accelerator lacks)
         # are weight-only quantized: dequantized to BF16 to compute.
         precision = layout.weight_precision
@@ -594,3 +584,59 @@ class FakePerformanceModel:
             communication=communication,
         )
         return ServingIterationCost(compute=compute, communication=communication, total=total)
+
+    def serving_memory(
+        self, model: ModelSpec, layout: ServingLayout, cluster: ClusterSpec
+    ) -> ServingMemory:
+        shape = _size(model)
+        accelerator = cluster.node.accelerator
+        if layout.accelerators > cluster.accelerator_count:
+            raise ValueError(
+                f"the layout needs {layout.accelerators} accelerators, "
+                f"the cluster has {cluster.accelerator_count}"
+            )
+        if layout.expert_parallel_size > 1 and shape.experts_per_layer == 0:
+            raise ValueError("expert parallelism needs a mixture-of-experts model")
+        # Every weight and every token's keys and values split evenly over the replica's
+        # accelerators: layers over the pipeline stages, heads over the tensor-parallel
+        # ranks. Simplifications box 2 should not copy: the first and last stages also hold
+        # the embedding and the head, and KV heads fewer than the TP ranks are replicated.
+        count = layout.accelerators
+        weights = _modeled(
+            shape.parameters * _STORED_BYTES[layout.weight_precision] / count,
+            Unit.B,
+            "parameters * weight_bytes / (tp * pp)",
+            exact=True,
+        )
+        per_token = _modeled(
+            2 * shape.depth * shape.kv_width * _STORED_BYTES[layout.kv_cache_precision] / count,
+            Unit.B,
+            "2 * layers * kv_width * kv_bytes / (tp * pp)",
+            exact=True,
+        )
+        memory = accelerator.memory
+        capacity = _modeled(
+            (1 - _RUNTIME_RESERVE) * convert(memory.magnitude, memory.unit, Unit.B),
+            Unit.B,
+            f"(1 - {_RUNTIME_RESERVE}) * memory",
+            exact=True,
+            memory=memory,
+        )
+        free = capacity.magnitude - weights.magnitude
+        if free < 0:
+            raise ValueError(
+                f"the weights take {weights.magnitude / 2**30:.1f} GiB an accelerator, "
+                f"more than {accelerator.name}'s usable memory"
+            )
+        kv_tokens = _modeled(
+            math.floor(free / per_token.magnitude),
+            Unit.TOKENS,
+            "floor((capacity - weights) / kv_cache_per_token)",
+            exact=True,
+            capacity=capacity,
+            weights=weights,
+            kv_cache_per_token=per_token,
+        )
+        return ServingMemory(
+            weights=weights, kv_cache_per_token=per_token, capacity=capacity, kv_tokens=kv_tokens
+        )

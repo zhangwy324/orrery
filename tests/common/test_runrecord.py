@@ -162,8 +162,10 @@ def test_record_round_trips_through_pickle() -> None:
 
 
 # Software versions as a record stores them: packages as a JSON object sorted by name.
+# The platform is the reference host's, Ubuntu 24.04 on WSL2.
+_PLATFORM = "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39"
 _STORED_VERSIONS = (
-    '{"orrery":"0.1.0","python":"3.13.1","platform":"Windows-11",'
+    f'{{"orrery":"0.1.0","python":"3.13.1","platform":"{_PLATFORM}",'
     '"packages":{"Pydantic":"2.0","numpy":"2.1","pyyaml":"6.0"}}'
 )
 
@@ -174,7 +176,7 @@ def test_software_versions_read_and_write_packages_as_a_sorted_json_object() -> 
     built = SoftwareVersions(
         orrery="0.1.0",
         python="3.13.1",
-        platform="Windows-11",
+        platform=_PLATFORM,
         packages=FrozenMap({"pyyaml": "6.0", "numpy": "2.1", "Pydantic": "2.0"}),
     )
     assert built == versions

@@ -6,6 +6,7 @@ from pydantic import ValidationError
 from orrery.common import (
     CheckpointRef,
     ConfigError,
+    Derivation,
     EventLog,
     JobAccounting,
     JobEnded,
@@ -15,6 +16,7 @@ from orrery.common import (
     JobSubmitted,
     LabDir,
     LabEvent,
+    NodeDrained,
     Provenance,
     ResultDir,
     RunId,
@@ -364,3 +366,38 @@ def test_accounting_out_of_job_order_is_refused(tmp_path: Path) -> None:
     result.accounting.write_text(f"[{second.model_dump_json()}, {first.model_dump_json()}]")
     with pytest.raises(ConfigError, match="not sorted"):
         result.read_accounting()
+
+
+_BREAKS = "a\x85b\u2028c\u2029d"
+
+
+def _without_raw_breaks(raw: bytes) -> bool:
+    text = raw.decode("utf-8")
+    return not any(char in text for char in "\x85\u2028\u2029")
+
+
+def test_events_holding_yaml_1_1_line_breaks_are_written_escaped(tmp_path: Path) -> None:
+    result = ResultDir(tmp_path)
+    events = _events()
+    drained = next(i for i, event in enumerate(events) if isinstance(event, NodeDrained))
+    events[drained] = _with(events[drained], reason=_BREAKS)
+    log = _log(events)
+    result.write_events(log)
+    raw = result.events.read_bytes()
+    assert _without_raw_breaks(raw) and b"a\\u0085b\\u2028c\\u2029d" in raw
+    assert raw.count(b"\n") == len(log.events)
+    assert result.read_events() == log
+
+
+def test_accounting_holding_yaml_1_1_line_breaks_is_written_escaped(tmp_path: Path) -> None:
+    result = ResultDir(tmp_path)
+    time = fixtures.training_job_accounting().accelerator_time
+    derivation = Derivation(formula=_BREAKS, source=_BREAKS)
+    time = Value(
+        magnitude=time.magnitude, unit=time.unit, provenance=time.provenance, derivation=derivation
+    )
+    record = _accounting(accelerator_time=time)
+    result.write_accounting([record])
+    raw = result.accounting.read_bytes()
+    assert _without_raw_breaks(raw) and raw.count(b"a\\u0085b\\u2028c\\u2029d") == 2
+    assert result.read_accounting() == (record,)

@@ -43,6 +43,7 @@ _ALL: list[Callable[[], Contract]] = [
     fixtures.large_dense_serving_layout,
     fixtures.decode_batch_state,
     fixtures.large_dense_serving_iteration_cost,
+    fixtures.large_dense_serving_memory,
     fixtures.large_dense_preset,
     fixtures.gpu_utilization_sample,
     fixtures.time_to_first_token_sample,
@@ -110,6 +111,30 @@ def test_every_fixture_hardware_number_is_assumed_with_a_source_and_formula(
         assert value.derivation is not None
         assert value.derivation.source
         assert value.derivation.formula
+
+
+def test_the_desktop_host_profile_describes_the_wsl2_reference_host() -> None:
+    host = fixtures.desktop_host_profile()
+    assert host.os.startswith("Linux-")
+    assert "-WSL2-" in host.os
+
+
+def test_the_desktop_host_counts_logical_cpus_not_physical_cores() -> None:
+    host = fixtures.desktop_host_profile()
+    physical_cores, threads_per_core = 8, 2  # the Ryzen 7 9700X, as lscpu reports it
+    assert f"{physical_cores}-Core" in host.cpu
+    assert host.cpu_cores == physical_cores * threads_per_core
+
+
+def test_the_desktop_host_memory_is_the_measured_share_wsl_gives_the_distro() -> None:
+    memory = fixtures.desktop_host_profile().memory
+    pc_memory = fixtures.desktop_cluster().node.host_memory.to(Unit.GIB).magnitude
+    assert memory.provenance is Provenance.MEASURED
+    assert memory.derivation is not None
+    assert memory.derivation.source is not None
+    assert "WSL2" in memory.derivation.source
+    assert "MemTotal" in memory.derivation.formula
+    assert 15 < memory.to(Unit.GIB).magnitude < pc_memory / 2
 
 
 def test_the_desktop_gpu_has_a_cited_peak_for_each_precision_the_host_runs() -> None:
