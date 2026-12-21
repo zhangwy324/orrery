@@ -17,10 +17,12 @@ from orrery.common import (
     ParallelPlan,
     PerformanceModel,
     Placement,
+    Precision,
     Provenance,
     RunEstimate,
     ServingIterationCost,
     ServingLayout,
+    ServingMemory,
     StepCost,
     Unit,
     Value,
@@ -321,6 +323,60 @@ class _UnsettledServing(_ServingEdit):
         return 1.0 + self.calls % 2
 
 
+class _ServingMemoryEdit(FakePerformanceModel):
+    """The fake's serving memory, changed by ``edit``."""
+
+    def edit(self, memory: ServingMemory, layout: ServingLayout) -> ServingMemory:
+        raise NotImplementedError
+
+    def serving_memory(
+        self, model: ModelSpec, layout: ServingLayout, cluster: ClusterSpec
+    ) -> ServingMemory:
+        return self.edit(super().serving_memory(model, layout, cluster), layout)
+
+
+class _RoomyServing(_ServingMemoryEdit):
+    def edit(self, memory: ServingMemory, layout: ServingLayout) -> ServingMemory:
+        return memory.model_copy(update={"capacity": _modeled(memory.capacity, 1e15)})
+
+
+class _AssumedServingMemory(_ServingMemoryEdit):
+    """Its KV tokens are labelled Assumed, built without validation."""
+
+    def edit(self, memory: ServingMemory, layout: ServingLayout) -> ServingMemory:
+        assumed = memory.kv_tokens.model_copy(update={"provenance": Provenance.ASSUMED})
+        return ServingMemory.model_construct(
+            weights=memory.weights,
+            kv_cache_per_token=memory.kv_cache_per_token,
+            capacity=memory.capacity,
+            kv_tokens=assumed,
+        )
+
+
+class _UnsettledServingMemory(_ServingMemoryEdit):
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def edit(self, memory: ServingMemory, layout: ServingLayout) -> ServingMemory:
+        self.calls += 1
+        if self.calls % 2:
+            return memory
+        return memory.model_copy(update={"kv_tokens": _modeled(memory.kv_tokens, 0.0)})
+
+
+class _FewerTokens(_ServingMemoryEdit):
+    """Holds no KV tokens when ``layout`` has ``field`` at ``value``."""
+
+    def __init__(self, field: str, value: object) -> None:
+        self.field = field
+        self.value = value
+
+    def edit(self, memory: ServingMemory, layout: ServingLayout) -> ServingMemory:
+        if getattr(layout, self.field) != self.value:
+            return memory
+        return memory.model_copy(update={"kv_tokens": _modeled(memory.kv_tokens, 0.0)})
+
+
 class _Flat(FakePerformanceModel):
     """Every run is one step, however many tokens."""
 
@@ -356,6 +412,14 @@ class _Flat(FakePerformanceModel):
         (_CacheSpeedsUp(), "more cached tokens is faster"),
         (_PrefillSpeedsUp(), "more new tokens is faster"),
         (_UnsettledServing(), "serving_iteration gives different costs"),
+        (_RoomyServing(), "serving memory offers more than the accelerator's memory"),
+        (_UnsettledServingMemory(), "serving_memory gives different reports"),
+        (_AssumedServingMemory(), "ServingMemory does not read back from its JSON"),
+        (
+            _FewerTokens("kv_cache_precision", Precision.FP8),
+            "an FP8 KV cache holds fewer tokens than a BF16 one",
+        ),
+        (_FewerTokens("tensor_parallel_size", 8), "TP 8 holds fewer KV tokens than TP 4"),
     ],
 )
 def test_a_performance_model_that_breaks_its_contract_fails_conformance(

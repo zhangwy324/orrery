@@ -10,7 +10,12 @@ from typing import cast
 from pydantic import ValidationError
 
 from orrery.common.contracts import fixtures, standard_metrics
-from orrery.common.contracts.cost import SUM_TOLERANCE, PerformanceModel, ServingIterationCost
+from orrery.common.contracts.cost import (
+    SUM_TOLERANCE,
+    PerformanceModel,
+    ServingIterationCost,
+    ServingMemory,
+)
 from orrery.common.contracts.execution import (
     CheckpointRef,
     DataRecord,
@@ -65,7 +70,9 @@ from orrery.common.contracts.workload import (
     HfModelId,
     ModelSpec,
     ParallelPlan,
+    Precision,
     SequenceState,
+    ServingLayout,
 )
 from orrery.common.core import (
     ConfigError,
@@ -178,8 +185,10 @@ def check_performance_model(model: PerformanceModel) -> None:
     run's time is its steps times a positive step total.) A memory report must give one
     entry per pipeline stage and offer no more than the accelerator's memory. A checkpoint
     cannot be written or read faster than the storage's bandwidth allows. A serving
-    iteration with more cached or more new tokens cannot be faster. The fake passes it;
-    box 2 must too (T9-D13).
+    iteration with more cached or more new tokens cannot be faster. A replica's serving
+    memory must offer no more than the accelerator's memory, and an FP8 KV cache must not
+    hold fewer tokens than a BF16 one, nor TP 8 fewer than TP 4 (T43-D4). The fake passes
+    it; box 2 must too (T9-D13).
     """
     for case in _training_cases():
         args = (case.model, case.plan, case.cluster, case.placement, case.calibration)
@@ -255,6 +264,28 @@ def check_performance_model(model: PerformanceModel) -> None:
     for what, more in (("cached", serve(8192, 1)), ("new", serve(2048, 512))):
         if more.total.to(Unit.S).magnitude < base.total.to(Unit.S).magnitude:
             raise AssertionError(f"a serving iteration with more {what} tokens is faster")
+
+    def held(**fields: int | Precision) -> ServingMemory:
+        laid_out = ServingLayout.model_validate({**dict(layout), **fields})
+        return model.serving_memory(preset.model, laid_out, preset.cluster)
+
+    memory = held()
+    check_round_trip(memory)
+    if held() != memory:
+        raise AssertionError("serving_memory gives different reports for equal inputs")
+    accelerator_memory = preset.cluster.node.accelerator.memory
+    if memory.capacity.to(Unit.B).magnitude > accelerator_memory.to(Unit.B).magnitude:
+        raise AssertionError("serving memory offers more than the accelerator's memory")
+    for what, fewer, more in (
+        (
+            "an FP8 KV cache holds fewer tokens than a BF16 one",
+            held(kv_cache_precision=Precision.BF16),
+            held(kv_cache_precision=Precision.FP8),
+        ),
+        ("TP 8 holds fewer KV tokens than TP 4", held(tensor_parallel_size=4), held()),
+    ):
+        if more.kv_tokens.to(Unit.TOKENS).magnitude < fewer.kv_tokens.to(Unit.TOKENS).magnitude:
+            raise AssertionError(what)
 
 
 def _sample(
