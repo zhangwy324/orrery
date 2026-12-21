@@ -4,7 +4,23 @@ from typing import Any
 import pytest
 from pydantic import field_serializer
 
-from orrery.common import Contract, check_round_trip
+from orrery.common import (
+    Calibration,
+    ClusterSpec,
+    Contract,
+    FakePerformanceModel,
+    ModelSpec,
+    ParallelPlan,
+    PerformanceModel,
+    Placement,
+    Provenance,
+    RunEstimate,
+    StepCost,
+    Unit,
+    Value,
+    check_performance_model,
+    check_round_trip,
+)
 
 
 class _Ok(Contract):
@@ -81,3 +97,108 @@ def test_a_contract_that_loads_differently_through_load_config_fails() -> None:
 def test_a_contract_that_does_not_load_through_load_config_fails(contract: _Ok) -> None:
     with pytest.raises(AssertionError, match="does not load through load_config"):
         check_round_trip(contract)
+
+
+def _modeled(value: Value, magnitude: float) -> Value:
+    return value.model_copy(update={"magnitude": magnitude, "band": None})
+
+
+class _Shifting(FakePerformanceModel):
+    """Every other step it reports a different MFU."""
+
+    calls = 0
+
+    def training_step(
+        self,
+        model: ModelSpec,
+        plan: ParallelPlan,
+        cluster: ClusterSpec,
+        placement: Placement,
+        calibration: Calibration,
+    ) -> StepCost:
+        step = super().training_step(model, plan, cluster, placement, calibration)
+        type(self).calls += 1
+        if self.calls % 2:
+            return step
+        return step.model_copy(update={"mfu": _modeled(step.mfu, 0.01)})
+
+
+class _RunEdit(FakePerformanceModel):
+    """The fake's run, changed by ``edit``."""
+
+    def edit(self, run: RunEstimate) -> RunEstimate:
+        raise NotImplementedError
+
+    def training_run(
+        self,
+        model: ModelSpec,
+        plan: ParallelPlan,
+        cluster: ClusterSpec,
+        placement: Placement,
+        calibration: Calibration,
+        tokens: Value,
+    ) -> RunEstimate:
+        return self.edit(super().training_run(model, plan, cluster, placement, calibration, tokens))
+
+
+class _OwnStep(_RunEdit):
+    def edit(self, run: RunEstimate) -> RunEstimate:
+        return run.model_copy(
+            update={"step": run.step.model_copy(update={"mfu": _modeled(run.step.mfu, 0.01)})}
+        )
+
+
+class _ExtraStep(_RunEdit):
+    def edit(self, run: RunEstimate) -> RunEstimate:
+        steps = run.steps + 1
+        return RunEstimate(
+            step=run.step,
+            steps=steps,
+            time=_modeled(run.time, steps * run.step.total.magnitude),
+            accelerator_time=run.accelerator_time,
+            flop=run.flop,
+            throughput=run.throughput,
+        )
+
+
+class _CheapHours(_RunEdit):
+    def edit(self, run: RunEstimate) -> RunEstimate:
+        hours = _modeled(run.accelerator_time, run.accelerator_time.magnitude / 2)
+        return run.model_copy(update={"accelerator_time": hours})
+
+
+class _Flat(FakePerformanceModel):
+    """Every run is one step, however many tokens."""
+
+    def training_run(
+        self,
+        model: ModelSpec,
+        plan: ParallelPlan,
+        cluster: ClusterSpec,
+        placement: Placement,
+        calibration: Calibration,
+        tokens: Value,
+    ) -> RunEstimate:
+        one = Value(magnitude=1.0, unit=Unit.TOKENS, provenance=Provenance.ASSUMED)
+        return super().training_run(model, plan, cluster, placement, calibration, one)
+
+
+@pytest.mark.parametrize(
+    ("model", "problem"),
+    [
+        (_Shifting(), "different costs for equal inputs"),
+        (_OwnStep(), "does not build on training_step"),
+        (_ExtraStep(), "steps of"),
+        (_CheapHours(), "not its time times"),
+        (_Flat(), "steps of"),
+    ],
+)
+def test_a_performance_model_that_breaks_its_contract_fails_conformance(
+    model: PerformanceModel, problem: str
+) -> None:
+    with pytest.raises(AssertionError, match=problem):
+        check_performance_model(model)
+
+
+def test_the_fake_performance_model_passes_conformance() -> None:
+    check_performance_model(FakePerformanceModel())

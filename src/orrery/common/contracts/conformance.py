@@ -1,9 +1,24 @@
 """Checks every producer of a contract runs on what it produces (ROADMAP R2)."""
 
+import math
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
-from orrery.common.core import ConfigError, Contract, load_config
+from orrery.common.contracts import fixtures
+from orrery.common.contracts.cost import PerformanceModel
+from orrery.common.contracts.hardware import ClusterSpec, Placement
+from orrery.common.contracts.host import Calibration
+from orrery.common.contracts.workload import ModelSpec, ParallelPlan
+from orrery.common.core import (
+    ConfigError,
+    Contract,
+    Provenance,
+    Unit,
+    Value,
+    convert,
+    load_config,
+)
 
 
 def check_round_trip(contract: Contract) -> None:
@@ -29,3 +44,99 @@ def check_round_trip(contract: Contract) -> None:
             raise AssertionError(f"{schema.__name__} does not load through load_config: {e}") from e
         if loaded != contract:
             raise AssertionError(f"{schema.__name__} does not load equal through load_config")
+
+
+@dataclass(frozen=True)
+class _TrainingCase:
+    model: ModelSpec
+    plan: ParallelPlan
+    cluster: ClusterSpec
+    placement: Placement
+    calibration: Calibration
+    tokens: float
+
+
+def _training_cases() -> list[_TrainingCase]:
+    preset = fixtures.large_dense_preset()
+    multi_rack = fixtures.multi_rack_cluster()
+    one_node = fixtures.one_node_cluster()
+    calibration = fixtures.h100_calibration()
+    return [
+        _TrainingCase(
+            preset.model,
+            preset.plan,
+            preset.cluster,
+            fixtures.large_dense_placement(),
+            calibration,
+            convert(preset.training_tokens.magnitude, preset.training_tokens.unit, Unit.TOKENS),
+        ),
+        _TrainingCase(
+            fixtures.moe_model(),
+            ParallelPlan(
+                tensor_model_parallel_size=2,
+                expert_model_parallel_size=8,
+                data_parallel_size=64,
+                micro_batch_size=1,
+                global_batch_size=512,
+                seq_length=4096,
+            ),
+            multi_rack,
+            fixtures.large_dense_placement(),
+            calibration,
+            1e12,
+        ),
+        _TrainingCase(
+            fixtures.tiny_dense_model(),
+            ParallelPlan(
+                data_parallel_size=8, micro_batch_size=4, global_batch_size=64, seq_length=1024
+            ),
+            one_node,
+            one_node.placement(nodes=(0,), accelerators_per_node=8),
+            calibration,
+            1e9,
+        ),
+    ]
+
+
+def _tokens(count: float) -> Value:
+    return Value(magnitude=count, unit=Unit.TOKENS, provenance=Provenance.ASSUMED)
+
+
+def check_performance_model(model: PerformanceModel) -> None:
+    """Raise ``AssertionError`` unless ``model`` keeps the ``PerformanceModel`` contract.
+
+    On the fixtures' models, plans and clusters, every output must survive
+    ``check_round_trip``, equal inputs must give equal outputs (ARCHITECTURE P6), a run
+    must build on the step it reports, cover its tokens in whole steps with none to spare,
+    charge wall time times the plan's accelerators, and take longer for more tokens. The
+    fake passes it; box 2 must too (T9-D13).
+    """
+    for case in _training_cases():
+        args = (case.model, case.plan, case.cluster, case.placement, case.calibration)
+        step = model.training_step(*args)
+        check_round_trip(step)
+        if model.training_step(*args) != step:
+            raise AssertionError("training_step gives different costs for equal inputs")
+        run = model.training_run(*args, _tokens(case.tokens))
+        check_round_trip(run)
+        if model.training_run(*args, _tokens(case.tokens)) != run:
+            raise AssertionError("training_run gives different estimates for equal inputs")
+        if run.step != step:
+            raise AssertionError("training_run does not build on training_step's cost")
+        per_step = case.plan.tokens_per_step
+        if run.steps != math.ceil(case.tokens / per_step):
+            raise AssertionError(
+                f"a run of {case.tokens:g} tokens takes {math.ceil(case.tokens / per_step)} "
+                f"steps of {per_step}, not {run.steps}"
+            )
+        wall = convert(run.time.magnitude, run.time.unit, Unit.S)
+        charged = convert(run.accelerator_time.magnitude, run.accelerator_time.unit, Unit.GPU_S)
+        expected = wall * case.plan.world_size
+        if not math.isclose(charged, expected, rel_tol=1e-9):
+            raise AssertionError(
+                f"a run charges {charged:g} GPU-s, not its time times {case.plan.world_size} "
+                f"accelerators ({expected:g})"
+            )
+        longer = model.training_run(*args, _tokens(4 * case.tokens))
+        if not longer.time.to(run.time.unit).magnitude > run.time.magnitude:
+            raise AssertionError("a run of more tokens does not take longer")

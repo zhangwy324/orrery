@@ -20,6 +20,7 @@ from orrery.common import Dimension, Unit, UnitError, convert
         (1979.0, Unit.TOP_PER_S, Unit.OP_PER_S, 1.979e15),
         (3.0, Unit.EFLOP, Unit.FLOP, 3e18),
         (45.0, Unit.PERCENT, Unit.ONE, 0.45),
+        (2.0, Unit.GPU_H, Unit.GPU_S, 7200.0),
     ],
 )
 def test_convert_between_units_of_one_dimension(
@@ -83,3 +84,8 @@ def test_every_dimension_has_units_and_one_base_unit() -> None:
     assert {unit.dimension for unit in Unit} == set(Dimension)
     for dim in Dimension:
         assert len([u for u in Unit if u.dimension is dim and u.factor == 1.0]) == 1
+
+
+def test_accelerator_hours_are_not_wall_time() -> None:
+    with pytest.raises(UnitError, match="accelerator_time"):
+        convert(1.0, Unit.GPU_H, Unit.H)
