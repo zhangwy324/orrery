@@ -58,15 +58,19 @@ from orrery.common.contracts.request import (
     DEFAULT_TOKENS_PER_PARAMETER,
     Conflict,
     Estimate,
+    EvalJobRequest,
     Fidelity,
     Infeasible,
     JobRequest,
     Origin,
     ProxyRule,
+    ResolvedEvalJob,
     ResolvedJob,
+    ResolvedServingJob,
     ResolvedTrainingJob,
     Resources,
     RuleApplication,
+    ServingJobRequest,
     TrainingJobRequest,
     TrainingProxyRequest,
     TrainingTarget,
@@ -1117,6 +1121,102 @@ def modeled_training_resolution() -> ResolvedTrainingJob:
     )
 
 
+_TRAINED = CheckpointRef(run_id=RunId("run-2"), step=10)
+"""The checkpoint the eval and serving requests use: run 2's, of the tiny dense model."""
+
+
+def _from_checkpoint(*fields: str) -> RuleApplication:
+    return RuleApplication(
+        rule=ProxyRule.FROM_CHECKPOINT,
+        fields=tuple(f"proxy.{field}" for field in fields),
+        note="as run 2 was trained: the tiny dense model and its tokenizer",
+    )
+
+
+def eval_request() -> EvalJobRequest:
+    """Evaluate run 2's checkpoint on two tasks of a suite; the rest is left to the resolver."""
+    return EvalJobRequest(
+        checkpoint=_TRAINED, suite="proxy-basics", tasks=("heldout/loss", "synthetic/copy-loss")
+    )
+
+
+def eval_resolution() -> ResolvedEvalJob:
+    """The eval with the checkpoint's model and tokenizer, the host's batch, two datasets,
+    4 batches and the default seed: illustrative defaults."""
+    request = eval_request()
+    return ResolvedEvalJob(
+        request=request,
+        proxy=EvalJob(
+            run_id=RESOLVER_RUN_ID,
+            model=tiny_dense_model(),
+            tokenizer=_TOKENIZER,
+            checkpoint=_TRAINED,
+            plan=_proxy_plan(),
+            suite="proxy-basics",
+            tasks=("heldout/loss", "synthetic/copy-loss"),
+            datasets=(wikitext_source(), fineweb_edu_source()),
+            steps=4,
+            seed=_PROXY_SEED,
+        ),
+        origins=FrozenMap(
+            {
+                "proxy.model": Origin.DERIVED,
+                "proxy.tokenizer": Origin.DERIVED,
+                "proxy.checkpoint": Origin.USER,
+                "proxy.plan": Origin.DERIVED,
+                "proxy.suite": Origin.USER,
+                "proxy.tasks": Origin.USER,
+                "proxy.datasets": Origin.DEFAULT,
+                "proxy.steps": Origin.DEFAULT,
+                "proxy.seed": Origin.DEFAULT,
+            }
+        ),
+        proxy_plan=(
+            _from_checkpoint("model", "tokenizer"),
+            RuleApplication(
+                rule=ProxyRule.SCALE_BATCH,
+                fields=("proxy.plan",),
+                note="the host's batch of 32 sequences of 512 tokens",
+            ),
+        ),
+    )
+
+
+def serving_job_request() -> ServingJobRequest:
+    """Serve run 2's checkpoint, batching at most 8 sequences."""
+    return ServingJobRequest(checkpoint=_TRAINED, max_num_seqs=8)
+
+
+def serving_resolution() -> ResolvedServingJob:
+    """The checkpoint's model and tokenizer up to its 1024-token context, on the default
+    one-device layout, with the default seed."""
+    return ResolvedServingJob(
+        request=serving_job_request(),
+        proxy=ServingJob(
+            run_id=RESOLVER_RUN_ID,
+            model=tiny_dense_model(),
+            tokenizer=_TOKENIZER,
+            checkpoint=_TRAINED,
+            layout=ServingLayout(),
+            max_model_len=1024,
+            max_num_seqs=8,
+            seed=_PROXY_SEED,
+        ),
+        origins=FrozenMap(
+            {
+                "proxy.model": Origin.DERIVED,
+                "proxy.tokenizer": Origin.DERIVED,
+                "proxy.checkpoint": Origin.USER,
+                "proxy.layout": Origin.DEFAULT,
+                "proxy.max_model_len": Origin.DERIVED,
+                "proxy.max_num_seqs": Origin.USER,
+                "proxy.seed": Origin.DEFAULT,
+            }
+        ),
+        proxy_plan=(_from_checkpoint("model", "tokenizer", "max_model_len"),),
+    )
+
+
 def resolutions() -> tuple[tuple[JobRequest, ResolvedJob | Infeasible], ...]:
     """Every request fixture with its resolution under ``RESOLVER_RUN_ID``, in a fixed order.
 
@@ -1130,4 +1230,6 @@ def resolutions() -> tuple[tuple[JobRequest, ResolvedJob | Infeasible], ...]:
         (default_proxy_training_request(), default_proxy_training_resolution()),
         (oversized_proxy_training_request(), oversized_proxy_infeasible()),
         (modeled_training_request(), modeled_training_resolution()),
+        (eval_request(), eval_resolution()),
+        (serving_job_request(), serving_resolution()),
     )

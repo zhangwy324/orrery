@@ -6,13 +6,7 @@ under the run ID it is given.
 """
 
 from orrery.common.contracts import fixtures
-from orrery.common.contracts.execution import TrainingJob
-from orrery.common.contracts.request import (
-    Infeasible,
-    JobRequest,
-    ResolvedJob,
-    ResolvedTrainingJob,
-)
+from orrery.common.contracts.request import Infeasible, JobRequest, ResolvedJob
 from orrery.common.core import RunId
 
 
@@ -35,5 +29,5 @@ class FakeResolver:
 def _with_run_id(result: ResolvedJob | Infeasible, run_id: RunId) -> ResolvedJob | Infeasible:
     if isinstance(result, Infeasible) or result.proxy is None:
         return result
-    proxy = TrainingJob.model_validate({**dict(result.proxy), "run_id": run_id})
-    return ResolvedTrainingJob.model_validate({**dict(result), "proxy": proxy})
+    proxy = result.proxy.model_validate({**dict(result.proxy), "run_id": run_id})
+    return result.model_validate({**dict(result), "proxy": proxy})
