@@ -1384,9 +1384,11 @@ def _check_lab(lab: LabAPI, who: str) -> None:
     )
     if [(q.job_id, q.state) for q in lab.queue()] != [(late, JobState.RUNNING)]:
         raise AssertionError("a lab with free nodes does not start a job")
-    lab.run_until(VirtualTime(1e9 + 1))
+    held = set(lab.queue()[0].nodes)
     lab.cancel(late)
-    if lab.queue() or any(n.state is not NodeState.IDLE for n in lab.nodes()):
+    if lab.queue() or any(
+        n.job_id == late or (n.node in held and n.state is NodeState.ALLOCATED) for n in lab.nodes()
+    ):
         raise AssertionError("a lab does not free a cancelled running job's nodes")
     if EventLog(events=lab.events()).ended()[-1].state is not JobState.CANCELLED:
         raise AssertionError("a lab does not end a cancelled running job cancelled")

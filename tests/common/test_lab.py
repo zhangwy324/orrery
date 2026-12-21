@@ -463,11 +463,24 @@ class _ChargesNothing(FakeLab):
 
 
 class _KeepsCancelledNodes(FakeLab):
+    """Still shows a cancelled running job on its nodes."""
+
+    held: dict[int, JobId]
+
+    def cancel(self, job_id: JobId) -> None:
+        held = getattr(self, "held", {})
+        for queued in self.queue():
+            if queued.job_id == job_id:
+                held |= dict.fromkeys(queued.nodes, job_id)
+        self.held = held
+        super().cancel(job_id)
+
     def nodes(self) -> tuple[NodeStatus, ...]:
+        held = getattr(self, "held", {})
         return tuple(
-            n
-            if n.node != 0 or n.state is not NodeState.IDLE
-            else NodeStatus(node=0, state=NodeState.DRAINED)
+            NodeStatus(node=n.node, state=NodeState.ALLOCATED, job_id=held[n.node])
+            if n.node in held and n.state is NodeState.IDLE
+            else n
             for n in super().nodes()
         )
 

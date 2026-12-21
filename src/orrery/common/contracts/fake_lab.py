@@ -415,8 +415,7 @@ class FakeLab:
         steps = self._proxy_steps(job)
         if handle is None or steps == 0:
             return
-        # A step is due once its share of the work is done, to within a millionth of a step.
-        due = steps if job.done >= job.work else math.floor(steps * job.done / job.work + 1e-6)
+        due = steps if job.done >= job.work else math.floor(steps * job.done / job.work)
         if due <= handle.steps_done:
             return
         reports = handle.step(due - handle.steps_done)
@@ -536,6 +535,12 @@ class FakeLab:
         data: tuple[DataRecord, ...] = ()
         eval_result = None
         checkpoint = job.checkpoint
+        handle = job.training or job.evaluating
+        if state is JobState.COMPLETED and handle is not None:
+            # Whatever rounding the clock's path took, a completed job did all its steps.
+            missing = self._proxy_steps(job) - handle.steps_done
+            if missing > 0:
+                self._log(job, handle.step(missing), float(self._now))
         if state is JobState.COMPLETED and job.training is not None:
             checkpoint = job.training.save()
             data = (job.training.data_record,)
