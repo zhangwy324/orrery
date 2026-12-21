@@ -2,7 +2,8 @@
 
 Each function builds a fresh instance. Published model shapes name the config they copy;
 published hardware numbers cite their source, and the rest are labelled illustrative. All
-hardware numbers are Assumed Values, and so is the calibration. The cost outputs are the
+hardware numbers are Assumed Values, and so is the calibration, except the host profile's
+memory, which was Measured on the reference host. The cost outputs are the
 fake performance model's (``FakePerformanceModel``) on the preset, so they are Modeled.
 The metric samples are illustrative, one of each provenance a serving metric carries.
 The real jobs, the eval result and the model versions are illustrative; the datasets' ids
@@ -292,6 +293,10 @@ _RTX5060 = "NVIDIA GeForce RTX 5060 specifications"
 _RTX5060_MEMORY = _RTX5060 + ": 8 GB GDDR7, 128-bit bus at 28 Gbps"
 _RTX5060_CORES = _RTX5060 + ": 3840 CUDA cores, 2.50 GHz boost"
 _DESKTOP = "RTX 5060 desktop preset: Ryzen 7 9700X, 32 GB RAM"
+_WSL2_HOST = (
+    "WSL2 reference host: Ubuntu 24.04.3 on the Ryzen 7 9700X / RTX 5060 desktop PC,"
+    " WSL default memory share, measured 2026-12-21"
+)
 # NVIDIA publishes no per-precision table for the RTX 5060, so tensor rates per SM per
 # cycle come from the same-generation RTX 5070's table (48 SMs at 2512 MHz, 128 CUDA cores
 # per SM), FP16, BF16 and FP8 with FP32 accumulate (T24-D1, T24-D2); INT8 in TOP/s (T29-D3).
@@ -391,16 +396,23 @@ def multi_rack_cluster() -> ClusterSpec:
 
 
 def desktop_host_profile() -> HostProfile:
-    """The desktop preset as the profiler would report it.
+    """The reference host, Ubuntu 24.04 on WSL2 on the desktop PC, as the profiler would
+    report it.
 
-    Numbers are Assumed from the parts' specs, not measured; the version strings are
-    illustrative.
+    ``os`` is ``platform.platform()`` there. ``memory`` is what the distro sees, Measured:
+    WSL gives it about half the PC's 32 GB, and host-safety limits use that figure. The GPU
+    numbers are Assumed from the parts' specs; the version strings are illustrative.
     """
     return HostProfile(
         cpu="AMD Ryzen 7 9700X 8-Core Processor",
         cpu_cores=8,
-        memory=_assumed(32, Unit.GIB, _DESKTOP, formula=_BINARY),
-        os="Windows-11",
+        memory=Value(
+            magnitude=16175296,
+            unit=Unit.KIB,
+            provenance=Provenance.MEASURED,
+            derivation=Derivation(formula="MemTotal in /proc/meminfo", source=_WSL2_HOST),
+        ),
+        os="Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
         accelerator=HostAccelerator(
             name="NVIDIA GeForce RTX 5060",
             memory=_assumed(8, Unit.GIB, _RTX5060_MEMORY, formula=_BINARY),
