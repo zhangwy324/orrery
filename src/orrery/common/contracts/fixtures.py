@@ -293,7 +293,10 @@ _RTX5060 = "NVIDIA GeForce RTX 5060 specifications"
 _RTX5060_MEMORY = _RTX5060 + ": 8 GB GDDR7, 128-bit bus at 28 Gbps"
 _RTX5060_CORES = _RTX5060 + ": 3840 CUDA cores, 2.50 GHz boost"
 _DESKTOP = "RTX 5060 desktop preset: Ryzen 7 9700X, 32 GB RAM"
-_WSL2_HOST = "reference host: Ubuntu 24.04 on WSL2, default memory share, 2026-12-21"
+_WSL2_HOST = (
+    "WSL2 reference host: Ubuntu 24.04.3 on the Ryzen 7 9700X / RTX 5060 desktop PC,"
+    " WSL default memory share, measured 2026-12-21"
+)
 # NVIDIA publishes no per-precision table for the RTX 5060, so tensor rates per SM per
 # cycle come from the same-generation RTX 5070's table (48 SMs at 2512 MHz, 128 CUDA cores
 # per SM), FP16, BF16 and FP8 with FP32 accumulate (T24-D1, T24-D2); INT8 in TOP/s (T29-D3).
