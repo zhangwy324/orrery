@@ -176,7 +176,8 @@ def test_weights_that_fill_the_usable_memory_exactly_fit_with_no_room_for_tokens
         update={"node": node.model_copy(update={"accelerator": accelerator})}
     )
     held = _FAKE.serving_memory(tiny, ServingLayout(), exact)
-    assert held.capacity.to(Unit.B).magnitude == weights.magnitude  # 95% of the memory
+    # Guards the setup: 95% of this memory is exactly the weights, so nothing is left free.
+    assert held.capacity.to(Unit.B).magnitude == weights.magnitude
     assert _tokens(held) == 0
 
 

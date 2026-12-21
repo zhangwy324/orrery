@@ -158,7 +158,8 @@ class InMemoryTrackedRun:
 
 
 class InMemoryTracker:
-    """A ``Tracker`` that keeps every run in memory. It passes ``check_tracker``."""
+    """A ``Tracker`` whose runs live in memory; it remembers each run ID to refuse a second
+    ``init``. It passes ``check_tracker``."""
 
     def __init__(self) -> None:
         self._run_ids: set[str] = set()

@@ -487,7 +487,7 @@ def _factory_model(*knobs: ScalingKnob, **config: int) -> FactoryModel:
     )
 
 
-def test_a_factory_model_has_full_attention_and_its_experts_knobs_experts() -> None:
+def test_a_factory_model_has_full_attention_and_as_many_experts_as_its_knob_sets() -> None:
     # 4 layers of 4 * 256^2 attention weights (a key and a value head per query head) and
     # 3 * 256 * 1024 weights per MLP, one MLP without an experts knob, and a 32,000 x 256
     # embedding and output head; 2 bytes each.
