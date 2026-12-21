@@ -69,7 +69,7 @@ Arrows point from a box to what it may import. `lab` and `interfaces` may also i
 
 [`tests/test_import_layers.py`](../tests/test_import_layers.py) holds this map and fails on an import that breaks it. To add a box or a dependency between boxes, change the map there. The test reads the source, so it does not see dynamic imports.
 
-`execution` and `perf` never see each other: the two halves of a job meet in `lab`. A box also doesn't need to import `results` to report to it. `lab` calls a `Tracker` it was given, and metrics go to a `MetricSink` the same way.
+`execution` and `perf` never see each other: the two halves of a job meet in `lab`. A box also doesn't need to import `results` to report to it. `lab` calls a `Tracker` it was given, and metrics are meant to go to a `MetricSink` the same way (the fake lab emits none yet).
 
 ## Inside `common`
 
@@ -137,7 +137,7 @@ A finished run's checkpoint can then be registered as a `ModelVersion` and promo
 Eval and serving requests are resolved, confirmed and queued the same way, but they run a saved checkpoint on the host and have no target, so no estimates and no conflicts:
 
 - An **eval** is stepped like a training job. It saves no checkpoints, so after a failure it starts again from the beginning, and it ends with an `EvalResult`.
-- A **serving** job has no steps and no end. It answers requests through `submit_request` until it is stopped.
+- A **serving** job has no steps and no end. The `ServingHandle` its `Runner` returns answers requests through `submit_request` until it is stopped; `LabAPI` has no call for sending it one yet.
 
 ## On disk
 
