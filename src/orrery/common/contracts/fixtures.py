@@ -9,6 +9,8 @@ The real jobs and the eval result are illustrative; the datasets' ids and licenc
 published on the Hugging Face Hub (FineWeb-Edu ODC-By 1.0, WikiText CC BY-SA 3.0).
 """
 
+import math
+
 from orrery.common.contracts.cost import (
     CheckpointCost,
     MemoryReport,
@@ -28,7 +30,7 @@ from orrery.common.contracts.execution import (
     ServingRequest,
     TrainingJob,
 )
-from orrery.common.contracts.fake import FakePerformanceModel
+from orrery.common.contracts.fake import FakePerformanceModel, fake_parameter_count
 from orrery.common.contracts.hardware import (
     AcceleratorSpec,
     ClusterSpec,
@@ -52,18 +54,47 @@ from orrery.common.contracts.host import (
 )
 from orrery.common.contracts.metrics import MetricSample
 from orrery.common.contracts.preset import Preset
+from orrery.common.contracts.request import (
+    DEFAULT_TOKENS_PER_PARAMETER,
+    Conflict,
+    Estimate,
+    Fidelity,
+    Infeasible,
+    JobRequest,
+    Origin,
+    ProxyRule,
+    ResolvedJob,
+    ResolvedTrainingJob,
+    Resources,
+    RuleApplication,
+    TrainingJobRequest,
+    TrainingProxyRequest,
+    TrainingTarget,
+    TrainingTargetRequest,
+    proxy_tokens,
+)
 from orrery.common.contracts.runrecord import RunRecord, SoftwareVersions
 from orrery.common.contracts.standard_metrics import GPU_UTILIZATION, TIME_TO_FIRST_TOKEN
 from orrery.common.contracts.workload import (
     BatchState,
     HfModelId,
     HuggingFaceModel,
+    ModelSpec,
     ParallelPlan,
     Precision,
     SequenceState,
     ServingLayout,
 )
-from orrery.common.core import Derivation, FrozenMap, Provenance, RunId, Unit, Value, VirtualTime
+from orrery.common.core import (
+    Derivation,
+    FrozenMap,
+    Provenance,
+    RunId,
+    Unit,
+    Value,
+    VirtualTime,
+    convert,
+)
 
 
 def tiny_dense_model() -> HuggingFaceModel:
@@ -665,4 +696,438 @@ def serving_request() -> ServingRequest:
         ),
         max_tokens=16,
         temperature=0.0,
+    )
+
+
+# Requests and their resolutions (T12-D8), from ARCHITECTURE §8's examples. The fake
+# resolver returns these; box 4's resolver must keep the same rules on the same requests.
+# Box 2's numbers are the fake performance model's; the resolver's own defaults (a 1-hour
+# host time budget, the proxy's model, plan, data, tokenizer, seed and hyperparameters)
+# are illustrative.
+
+RESOLVER_RUN_ID = RunId("run-1")
+"""The run ID the request fixtures are resolved with."""
+_DEFAULT_BUDGET = 1.0
+"""The fake resolver's default host time budget, in hours: illustrative."""
+_PROXY_SEED = 1234
+_TOKENIZER = HfModelId("hf-internal-testing/llama-tokenizer")
+
+
+def _hours(hours: float) -> Value:
+    return Value(magnitude=hours, unit=Unit.H, provenance=Provenance.ASSUMED)
+
+
+def _ratio(magnitude: float, formula: str) -> Value:
+    return Value(
+        magnitude=magnitude,
+        unit=Unit.ONE,
+        provenance=Provenance.MODELED,
+        derivation=Derivation(formula=formula, source="fake resolver fixtures"),
+    )
+
+
+def _count(magnitude: float, unit: Unit, formula: str) -> Value:
+    return Value(
+        magnitude=float(magnitude),
+        unit=unit,
+        provenance=Provenance.MODELED,
+        derivation=Derivation(formula=formula, source="fake resolver fixtures"),
+    )
+
+
+def _all_of(cluster: ClusterSpec) -> Placement:
+    return cluster.placement(
+        nodes=tuple(range(cluster.node_count)),
+        accelerators_per_node=cluster.node.accelerators_per_node,
+    )
+
+
+def _estimate(model: ModelSpec, plan: ParallelPlan, cluster: ClusterSpec, tokens: int) -> Estimate:
+    fake = FakePerformanceModel()
+    placement = _all_of(cluster)
+    count = Value(magnitude=float(tokens), unit=Unit.TOKENS, provenance=Provenance.MODELED)
+    return Estimate(
+        parameters=fake_parameter_count(model),
+        run=fake.training_run(model, plan, cluster, placement, h100_calibration(), count),
+        memory=fake.memory(model, plan, cluster),
+    )
+
+
+def _proxy_plan() -> ParallelPlan:
+    return ParallelPlan(micro_batch_size=8, global_batch_size=32, seq_length=512)
+
+
+def _resources(plan: ParallelPlan, cluster: ClusterSpec) -> Resources:
+    per_node = min(plan.world_size, cluster.node.accelerators_per_node)
+    return Resources(nodes=plan.world_size // per_node, accelerators_per_node=per_node)
+
+
+def _target_tokens(model: ModelSpec, ratio: float, per_step: int = 1) -> Value:
+    """``ratio`` tokens per parameter of ``model``, rounded up to whole steps of ``per_step``."""
+    parameters = fake_parameter_count(model).magnitude
+    steps = math.ceil(round(ratio * parameters) / per_step)
+    return Value(
+        magnitude=float(steps * per_step),
+        unit=Unit.TOKENS,
+        provenance=Provenance.MODELED,
+        derivation=Derivation(formula=f"{ratio:g} tokens per parameter * parameters"),
+    )
+
+
+def _resource_origins(request: TrainingJobRequest) -> dict[str, Origin]:
+    t = request.target
+    return {
+        "resources.nodes": Origin.DERIVED if t.nodes is None else Origin.USER,
+        "resources.accelerators_per_node": Origin.DERIVED,
+        "resources.time_limit": Origin.DEFAULT,
+    }
+
+
+def _resolved(
+    request: TrainingJobRequest,
+    target: TrainingTarget,
+    target_origins: dict[str, Origin],
+    *,
+    ratio_origin: Origin,
+    budget: float | None = None,
+    proxy_model_origin: Origin = Origin.DERIVED,
+    extra_rules: tuple[RuleApplication, ...] = (),
+) -> ResolvedTrainingJob:
+    """A real training resolution: the tiny dense proxy on the desktop, keeping the target's
+    tokens per parameter (``ratio_origin`` says whether it is derived from the target or
+    the default) unless ``budget`` (hours; the default if None) caps it."""
+    host = desktop_cluster()
+    model = tiny_dense_model() if request.proxy.model is None else request.proxy.model
+    plan = _proxy_plan()
+    tokens = round(
+        convert(target.training_tokens.magnitude, target.training_tokens.unit, Unit.TOKENS)
+    )
+    target_estimate = _estimate(target.model, target.plan, target.cluster, tokens)
+    target_ratio = tokens / target_estimate.parameters.magnitude
+    parameters = fake_parameter_count(model).magnitude
+    # Rounded first, so a proxy of the target's own model trains exactly the target's tokens.
+    steps = math.ceil(round(target_ratio * parameters) / plan.tokens_per_step)
+    hours = _DEFAULT_BUDGET if budget is None else budget
+    step_s = (
+        FakePerformanceModel()
+        .training_step(model, plan, host, _all_of(host), h100_calibration())
+        .total.magnitude
+    )
+    budget_steps = math.floor(hours * 3600 / step_s)
+    while budget_steps * step_s > hours * 3600:
+        budget_steps -= 1
+    capped = budget_steps < steps
+    steps = min(steps, budget_steps)
+    proxy = TrainingJob(
+        run_id=RESOLVER_RUN_ID,
+        model=model,
+        plan=plan,
+        dataset=fineweb_edu_source(),
+        tokenizer=_TOKENIZER,
+        steps=steps,
+        seed=_PROXY_SEED,
+        hyperparameters=Hyperparameters(learning_rate=3e-4, warmup_steps=100, weight_decay=0.1),
+    )
+    proxy_estimate = _estimate(model, plan, host, steps * plan.tokens_per_step)
+    rules = [
+        *extra_rules,
+        RuleApplication(
+            rule=ProxyRule.SCALE_BATCH,
+            target=_count(target.plan.tokens_per_step, Unit.TOKENS, "target tokens per step"),
+            proxy=_count(plan.tokens_per_step, Unit.TOKENS, "proxy tokens per step"),
+            fields=("proxy.plan",),
+            note="the host's batch of 32 sequences of 512 tokens",
+        ),
+    ]
+    if proxy_model_origin is Origin.DERIVED:
+        rules.append(
+            RuleApplication(
+                rule=ProxyRule.FIT_HOST,
+                target=target_estimate.parameters,
+                proxy=proxy_estimate.parameters,
+                fields=("proxy.model",),
+                note="the largest model that fits the host: the tiny dense model",
+            )
+        )
+    conflicts: tuple[Conflict, ...] = ()
+    steps_origin = Origin.DERIVED if ratio_origin is Origin.DERIVED else Origin.DEFAULT
+    if capped:
+        steps_origin = Origin.DERIVED
+        used = proxy_tokens(proxy) / parameters
+        rules.append(
+            RuleApplication(
+                rule=ProxyRule.TIME_BUDGET,
+                proxy=proxy_estimate.run.time,
+                fields=("proxy.steps",),
+                note=f"the steps that fit in {hours:g} h of host time",
+            )
+        )
+        conflicts = (
+            Conflict(
+                rule=ProxyRule.TOKENS_PER_PARAMETER,
+                default=_ratio(target_ratio, "target tokens / target parameters"),
+                used=_ratio(used, "proxy tokens / proxy parameters"),
+                reason=f"keeping it would take longer than the {hours:g} h time budget",
+            ),
+        )
+    elif steps_origin is Origin.DERIVED:
+        rules.append(
+            RuleApplication(
+                rule=ProxyRule.TOKENS_PER_PARAMETER,
+                target=_ratio(target_ratio, "target tokens / target parameters"),
+                proxy=_ratio(proxy_tokens(proxy) / parameters, "proxy tokens / proxy parameters"),
+                fields=("proxy.steps",),
+                note=f"the target's {target_ratio:.4g} tokens per parameter",
+            )
+        )
+    origins = {
+        **target_origins,
+        **_resource_origins(request),
+        "fidelity": Origin.DEFAULT,
+        "proxy.model": proxy_model_origin,
+        "proxy.plan": Origin.DERIVED,
+        "proxy.dataset": Origin.DEFAULT,
+        "proxy.tokenizer": Origin.DEFAULT,
+        "proxy.steps": steps_origin,
+        "proxy.seed": Origin.DEFAULT,
+        "proxy.hyperparameters": Origin.DEFAULT,
+        "time_budget": Origin.DEFAULT if budget is None else Origin.USER,
+    }
+    return ResolvedTrainingJob(
+        request=request,
+        target=target,
+        proxy=proxy,
+        fidelity=Fidelity.REAL,
+        resources=_resources(target.plan, target.cluster),
+        time_budget=_hours(hours) if budget is None else request.proxy.time_budget,
+        origins=FrozenMap(origins),
+        proxy_plan=tuple(rules),
+        conflicts=conflicts,
+        target_estimate=target_estimate,
+        proxy_estimate=proxy_estimate,
+    )
+
+
+def _preset_target() -> TrainingTarget:
+    preset = large_dense_preset()
+    return TrainingTarget(
+        model=preset.model,
+        cluster=preset.cluster,
+        plan=preset.plan,
+        training_tokens=preset.training_tokens,
+    )
+
+
+def _marked(origin: Origin, *fields: str) -> dict[str, Origin]:
+    return {f"target.{field}": origin for field in fields}
+
+
+_TARGET = ("model", "cluster", "plan", "training_tokens")
+
+
+def preset_training_request() -> TrainingJobRequest:
+    """ "Train ``<preset>``": the large dense preset, nothing else set (ARCHITECTURE §8)."""
+    return TrainingJobRequest(target=TrainingTargetRequest(preset=large_dense_preset().name))
+
+
+def preset_training_resolution() -> ResolvedTrainingJob:
+    """The preset's target; the largest proxy that fits the host, at the target's tokens per
+    parameter, which the default 1-hour host time budget caps: a relaxed rule."""
+    return _resolved(
+        preset_training_request(),
+        _preset_target(),
+        _marked(Origin.PRESET, *_TARGET),
+        ratio_origin=Origin.DERIVED,
+    )
+
+
+def host_budget_training_request() -> TrainingJobRequest:
+    """ "Train a model of size X on my machine for 8 hours": no target (ARCHITECTURE §8)."""
+    return TrainingJobRequest(
+        proxy=TrainingProxyRequest(model=tiny_dense_model(), time_budget=_hours(8))
+    )
+
+
+def host_budget_training_resolution() -> ResolvedTrainingJob:
+    """No target, so the target is the proxy: the tiny model on the desktop, at the default
+    20 tokens per parameter, well within the 8 hours, which are a limit (T12-D11)."""
+    request = host_budget_training_request()
+    model = tiny_dense_model()
+    target = TrainingTarget(
+        model=model,
+        cluster=desktop_cluster(),
+        plan=_proxy_plan(),
+        training_tokens=_target_tokens(
+            model, DEFAULT_TOKENS_PER_PARAMETER, _proxy_plan().tokens_per_step
+        ),
+    )
+    return _resolved(
+        request,
+        target,
+        _marked(Origin.DERIVED, *_TARGET),
+        ratio_origin=Origin.DEFAULT,
+        budget=8,
+        proxy_model_origin=Origin.USER,
+        extra_rules=(
+            RuleApplication(
+                rule=ProxyRule.SAME_AS_TARGET,
+                fields=tuple(f"target.{field}" for field in _TARGET),
+                note="no target given, so the target is the proxy on the host",
+            ),
+        ),
+    )
+
+
+def _proxied_target() -> TrainingTarget:
+    model = large_dense_model()
+    return TrainingTarget(
+        model=model,
+        cluster=multi_rack_cluster(),
+        plan=large_dense_preset().plan,
+        training_tokens=_target_tokens(model, DEFAULT_TOKENS_PER_PARAMETER),
+    )
+
+
+def _proxied_origins() -> dict[str, Origin]:
+    return {
+        "target.model": Origin.USER,
+        "target.cluster": Origin.USER,
+        "target.plan": Origin.DERIVED,
+        "target.training_tokens": Origin.DEFAULT,
+    }
+
+
+def proxied_training_request() -> TrainingJobRequest:
+    """ "70B on the multi-rack cluster's 16 nodes, proxied by the tiny model in 12 hours"
+    (ARCHITECTURE §8, on the 128-GPU fixture cluster)."""
+    return TrainingJobRequest(
+        target=TrainingTargetRequest(
+            model=large_dense_model(), cluster=multi_rack_cluster(), nodes=16
+        ),
+        proxy=TrainingProxyRequest(model=tiny_dense_model(), time_budget=_hours(12)),
+    )
+
+
+def proxied_training_resolution() -> ResolvedTrainingJob:
+    """Target tokens at the default 20 per parameter; the layout box 2 found (the preset's);
+    the proxy at the same ratio, under an hour, so the 12-hour limit is slack."""
+    return _resolved(
+        proxied_training_request(),
+        _proxied_target(),
+        _proxied_origins(),
+        ratio_origin=Origin.DERIVED,
+        budget=12,
+        proxy_model_origin=Origin.USER,
+    )
+
+
+def conflicting_budget_training_request() -> TrainingJobRequest:
+    """A fixed proxy size and a 10-minute budget, too short for the target's ratio (PRD §4.7)."""
+    return TrainingJobRequest(
+        target=TrainingTargetRequest(
+            model=large_dense_model(), cluster=multi_rack_cluster(), nodes=16
+        ),
+        proxy=TrainingProxyRequest(model=tiny_dense_model(), time_budget=_hours(1 / 6)),
+    )
+
+
+def conflicting_budget_training_resolution() -> ResolvedTrainingJob:
+    """The proxy trains what fits in 10 minutes: a lower tokens-per-parameter ratio, a conflict."""
+    return _resolved(
+        conflicting_budget_training_request(),
+        _proxied_target(),
+        _proxied_origins(),
+        ratio_origin=Origin.DERIVED,
+        budget=1 / 6,
+        proxy_model_origin=Origin.USER,
+    )
+
+
+def default_proxy_training_request() -> TrainingJobRequest:
+    """The large dense model on the multi-rack cluster, nothing set on the proxy."""
+    return TrainingJobRequest(
+        target=TrainingTargetRequest(
+            model=large_dense_model(), cluster=multi_rack_cluster(), nodes=16
+        )
+    )
+
+
+def default_proxy_training_resolution() -> ResolvedTrainingJob:
+    """The default proxy, at the target's default 20 tokens per parameter, in under an hour."""
+    return _resolved(
+        default_proxy_training_request(),
+        _proxied_target(),
+        _proxied_origins(),
+        ratio_origin=Origin.DERIVED,
+    )
+
+
+def oversized_proxy_training_request() -> TrainingJobRequest:
+    """The large dense model asked for as the proxy too: it cannot fit the host's 8 GiB."""
+    return TrainingJobRequest(
+        target=TrainingTargetRequest(
+            model=large_dense_model(), cluster=multi_rack_cluster(), nodes=16
+        ),
+        proxy=TrainingProxyRequest(model=large_dense_model()),
+    )
+
+
+def oversized_proxy_infeasible() -> Infeasible:
+    """Infeasible: the proxy does not fit; the nearest request leaves the proxy to the rules."""
+    return Infeasible(
+        request=oversized_proxy_training_request(),
+        reason="the proxy model needs more memory than the host's accelerator holds",
+        nearest=default_proxy_training_request(),
+    )
+
+
+def modeled_training_request() -> TrainingJobRequest:
+    """The preset as a Modeled job, a simulated researcher's: no proxy (PRD §4.3)."""
+    return TrainingJobRequest(
+        target=TrainingTargetRequest(preset=large_dense_preset().name),
+        fidelity=Fidelity.MODELED,
+    )
+
+
+def modeled_training_resolution() -> ResolvedTrainingJob:
+    """The preset's target only: nothing runs for real."""
+    target = _preset_target()
+    origins = {
+        **_marked(Origin.PRESET, *_TARGET),
+        **_resource_origins(modeled_training_request()),
+        "fidelity": Origin.USER,
+    }
+    return ResolvedTrainingJob(
+        request=modeled_training_request(),
+        target=target,
+        proxy=None,
+        fidelity=Fidelity.MODELED,
+        resources=_resources(target.plan, target.cluster),
+        time_budget=None,
+        origins=FrozenMap(origins),
+        target_estimate=_estimate(
+            target.model,
+            target.plan,
+            target.cluster,
+            round(
+                convert(target.training_tokens.magnitude, target.training_tokens.unit, Unit.TOKENS)
+            ),
+        ),
+        proxy_estimate=None,
+    )
+
+
+def resolutions() -> tuple[tuple[JobRequest, ResolvedJob | Infeasible], ...]:
+    """Every request fixture with its resolution under ``RESOLVER_RUN_ID``, in a fixed order.
+
+    The fake resolver returns these; ``check_resolver`` holds a resolver to their rules.
+    """
+    return (
+        (preset_training_request(), preset_training_resolution()),
+        (host_budget_training_request(), host_budget_training_resolution()),
+        (proxied_training_request(), proxied_training_resolution()),
+        (conflicting_budget_training_request(), conflicting_budget_training_resolution()),
+        (default_proxy_training_request(), default_proxy_training_resolution()),
+        (oversized_proxy_training_request(), oversized_proxy_infeasible()),
+        (modeled_training_request(), modeled_training_resolution()),
     )

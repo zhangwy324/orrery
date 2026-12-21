@@ -205,6 +205,15 @@ def _modeled_from(
     )
 
 
+def fake_parameter_count(model: ModelSpec) -> Value:
+    """``model``'s parameter count as the fake sizes it: a Modeled count, in unit 1.
+
+    Every parameter, experts and an untied output head included. Box 2 traces it for real;
+    the resolver's fixtures take it from here (T12-D7).
+    """
+    return _modeled(_size(model).parameters, Unit.ONE, "parameters from the config", exact=True)
+
+
 class FakePerformanceModel:
     """A ``PerformanceModel`` for building and testing against before box 2 exists.
 

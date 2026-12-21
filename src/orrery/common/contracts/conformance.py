@@ -36,6 +36,17 @@ from orrery.common.contracts.metrics import (
     MetricSink,
     MetricSpec,
 )
+from orrery.common.contracts.request import (
+    DEFAULT_TOKENS_PER_PARAMETER,
+    RATIO_TOLERANCE,
+    Infeasible,
+    JobRequest,
+    Origin,
+    ProxyRule,
+    ResolvedJob,
+    Resolver,
+    proxy_tokens,
+)
 from orrery.common.contracts.runrecord import RunRecord
 from orrery.common.contracts.tracking import ArtifactRef, LoggedValue, Tracker
 from orrery.common.contracts.workload import (
@@ -879,3 +890,112 @@ def check_runner(make_runner: Callable[[LabDir], Runner]) -> None:
         at_end.kill()
         _check_evals(runner, lab, end)
         _check_serving(runner, lab, end)
+
+
+def _ratio(tokens: float, parameters: Value) -> float:
+    return tokens / parameters.magnitude
+
+
+def _close(a: float, b: float) -> bool:
+    return math.isclose(a, b, rel_tol=RATIO_TOLERANCE)
+
+
+def _check_resolution(request: JobRequest, result: ResolvedJob, expected: ResolvedJob) -> None:
+    what = f"the resolution of {request!r}"
+    if result.fidelity is not expected.fidelity:
+        raise AssertionError(f"{what} runs at {result.fidelity}, not {expected.fidelity}")
+    named = request.target.preset is not None
+    target_tokens = convert(
+        result.target.training_tokens.magnitude, result.target.training_tokens.unit, Unit.TOKENS
+    )
+    target_ratio = _ratio(target_tokens, result.target_estimate.parameters)
+    for field in type(result.target).model_fields:
+        origin = result.origin("target", field)
+        if named and origin is not Origin.USER and origin is not Origin.PRESET:
+            raise AssertionError(f"{what} does not take target.{field} from the preset")
+        if origin is Origin.PRESET and getattr(result.target, field) != getattr(
+            expected.target, field
+        ):
+            raise AssertionError(f"{what} takes target.{field} from another preset")
+    if result.origin("target", "training_tokens") is Origin.DEFAULT and not _close(
+        target_ratio, DEFAULT_TOKENS_PER_PARAMETER
+    ):
+        raise AssertionError(f"{what} trains the target on {target_ratio:g} tokens per parameter")
+    relaxed = {c.rule for c in result.conflicts}
+    if relaxed != {c.rule for c in expected.conflicts}:
+        raise AssertionError(f"{what} relaxes {sorted(relaxed)}, not as the fixture does")
+    proxy, estimate = result.proxy, result.proxy_estimate
+    if proxy is None or estimate is None:
+        return
+    tokens = proxy_tokens(proxy)
+    ratio = _ratio(tokens, estimate.parameters)
+    if not named and request.target.model is None:
+        same = (result.target.model, result.target.plan, target_tokens, result.target.cluster)
+        if same != (proxy.model, proxy.plan, tokens, expected.target.cluster):
+            raise AssertionError(f"{what} has no target, yet its target is not the proxy")
+    p = request.proxy
+    if p.training_tokens is None and p.tokens_per_parameter is None:
+        steps_origin = result.origin("proxy", "steps")
+        kept = DEFAULT_TOKENS_PER_PARAMETER if steps_origin is Origin.DEFAULT else target_ratio
+        if ProxyRule.TOKENS_PER_PARAMETER not in relaxed and not _close(ratio, kept):
+            raise AssertionError(
+                f"{what} trains the proxy on {ratio:g} tokens per parameter, not {kept:g}"
+            )
+    for conflict in result.conflicts:
+        if conflict.rule is ProxyRule.TOKENS_PER_PARAMETER and not _close(
+            conflict.used.magnitude, ratio
+        ):
+            raise AssertionError(f"{what} reports a ratio it does not train the proxy on")
+
+
+def check_resolver(resolver: Resolver) -> None:
+    """Raise ``AssertionError`` unless ``resolver`` keeps the rules of request completion.
+
+    On every request fixture (``fixtures.resolutions``), resolved under
+    ``fixtures.RESOLVER_RUN_ID``, the result must round-trip, be of the request given, and
+    be the same kind as the fixture's: a resolved job, or an infeasible request whose
+    nearest request resolves. Resolving again must give the same result, and under
+    another run ID the same result with a proxy of that ID. A resolved job must run at the fixture's
+    fidelity and relax the same rules; take every target value the user did not set from
+    the preset the request names, as the fixture does, and mark no value preset when it
+    names none; train a target whose tokens are a default on 20 tokens per parameter; with
+    no target, make the target the proxy (model, plan and tokens) on the host cluster the
+    fixture names; and train the proxy on
+    the target's tokens per parameter (20 when that is a default) unless the request sets
+    its tokens or the rule is relaxed, any conflict on it giving the ratio used. The
+    types themselves hold the rest: user values kept and marked, every field marked,
+    derived proxy fields set by rules, memory that fits, and a time budget that limits.
+    It checks the rules, not box 2's numbers (T12-D8). The fake passes it; box 4 must too.
+    """
+    for request, expected in fixtures.resolutions():
+        result = resolver.resolve(request, fixtures.RESOLVER_RUN_ID)
+        check_round_trip(result)
+        if result.request != request:
+            raise AssertionError(f"a resolver resolves {request!r} into another request")
+        if type(result) is not type(expected):
+            raise AssertionError(
+                f"a resolver gives a {type(result).__name__} for {request!r}, "
+                f"not a {type(expected).__name__}"
+            )
+        if resolver.resolve(request, fixtures.RESOLVER_RUN_ID) != result:
+            raise AssertionError(f"a resolver resolves {request!r} differently twice")
+        if isinstance(result, Infeasible):
+            nearest = resolver.resolve(result.nearest, fixtures.RESOLVER_RUN_ID)
+            if isinstance(nearest, Infeasible):
+                raise AssertionError(f"the nearest request to {request!r} is infeasible too")
+            continue
+        assert not isinstance(expected, Infeasible)
+        if result.proxy is not None:
+            if result.proxy.run_id != fixtures.RESOLVER_RUN_ID:
+                raise AssertionError("a resolver's proxy does not run under the ID given")
+            other = resolver.resolve(request, RunId("run-7"))
+            if isinstance(other, Infeasible) or other.proxy is None:
+                raise AssertionError(f"a resolver resolves {request!r} by its run ID")
+            if other.proxy.run_id != RunId("run-7"):
+                raise AssertionError("a resolver's proxy does not run under the ID given")
+            back = other.proxy.model_validate(
+                {**dict(other.proxy), "run_id": fixtures.RESOLVER_RUN_ID}
+            )
+            if other.model_validate({**dict(other), "proxy": back}) != result:
+                raise AssertionError(f"a resolver resolves {request!r} otherwise by its run ID")
+        _check_resolution(request, result, expected)
