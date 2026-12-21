@@ -80,15 +80,20 @@ class ScalingKnob(Contract):
 _HF_PART_RE = re.compile(r"(?!.*(?:--|\.\.))[A-Za-z0-9_](?:[A-Za-z0-9._-]{0,94}[A-Za-z0-9_])?")
 
 
+def _check_hub_id(value: str, what: str) -> None:
+    """Raise ``ValueError`` unless ``value`` is ``"org/name"`` or ``"name"`` by the Hub's rules."""
+    parts = value.split("/") if isinstance(value, str) else []  # pyright: ignore[reportUnnecessaryIsInstance]
+    if not 1 <= len(parts) <= 2 or not all(_HF_PART_RE.fullmatch(p) for p in parts):
+        raise ValueError(f"not a Hugging Face {what} id: {value!r}")
+
+
 class HfModelId(str):
     """A Hugging Face Hub model id, ``"org/name"`` or ``"name"``, by the Hub's naming rules."""
 
     __slots__ = ()
 
     def __new__(cls, value: str) -> Self:
-        parts = value.split("/") if isinstance(value, str) else []  # pyright: ignore[reportUnnecessaryIsInstance]
-        if not 1 <= len(parts) <= 2 or not all(_HF_PART_RE.fullmatch(p) for p in parts):
-            raise ValueError(f"not a Hugging Face model id: {value!r}")
+        _check_hub_id(value, "model")
         return super().__new__(cls, value)
 
     @classmethod
@@ -109,9 +114,7 @@ class HfDatasetId(str):
     __slots__ = ()
 
     def __new__(cls, value: str) -> Self:
-        parts = value.split("/") if isinstance(value, str) else []  # pyright: ignore[reportUnnecessaryIsInstance]
-        if not 1 <= len(parts) <= 2 or not all(_HF_PART_RE.fullmatch(p) for p in parts):
-            raise ValueError(f"not a Hugging Face dataset id: {value!r}")
+        _check_hub_id(value, "dataset")
         return super().__new__(cls, value)
 
     @classmethod

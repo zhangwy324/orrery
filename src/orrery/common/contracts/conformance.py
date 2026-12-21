@@ -11,7 +11,14 @@ from pydantic import ValidationError
 
 from orrery.common.contracts import fixtures, standard_metrics
 from orrery.common.contracts.cost import SUM_TOLERANCE, PerformanceModel, ServingIterationCost
-from orrery.common.contracts.execution import CheckpointRef, Runner, StepReport, TrainingJob
+from orrery.common.contracts.execution import (
+    CheckpointRef,
+    DataRecord,
+    Runner,
+    StepReport,
+    TrainingHandle,
+    TrainingJob,
+)
 from orrery.common.contracts.hardware import ClusterSpec, Placement
 from orrery.common.contracts.host import Calibration
 from orrery.common.contracts.metrics import (
@@ -551,28 +558,59 @@ def check_tracker(make_tracker: Callable[[], Tracker]) -> None:
         raise AssertionError("finishing a run finishes another")
 
 
-def _report_ok(report: StepReport, step: int) -> None:
-    if report.step != step:
-        raise AssertionError(f"a runner reports step {report.step} where step {step} ran")
-    check_round_trip(report)
+def _training_reports_ok(reports: tuple[StepReport, ...], first: int, count: int) -> None:
+    """``reports`` must be ``count`` training ``StepReport``s numbered on from ``first``."""
+    given = cast(object, reports)  # a runner may return anything
+    if not isinstance(given, tuple) or len(cast(tuple[object, ...], given)) != count:
+        raise AssertionError(f"a runner does not report {count} steps as a tuple")
+    for step, report in enumerate(cast(tuple[object, ...], given), start=first):
+        if not isinstance(report, StepReport):
+            raise AssertionError(f"a runner reports a {type(report).__name__}, not a StepReport")
+        if report.step != step:
+            raise AssertionError(f"a runner reports step {report.step} where step {step} ran")
+        if "train/loss" not in report.values:
+            raise AssertionError(f"a training step reports no train/loss at step {step}")
+        check_round_trip(report)
+
+
+def _relaunched(
+    runner: Runner, job: TrainingJob, checkpoint: CheckpointRef, record: DataRecord, steps: int
+) -> TrainingHandle:
+    """Relaunch ``job`` from ``checkpoint``, check it resumes there, and run ``steps`` steps."""
+    try:
+        handle = runner.relaunch(job, checkpoint)
+    except ValueError as error:
+        raise AssertionError(
+            f"a runner refuses a relaunch from {checkpoint} after refusing others: {error}"
+        ) from error
+    if handle.job != job or handle.steps_done != checkpoint.step or not handle.alive:
+        raise AssertionError("a relaunched job does not resume at its checkpoint's step")
+    if handle.data_record != record:
+        raise AssertionError("a relaunched job gives another data record")
+    _training_reports_ok(handle.step(steps), checkpoint.step + 1, steps)
+    return handle
 
 
 def check_runner(make_runner: Callable[[LabDir], Runner]) -> None:
     """Raise ``AssertionError`` unless the runners ``make_runner`` builds keep the contract.
 
-    ``make_runner(lab)`` builds a runner working in the empty lab directory ``lab``. On the
-    tiny dense training job, a handle must start at step 0 with progress 0; report each step
-    it runs, numbered on from the steps done, with only Measured Values (``StepReport``
-    checks that) that round-trip; save a checkpoint at the steps done into its folder in the
-    lab directory, once per step however often saved; give a data record of the job's
-    dataset and tokenizer; refuse every step and save once killed, a second kill doing
-    nothing; and relaunch from a checkpoint at its step, a later one included, up to the job's
-    end, where progress is 1. It must refuse, with ``ValueError`` and changing nothing: a
-    step count of 0, below 0, a ``bool``, a ``float`` or one passing the job's end; a launch
-    or relaunch while a live handle runs the run ID; and a relaunch from another run's
-    checkpoint or one never saved. It need not measure the same Values again after a
-    relaunch (T11-D13). The fake passes it; box 3 must too.
+    ``make_runner(lab)`` builds a runner working in the empty lab directory ``lab``, a
+    temporary one the check makes. On the tiny dense training job, a handle must start at
+    step 0 with progress 0; report each step it runs as a ``StepReport`` numbered on from
+    the steps done, with the step's ``train/loss`` and only Measured Values, that
+    round-trips; save a checkpoint at the steps done into its folder in the lab directory,
+    once per step however often saved, written when ``save`` returns; give a data record
+    of the job's dataset and tokenizer; run a job of another run ID at the same time;
+    refuse every step and save once killed, a second kill doing nothing; and relaunch the
+    same job from a checkpoint at its step, an earlier or later one, or one saved at the
+    end, where progress is 1. It must refuse, with ``ValueError`` and changing nothing in
+    the lab directory or the handle: a step count of 0, below 0, a ``bool``, a ``float`` or
+    one passing the job's end; a launch or relaunch while a live handle runs the run ID;
+    and a relaunch from another run's checkpoint, one never saved, or one saved by another
+    job of the run ID. It need not measure the same Values again after a relaunch
+    (T11-D13). The fake passes it; box 3 must too.
     """
+    who = "a runner"
     with tempfile.TemporaryDirectory() as root:
         lab = LabDir(root)
         runner = make_runner(lab)
@@ -585,20 +623,13 @@ def check_runner(make_runner: Callable[[LabDir], Runner]) -> None:
         if record.source != job.dataset or record.tokenizer != job.tokenizer:
             raise AssertionError("a data record is not of the job's dataset and tokenizer")
 
-        who = "a runner"
+        def files() -> list[Path]:
+            return sorted(p.relative_to(lab.root) for p in lab.root.rglob("*"))
 
         def state() -> object:
-            folder = lab.run(job.run_id).checkpoints
-            files = (
-                sorted(p.relative_to(folder) for p in folder.rglob("*")) if folder.exists() else []
-            )
-            return (handle.steps_done, handle.alive, files)
+            return (handle.steps_done, handle.alive, files())
 
-        reports = handle.step(3)
-        if len(reports) != 3:
-            raise AssertionError(f"a runner reports {len(reports)} steps for 3")
-        for step, report in enumerate(reports, start=1):
-            _report_ok(report, step)
+        _training_reports_ok(handle.step(3), 1, 3)
         # A tuple, as pyright keeps the property narrowed to 0 from the check above.
         if (handle.steps_done, round(handle.progress, 9)) != (3, 0.3):
             raise AssertionError("a runner's progress does not count its steps")
@@ -620,6 +651,10 @@ def check_runner(make_runner: Callable[[LabDir], Runner]) -> None:
             raise AssertionError("saving twice at one step gives two checkpoints")
         _refuses("a second launch of a live run", lambda: runner.launch(job), state, who=who)
         _refuses("a relaunch of a live run", lambda: runner.relaunch(job, early), state, who=who)
+        other = TrainingJob.model_validate({**dict(job), "run_id": RunId("run-2")})
+        beside = runner.launch(other)
+        _training_reports_ok(beside.step(1), 1, 1)
+        beside.kill()
         handle.step(4)
         later = handle.save()
         handle.step(1)
@@ -630,27 +665,24 @@ def check_runner(make_runner: Callable[[LabDir], Runner]) -> None:
         _refuses("a save once killed", lambda: handle.save(), state, who=who)
         handle.kill()
 
-        other = TrainingJob.model_validate({**dict(job), "run_id": RunId("run-2")})
-        _refuses("another run's checkpoint", lambda: runner.relaunch(other, early), state, who=who)
+        changed = TrainingJob.model_validate({**dict(job), "seed": job.seed + 1})
         unsaved = CheckpointRef(run_id=job.run_id, step=5)
-        _refuses("a checkpoint never saved", lambda: runner.relaunch(job, unsaved), state, who=who)
+        bad_relaunches: list[tuple[str, Callable[[], object]]] = [
+            ("another run's checkpoint", lambda: runner.relaunch(other, early)),
+            ("a checkpoint never saved", lambda: runner.relaunch(job, unsaved)),
+            ("a checkpoint saved by another job", lambda: runner.relaunch(changed, early)),
+        ]
+        for what, call in bad_relaunches:
+            _refuses(what, call, files, who=who)
 
-        resumed = runner.relaunch(job, early)
-        if resumed.steps_done != 3 or not resumed.alive:
-            raise AssertionError("a relaunched job does not resume at its checkpoint's step")
-        for step, report in enumerate(resumed.step(2), start=4):
-            _report_ok(report, step)
-        resumed.kill()
-        last = runner.relaunch(job, later)
-        if last.steps_done != 7:
-            raise AssertionError("a relaunch from a later checkpoint does not resume there")
-        for step, report in enumerate(last.step(job.steps - 7), start=8):
-            _report_ok(report, step)
-        if last.steps_done != job.steps or last.progress != 1:
-            raise AssertionError("a job run to its end is not done")
+        _relaunched(runner, job, early, record, 2).kill()
+        last = _relaunched(runner, job, later, record, job.steps - later.step)
+        if last.steps_done != job.steps or last.progress != 1 or not last.alive:
+            raise AssertionError("a job run to its end is not done and alive")
         _refuses("a step past the end", lambda: last.step(1), lambda: last.steps_done, who=who)
-        _takes("a save at the end", lambda: last.save(), who=who)
+        end = last.save()
         last.kill()
-        _takes(
-            "a launch once the run's handle is killed", lambda: runner.launch(job).kill(), who=who
-        )
+        at_end = runner.relaunch(job, end)
+        if at_end.steps_done != job.steps or at_end.progress != 1:
+            raise AssertionError("a relaunch from the job's end does not resume there")
+        at_end.kill()

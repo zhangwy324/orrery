@@ -147,7 +147,8 @@ class StepReport(Contract):
 class TrainingHandle(Protocol):
     """A running training job, as ``Runner.launch`` or ``Runner.relaunch`` returns it.
 
-    It is alive until ``kill``; then every ``step`` and ``save`` is refused.
+    It is alive until ``kill``; then every ``step`` and ``save`` is refused. A job run to its
+    end stays alive, holding its run ID, until box 4 kills it.
     """
 
     @property
@@ -167,7 +168,7 @@ class TrainingHandle(Protocol):
 
     @property
     def alive(self) -> bool:
-        """Whether the job can still step: false once killed."""
+        """True until ``kill``, a job run to its end included."""
         ...
 
     @property
@@ -179,12 +180,15 @@ class TrainingHandle(Protocol):
         """Run the next ``n`` steps and return their reports, one per step, in order.
 
         ``n`` is an ``int`` of at least 1 that does not pass the job's ``steps``. Blocks
-        until the steps are done (T11-D4).
+        until the steps are done (T11-D4). Every report holds the step's ``train/loss``.
         """
         ...
 
     def save(self) -> CheckpointRef:
-        """Save a checkpoint at ``steps_done`` and return it; saving twice at a step gives one."""
+        """Save a checkpoint at ``steps_done``, blocking until it is written, and return it.
+
+        Saving twice at one step gives one checkpoint.
+        """
         ...
 
     def kill(self) -> None:
@@ -195,7 +199,8 @@ class TrainingHandle(Protocol):
 class Runner(Protocol):
     """Starts real jobs: box 3 provides it, ``FakeRunner`` is the fake. Checked by ``check_runner``.
 
-    A runner works in one lab directory. At most one live handle runs a run ID at a time.
+    A runner works in one lab directory. At most one live handle runs a run ID at a time;
+    jobs of different run IDs may run at once.
     """
 
     def launch(self, job: TrainingJob) -> TrainingHandle:
@@ -205,7 +210,8 @@ class Runner(Protocol):
     def relaunch(self, job: TrainingJob, checkpoint: CheckpointRef) -> TrainingHandle:
         """Start ``job`` again from ``checkpoint``, at its step (FR-RL-2, T11-D7).
 
-        Refused for a checkpoint of another run, one not saved in the lab directory, or
-        while a live handle runs the job's run ID.
+        ``job`` must be the job that saved the checkpoint: a changed job is a new run.
+        Refused for a checkpoint of another run, one not saved in the lab directory, one
+        saved by another job, or while a live handle runs the job's run ID.
         """
         ...

@@ -104,7 +104,8 @@ def test_hyperparameters_refuse_invalid_values(fields: dict[str, object]) -> Non
 
 
 def test_hyperparameters_take_an_int_rate_as_a_float() -> None:
-    assert Hyperparameters.model_validate({"learning_rate": 1}).learning_rate == 1.0
+    rate = Hyperparameters.model_validate({"learning_rate": 1}).learning_rate
+    assert type(rate) is float and rate == 1.0
 
 
 def test_hyperparameters_default_to_a_cosine_schedule_without_warmup_or_decay() -> None:
@@ -201,8 +202,13 @@ def test_the_fake_refuses_a_checkpoint_file_of_another_step(tmp_path: Path) -> N
         runner.relaunch(job, moved)
 
 
-def test_the_fake_refuses_a_checkpoint_past_the_jobs_end(tmp_path: Path) -> None:
+def test_the_fake_refuses_a_relaunch_of_a_changed_job(tmp_path: Path) -> None:
     runner = FakeRunner(LabDir(tmp_path))
     job = fixtures.tiny_dense_training_job()
-    with pytest.raises(ValueError, match="past the job's end"):
-        runner.relaunch(job, CheckpointRef(run_id=job.run_id, step=11))
+    handle = runner.launch(job)
+    handle.step(5)
+    checkpoint = handle.save()
+    handle.kill()
+    with pytest.raises(ValueError, match="saved by another job"):
+        runner.relaunch(_job(steps=5), checkpoint)
+    assert runner.relaunch(job, checkpoint).steps_done == 5

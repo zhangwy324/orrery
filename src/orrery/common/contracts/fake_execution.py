@@ -2,9 +2,12 @@
 
 ``FakeRunner(lab)`` runs no model: each step's loss follows a seeded curve, the same for a
 step whatever came before it, so a relaunched job measures what the first run did. Its
-checkpoints are small JSON files in the lab directory, under the run's ID, so a relaunch
-finds them as box 3's would. It passes ``check_runner``.
+checkpoints are small JSON files in the lab directory, under the run's ID, holding the
+job that saved them, so a relaunch finds and checks them as box 3's would.
+It passes ``check_runner``.
 """
+
+from typing import ClassVar
 
 from orrery.common.contracts.execution import (
     CheckpointRef,
@@ -12,12 +15,21 @@ from orrery.common.contracts.execution import (
     StepReport,
     TrainingJob,
 )
-from orrery.common.core import Derivation, FrozenMap, LabDir, Provenance, Rng, Unit, Value
+from orrery.common.core import Contract, Derivation, FrozenMap, LabDir, Provenance, Rng, Unit, Value
 
 FAKE_TOKENS_PER_S = 50_000.0
 """The throughput every fake step measures."""
 
 _STATE_FILE = "fake-state.json"
+
+
+class _FakeState(Contract):
+    """What a fake checkpoint holds: itself, and the job that saved it."""
+
+    __hash__: ClassVar[None]  # for pyright: the job holds a JSON payload (T21-D3)
+
+    checkpoint: CheckpointRef
+    job: TrainingJob
 
 
 def _loss(seed: int, step: int) -> Value:
@@ -101,7 +113,8 @@ class FakeTrainingHandle:
         ref = CheckpointRef(run_id=self._job.run_id, step=self._steps_done)
         folder = ref.path(self._runner.lab)
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / _STATE_FILE).write_text(ref.model_dump_json(), encoding="utf-8")
+        state = _FakeState(checkpoint=ref, job=self._job)
+        (folder / _STATE_FILE).write_text(state.model_dump_json(), encoding="utf-8")
         return ref
 
     def kill(self) -> None:
@@ -134,13 +147,13 @@ class FakeRunner:
     def relaunch(self, job: TrainingJob, checkpoint: CheckpointRef) -> FakeTrainingHandle:
         if checkpoint.run_id != job.run_id:
             raise ValueError(f"the checkpoint is of {checkpoint.run_id}, not {job.run_id}")
-        if checkpoint.step > job.steps:
-            raise ValueError(f"the checkpoint at step {checkpoint.step} is past the job's end")
         state = checkpoint.path(self.lab) / _STATE_FILE
         try:
-            saved = CheckpointRef.model_validate_json(state.read_text(encoding="utf-8"))
+            saved = _FakeState.model_validate_json(state.read_text(encoding="utf-8"))
         except (OSError, ValueError) as error:
             raise ValueError(f"no checkpoint of {job.run_id} at step {checkpoint.step}") from error
-        if saved != checkpoint:
+        if saved.checkpoint != checkpoint:
             raise ValueError(f"the checkpoint at {state} is not {checkpoint}")
+        if saved.job != job:
+            raise ValueError(f"the checkpoint at step {checkpoint.step} was saved by another job")
         return self._start(job, checkpoint.step)
