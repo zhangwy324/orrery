@@ -18,6 +18,8 @@ from orrery.common.contracts.execution import (
     EvalJob,
     EvalResult,
     FinishReason,
+    JobFailure,
+    RealJobFailed,
     RequestResult,
     Runner,
     ServingJob,
@@ -780,37 +782,140 @@ def _check_serving(runner: Runner, lab: LabDir, end: CheckpointRef) -> None:
     _launched("a serving job again once killed", lambda: runner.launch(job)).kill()
 
 
-def check_runner(make_runner: Callable[[LabDir], Runner]) -> None:
+def _fails(what: str, call: Callable[[], object]) -> None:
+    """``call`` must raise ``RealJobFailed`` with a ``JobFailure`` reason."""
+    try:
+        call()
+    except RealJobFailed as error:
+        if not isinstance(error.reason, JobFailure):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise AssertionError(f"a runner fails {what} for {error.reason!r}") from error
+        return
+    except ValueError as error:
+        raise AssertionError(f"a runner refuses {what} instead of failing: {error}") from error
+    raise AssertionError(f"a runner does not fail {what}")
+
+
+def _check_failures[R: Runner](
+    make_runner: Callable[[LabDir], R], fail: Callable[[R, RunId], None]
+) -> None:
+    """The part of ``check_runner`` where jobs fail on their own (T47-D2 to T47-D4)."""
+    who = "a runner"
+    with tempfile.TemporaryDirectory() as root:
+        lab = LabDir(root)
+        runner = make_runner(lab)
+        job = fixtures.tiny_dense_training_job()
+
+        def files() -> list[Path]:
+            return sorted(p.relative_to(lab.root) for p in lab.root.rglob("*"))
+
+        handle = _launched("a training job", lambda: runner.launch(job))
+        handle.step(2)
+        saved = handle.save()
+        handle.step(1)
+        other = TrainingJob.model_validate({**dict(job), "run_id": RunId("run-2")})
+        beside = _launched(
+            "a job of another run ID beside a live one", lambda: runner.launch(other)
+        )
+        fail(runner, job.run_id)
+        _refuses(
+            "a step count of 0 from a job about to fail",
+            lambda: handle.step(0),
+            lambda: (handle.steps_done, handle.alive, files()),
+            who=who,
+        )
+        _fails("a step of a job failing on its own", lambda: handle.step(2))
+        if handle.alive or handle.steps_done != 3:
+            raise AssertionError("a failed job is alive or counts steps of the call that failed")
+        _refuses("a step once failed", lambda: handle.step(1), files, who=who)
+        _refuses("a save once failed", lambda: handle.save(), files, who=who)
+        handle.kill()
+        _training_reports_ok(beside.step(1), 1, 1)
+        beside.kill()
+
+        resumed = _launched("a relaunch once failed", lambda: runner.relaunch(job, saved))
+        if resumed.steps_done != saved.step or not resumed.alive:
+            raise AssertionError("a job relaunched once failed does not resume at its checkpoint")
+        resumed.step(1)
+        fail(runner, job.run_id)
+        _fails("a save of a job failing on its own", resumed.save)
+        if resumed.alive or resumed.steps_done != saved.step + 1:
+            raise AssertionError("a job whose save failed is alive or counts other steps")
+        unsaved = CheckpointRef(run_id=job.run_id, step=saved.step + 1)
+        _refuses(
+            "a relaunch from a save that failed",
+            lambda: runner.relaunch(job, unsaved),
+            files,
+            who=who,
+        )
+        _launched("a launch once failed", lambda: runner.launch(job)).kill()
+
+        evaluation = EvalJob.model_validate(
+            {**dict(fixtures.tiny_dense_eval_job()), "checkpoint": saved}
+        )
+        eval_handle = _launched("an eval", lambda: runner.launch(evaluation))
+        eval_handle.step(1)
+        fail(runner, evaluation.run_id)
+        _fails("a step of an eval failing on its own", lambda: eval_handle.step(1))
+        if eval_handle.alive or eval_handle.steps_done != 1:
+            raise AssertionError("a failed eval is alive or counts batches of the call that failed")
+        _refuses("an eval step once failed", lambda: eval_handle.step(1), files, who=who)
+        _refuses("the result of an eval failed part way", eval_handle.result, files, who=who)
+        _launched("an eval again once failed", lambda: runner.launch(evaluation)).kill()
+
+        serving = ServingJob.model_validate(
+            {**dict(fixtures.tiny_dense_serving_job()), "checkpoint": saved}
+        )
+        engine = _launched("a serving job", lambda: runner.launch(serving))
+        request = fixtures.serving_request()
+        engine.submit_request(request)
+        fail(runner, serving.run_id)
+        _fails("a request to an engine failing on its own", lambda: engine.submit_request(request))
+        if engine.alive:
+            raise AssertionError("a failed engine is alive")
+        _refuses("a request once failed", lambda: engine.submit_request(request), files, who=who)
+        _launched("a serving job again once failed", lambda: runner.launch(serving)).kill()
+
+
+def check_runner[R: Runner](
+    make_runner: Callable[[LabDir], R], fail: Callable[[R, RunId], None]
+) -> None:
     """Raise ``AssertionError`` unless the runners ``make_runner`` builds keep the contract.
 
     ``make_runner(lab)`` builds a runner working in the empty lab directory ``lab``, a
-    temporary one the check makes. On the tiny dense training job, a handle must start at
-    step 0 with progress 0; report each step it runs as a ``StepReport`` numbered on from
-    the steps done, with the step's ``train/loss`` and only Measured Values, that
-    round-trips; save a checkpoint at the steps done into its folder in the lab directory,
-    once per step however often saved, written when ``save`` returns; give a data record
-    of the job's dataset and tokenizer; run a job of another run ID at the same time;
-    refuse every step and save once killed, a second kill doing nothing; and relaunch the
-    same job from a checkpoint at its step, an earlier or later one, or one saved at the
-    end, where progress is 1. It must refuse, with ``ValueError`` and changing nothing in
-    the lab directory or the handle: a step count of 0, below 0, a ``bool``, a ``float`` or
-    one passing the job's end; a launch or relaunch while a live handle runs the run ID;
-    and a relaunch from another run's checkpoint, one never saved, or one saved by another
-    job of the run ID. It need not measure the same Values again after a relaunch
-    (T11-D13). Then, on the tiny dense eval of that job's last checkpoint, an eval must
-    start at step 0, report each batch as a ``StepReport``, and once done give a result of
-    its run, checkpoint and suite scoring each task and recording each of its datasets in
-    order, kept after a kill; run beside a live training job whose checkpoint it evaluates,
-    holding its run ID against a training job; it must refuse a
-    result before it is done (killed part way included), steps as a training job does, a
-    second launch while live, and an eval of a checkpoint never saved or of another model
-    or tokenizer; and it must take a launch again once killed. Then, serving that
-    checkpoint, an engine must answer a request with at most ``max_tokens`` tokens,
-    ``length`` only when it gives ``max_tokens``, read a repeated prompt in part
-    from its prefix cache, and give no tpot for one token; it must refuse a request past
-    ``max_model_len``, a request once killed, a second launch while live, and serving a
-    checkpoint never saved or of another model or tokenizer; and it must take a launch again
-    once killed. The fake passes it; box 3 must too.
+    temporary one the check makes; ``fail(runner, run_id)`` makes the live job of ``run_id``
+    fail on its own at its next working call, as an OOM or a crash would
+    (``FakeRunner.fail``; box 3's may kill the job's worker, T47-D4). On the tiny dense
+    training job, a handle must start at step 0 with progress 0; report each step it runs as
+    a ``StepReport`` numbered on from the steps done, with the step's ``train/loss`` and
+    only Measured Values, that round-trips; save a checkpoint at the steps done into its
+    folder in the lab directory, once per step however often saved, written when ``save``
+    returns; give a data record of the job's dataset and tokenizer; run a job of another run
+    ID at the same time; refuse every step and save once killed, a second kill doing
+    nothing; and relaunch the same job from a checkpoint at its step, an earlier or later
+    one, or one saved at the end, where progress is 1. It must refuse, with ``ValueError``
+    and changing nothing in the lab directory or the handle: a step count of 0, below 0, a
+    ``bool``, a ``float`` or one passing the job's end; a launch or relaunch while a live
+    handle runs the run ID; and a relaunch from another run's checkpoint, one never saved,
+    or one saved by another job of the run ID. It need not measure the same Values again
+    after a relaunch (T11-D13). Then, on the tiny dense eval of that job's last checkpoint,
+    an eval must start at step 0, report each batch as a ``StepReport``, and once done give
+    a result of its run, checkpoint and suite scoring each task and recording each of its
+    datasets in order, kept after a kill; run beside a live training job whose checkpoint it
+    evaluates, holding its run ID against a training job; it must refuse a result before it
+    is done (killed part way included), steps as a training job does, a second launch while
+    live, and an eval of a checkpoint never saved or of another model or tokenizer; and it
+    must take a launch again once killed. Then, serving that checkpoint, an engine must
+    answer a request with at most ``max_tokens`` tokens, ``length`` only when it gives
+    ``max_tokens``, read a repeated prompt in part from its prefix cache, and give no tpot
+    for one token; it must refuse a request past ``max_model_len``, a request once killed, a
+    second launch while live, and serving a checkpoint never saved or of another model or
+    tokenizer; and it must take a launch again once killed. Then, with ``fail``, a training
+    step or save, an eval step and a request must raise ``RealJobFailed`` with a
+    ``JobFailure`` reason, after refusing a call the contract refuses, leaving the handle
+    not alive with its steps done as before the call and every later call refused, a kill
+    doing nothing; a job of another run ID runs on; a save that failed leaves no checkpoint
+    to relaunch from; and the run ID is free, so a training job relaunches from its last
+    checkpoint and every kind launches again. The fake passes it; box 3 must too.
     """
     who = "a runner"
     with tempfile.TemporaryDirectory() as root:
@@ -899,6 +1004,7 @@ def check_runner(make_runner: Callable[[LabDir], Runner]) -> None:
         at_end.kill()
         _check_evals(runner, lab, end)
         _check_serving(runner, lab, end)
+    _check_failures(make_runner, fail)
 
 
 def _ratio(tokens: float, parameters: Value) -> float:
