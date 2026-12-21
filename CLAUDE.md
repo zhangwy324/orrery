@@ -7,6 +7,7 @@ Orrery simulates a frontier AI lab on one machine: a hardware fleet, a Slurm-sty
 - `src/orrery/<box>/`: one package per box: `common`, `catalog`, `perf`, `execution`, `lab`, `results`, `interfaces`. A box's `__init__.py` is its public API; the modules under it are private to the box.
 - `tests/test_import_layers.py` holds the box map: which box may import which. A box imports another only through its root package. Adding a box, or a dependency between boxes, means changing the map there. The top-level `orrery/__init__.py` imports no box.
 - `tests/<box>/`: each box's tests. `tests/conftest.py` skips tests marked `gpu` when no CUDA GPU is available.
+- `docs/architecture.md`: the overview for contributors. Update it in the same PR as the code it describes.
 - `scripts/`: developer tools, not part of the package; on pytest's and pyright's path, tested in `tests/scripts/`.
 
 ## Commands
