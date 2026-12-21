@@ -1451,10 +1451,12 @@ def check_lab_api(make_lab: Callable[[ClusterSpec, LabDir], LabAPI]) -> None:
     - keep accounting that agrees with its events and charges every job that ran
       accelerator time;
     - number snapshots from 1 at the clock's time;
-    - refuse to register an unknown run, a Modeled one, one that did not complete, or a
-      checkpoint its run did not save;
+    - refuse to register an unknown run, a Modeled one, one that has not ended, one that
+      saved no checkpoint, or a checkpoint its run did not save;
     - register a completed run with its proxy's model, its end's checkpoint and data, and
       its record; with a parent; and at an earlier checkpoint it saved, if it saved one;
+    - end a training run cancelled after it saved a checkpoint with the data it read, and
+      register it at that checkpoint with that data;
     - promote a version as asked, refusing an unregistered version or the stage it is in.
 
     On the one-node fixture cluster it must refuse a job asking for more nodes than that.
@@ -1598,6 +1600,47 @@ def _check_lab(lab: LabAPI, who: str) -> None:
     _refuses("accounting of an unknown job", lambda: lab.accounting([JobId(99)]), state, who=who)
     assert isinstance(real.proxy, TrainingJob)
     _check_register_and_promote(lab, real.proxy.model, first, second, late, who)
+    _check_register_stopped(lab, who)
+
+
+def _check_register_stopped(lab: LabAPI, who: str) -> None:
+    """Cancel a Real training run once it saved a checkpoint, then register it (T59-D3)."""
+    resolved = _resolved(lab, fixtures.proxied_training_request())
+    proxy = resolved.proxy
+    assert isinstance(proxy, TrainingJob)
+    job = lab.submit(lab.confirm(resolved, accept_defaults=True))
+    name = ModelName("stopped-model")
+    actor = "conformance"
+    start, step = float(lab.now()), 1.0
+
+    def saved() -> list[CheckpointRef]:
+        return [
+            e.checkpoint
+            for e in lab.events()
+            if isinstance(e, JobCheckpointed) and e.job_id == job and e.checkpoint is not None
+        ]
+
+    while not saved():
+        if job not in {q.job_id for q in lab.queue()}:
+            raise AssertionError(f"{who} ends a training run before it saves a checkpoint")
+        _refuses(
+            "a run that has not ended to register",
+            lambda: lab.register(name, proxy.run_id, actor),
+            lab.events,
+            who=who,
+        )
+        lab.run_until(VirtualTime(start + step))
+        step *= 2
+    if job in {q.job_id for q in lab.queue()}:
+        lab.cancel(job)
+    (ended,) = (e for e in EventLog(events=lab.events()).ended() if e.job_id == job)
+    if [r.source for r in ended.data] != [proxy.dataset]:
+        raise AssertionError(f"{who} ends a stopped training run without the data it read")
+    if ended.checkpoint != saved()[-1]:
+        raise AssertionError(f"{who} ends a stopped training run without its last checkpoint")
+    version = lab.register(name, proxy.run_id, actor)
+    if (version.checkpoint, version.lineage.data) != (ended.checkpoint, ended.data):
+        raise AssertionError(f"{who} does not register a stopped run at its checkpoint and data")
 
 
 def _check_register_and_promote(
@@ -1616,7 +1659,7 @@ def _check_register_and_promote(
         ("an unknown run to register", lambda: lab.register(name, RunId("run-99"), actor)),
         ("a Modeled run to register", lambda: lab.register(name, runs[modeled], actor)),
         (
-            "a run that did not complete to register",
+            "a run that saved no checkpoint to register",
             lambda: lab.register(name, runs[cancelled], actor),
         ),
         (

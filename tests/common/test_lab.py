@@ -10,6 +10,7 @@ from orrery.common import (
     CheckpointRef,
     ClusterSpec,
     ConfirmedJob,
+    DatasetSource,
     EventLog,
     FakeLab,
     FakeRunner,
@@ -43,6 +44,7 @@ from orrery.common import (
     ScriptedFailure,
     ScriptedGate,
     Stage,
+    TrainingJob,
     Unit,
     Value,
     VirtualTime,
@@ -619,7 +621,7 @@ def test_a_run_still_running_cannot_be_registered(tmp_path: Path) -> None:
     lab = _fake(fixtures.multi_rack_cluster(), LabDir(tmp_path))
     _submit(lab, fixtures.proxied_training_request())
     (queued,) = lab.queue()
-    with pytest.raises(ValueError, match="has not completed"):
+    with pytest.raises(ValueError, match="has not ended"):
         lab.register(fixtures.CHAT_MODEL, queued.run_id, "dev")
 
 
@@ -680,10 +682,21 @@ class _RegistersAnyCheckpoint(FakeLab):
         return version
 
 
+class _DropsAStoppedRunsData(FakeLab):
+    def events(self, since: int = 0) -> tuple[LabEvent, ...]:
+        return tuple(
+            e.model_validate({**dict(e), "data": ()})
+            if isinstance(e, JobEnded) and e.state is not JobState.COMPLETED
+            else e
+            for e in super().events(since)
+        )
+
+
 @pytest.mark.parametrize(
     ("kind", "match"),
     [
         (_DropsTheParent, "register a version with its parent"),
+        (_DropsAStoppedRunsData, "without the data it read"),
         (_PromotesWithoutAReason, "record a promotion as made"),
         (_RegistersAnyCheckpoint, "a checkpoint its run did not save"),
     ],
@@ -704,17 +717,97 @@ def test_a_modeled_run_cannot_be_registered_for_want_of_a_model(tmp_path: Path) 
         lab.register(fixtures.CHAT_MODEL, ended.run_id, "dev")
 
 
-def test_a_cancelled_run_cannot_be_registered_even_at_a_saved_checkpoint(tmp_path: Path) -> None:
+_WORK = fixtures.proxied_training_resolution().target_estimate.run.time.magnitude
+"""The proxied training fixture's work, in virtual seconds: four checkpoints over it."""
+
+
+def _saved(lab: FakeLab) -> list[CheckpointRef]:
+    return [
+        e.checkpoint
+        for e in lab.events()
+        if isinstance(e, JobCheckpointed) and e.checkpoint is not None
+    ]
+
+
+def _proxy_dataset() -> DatasetSource:
+    proxy = fixtures.proxied_training_resolution().proxy
+    assert isinstance(proxy, TrainingJob)
+    return proxy.dataset
+
+
+def test_a_cancelled_run_ends_with_its_data_and_registers_at_its_last_checkpoint(
+    tmp_path: Path,
+) -> None:
     lab = _fake(fixtures.multi_rack_cluster(), LabDir(tmp_path))
     job = _submit(lab, fixtures.proxied_training_request())
-    work = fixtures.proxied_training_resolution().target_estimate.run.time.magnitude
-    lab.run_until(VirtualTime(work * 0.6))  # past two quarterly checkpoints
+    lab.run_until(VirtualTime(_WORK * 0.6))  # past two quarterly checkpoints
     lab.cancel(job)
-    log = EventLog(events=lab.events())
-    saved = [e.checkpoint for e in log.events if isinstance(e, JobCheckpointed)]
-    assert saved and saved[0] is not None
-    with pytest.raises(ValueError, match="has not completed"):
-        lab.register(fixtures.CHAT_MODEL, saved[0].run_id, "dev", checkpoint=saved[0])
+    (ended,) = EventLog(events=lab.events()).ended()
+    first, last = _saved(lab)
+    assert (ended.state, ended.checkpoint) == (JobState.CANCELLED, last)
+    assert [r.source for r in ended.data] == [_proxy_dataset()]
+    version = lab.register(fixtures.CHAT_MODEL, ended.run_id, "dev")
+    assert (version.checkpoint, version.lineage.data) == (last, ended.data)
+    earlier = lab.register(fixtures.CHAT_MODEL, ended.run_id, "dev", checkpoint=first)
+    assert (earlier.checkpoint, earlier.lineage.data) == (first, ended.data)
+
+
+def test_a_timed_out_run_ends_with_its_data_and_registers(tmp_path: Path) -> None:
+    resolved = fixtures.proxied_training_resolution()
+    limit = Value(magnitude=_WORK * 0.3, unit=Unit.S, provenance=Provenance.ASSUMED)
+    limited = resolved.model_validate(
+        {
+            **dict(resolved),
+            "resources": resolved.resources.model_validate(
+                {**dict(resolved.resources), "time_limit": limit}
+            ),
+        }
+    )
+
+    class _Resolver:
+        def resolve(self, request: JobRequest, run_id: RunId) -> ResolvedJob | Infeasible:
+            return limited
+
+    lab = FakeLab(
+        fixtures.multi_rack_cluster(),
+        LabDir(tmp_path),
+        resolver=_Resolver(),
+        runner=FakeRunner(LabDir(tmp_path)),
+        tracker=InMemoryTracker(),
+    )
+    _submit(lab, fixtures.proxied_training_request())
+    lab.run_until(VirtualTime(_WORK * 2))
+    (ended,) = EventLog(events=lab.events()).ended()
+    (saved,) = _saved(lab)
+    assert (ended.state, ended.checkpoint) == (JobState.TIMEOUT, saved)
+    assert [r.source for r in ended.data] == [_proxy_dataset()]
+    version = lab.register(fixtures.CHAT_MODEL, ended.run_id, "dev")
+    assert (version.checkpoint, version.lineage.data) == (saved, ended.data)
+
+
+def test_a_run_cancelled_after_a_failure_keeps_the_data_it_read_before(tmp_path: Path) -> None:
+    lab = _fake(fixtures.one_node_cluster(), LabDir(tmp_path))
+    job = _submit(lab, fixtures.host_budget_training_request())
+    lab.run_until(VirtualTime(1))  # a step or more in, before its first checkpoint
+    lab.inject_failure(0)
+    assert [q.state for q in lab.queue()] == [JobState.PENDING]  # waits for its node
+    lab.cancel(job)
+    (ended,) = EventLog(events=lab.events()).ended()
+    assert (ended.state, ended.checkpoint) == (JobState.CANCELLED, None)
+    assert len(ended.data) == 1
+    with pytest.raises(ValueError, match="saved no checkpoint"):
+        lab.register(fixtures.CHAT_MODEL, ended.run_id, "dev")
+
+
+def test_a_run_cancelled_before_its_first_step_ends_with_no_data(tmp_path: Path) -> None:
+    lab = _fake(fixtures.multi_rack_cluster(), LabDir(tmp_path))
+    job = _submit(lab, fixtures.proxied_training_request())
+    assert [q.state for q in lab.queue()] == [JobState.RUNNING]
+    lab.cancel(job)
+    (ended,) = EventLog(events=lab.events()).ended()
+    assert (ended.state, ended.checkpoint, ended.data) == (JobState.CANCELLED, None, ())
+    with pytest.raises(ValueError, match="saved no checkpoint"):
+        lab.register(fixtures.CHAT_MODEL, ended.run_id, "dev")
 
 
 def test_a_promotion_to_its_own_stage_is_refused_before_any_gate_runs(tmp_path: Path) -> None:
