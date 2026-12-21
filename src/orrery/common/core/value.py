@@ -12,6 +12,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic_core import InitErrorDetails, PydanticCustomError
 
 from orrery.common.core.contract import Contract, NonBlank
 from orrery.common.core.frozenmap import FrozenMap
@@ -44,8 +45,9 @@ class Derivation(Contract):
     (``"compute + communication + bubble"``). ``source`` names what the number rests on
     when that is not another Value: a citation, a calibration run, a catalogue entry.
     ``inputs`` is a ``FrozenMap``, sorted by name, so equal derivations serialize to the
-    same bytes, and read-only; each input's name is ``NonBlank``. Derivations nest at most
-    ``MAX_DERIVATION_DEPTH`` deep.
+    same bytes, and read-only; each input's name is ``NonBlank``, and a blank one is reported
+    at its key, ``("inputs", name, "[key]")``, once the values parse. Derivations nest at
+    most ``MAX_DERIVATION_DEPTH`` deep.
     """
 
     formula: NonBlank
@@ -61,11 +63,19 @@ class Derivation(Contract):
     @field_validator("inputs")
     @classmethod
     def _named_inputs(cls, inputs: FrozenMap["Value"]) -> FrozenMap["Value"]:
+        # Raised as a ValidationError, each error is located at its key, as pydantic
+        # locates a bad dict key: ("inputs", name, "[key]").
+        errors: list[InitErrorDetails] = []
         for name in inputs:
             try:
                 _INPUT_NAME.validate_python(name)
-            except ValidationError as error:
-                raise ValueError(f"input name {name!r} is blank") from error
+            except ValidationError:
+                blank = PydanticCustomError(
+                    "blank_input_name", "input name {name} is blank", {"name": repr(name)}
+                )
+                errors.append({"type": blank, "loc": (name, "[key]"), "input": name})
+        if errors:
+            raise ValidationError.from_exception_data(cls.__name__, errors)
         return inputs
 
     @model_validator(mode="after")

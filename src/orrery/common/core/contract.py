@@ -74,8 +74,10 @@ class Contract(BaseModel, metaclass=_ContractMeta):
     ``model_dump_json()`` writes an instance and ``model_validate_json()`` reads it back
     to an equal one. Infinities and NaN are written as ``Infinity`` and ``NaN``, which
     Python and pydantic read back but strict JSON parsers do not (NaN, as always, is not
-    equal to itself). ``model_copy(update=...)`` and ``model_construct()`` skip parsing,
-    so none of this holds for what they build: use the constructor instead.
+    equal to itself). U+0085, U+2028 and U+2029 are written as ``\\u`` escapes, never raw,
+    so the JSON also loads through ``load_config`` (T38-D1). ``model_copy(update=...)`` and
+    ``model_construct()`` skip parsing, so none of this holds for what they build: use the
+    constructor instead.
 
     Fields have immutable types, checked when a subclass is defined: tuples rather than
     lists, so an instance cannot change in place and stays hashable; no sets, whose JSON
@@ -158,6 +160,12 @@ class Contract(BaseModel, metaclass=_ContractMeta):
             "__hash__: ClassVar[None] so pyright knows it is unhashable"
         )
 
+    if not typing.TYPE_CHECKING:  # pyright keeps BaseModel's signature
+
+        def model_dump_json(self, *args, **kwargs):
+            """Pydantic's JSON, with U+0085, U+2028 and U+2029 escaped (T38-D1)."""
+            return escape_json_line_breaks(super().model_dump_json(*args, **kwargs))
+
     @classmethod
     def from_json_data(cls, data: JsonValue) -> Self:
         """Parse ``data``, already-decoded JSON such as a stored record's field, strictly.
@@ -170,6 +178,21 @@ class Contract(BaseModel, metaclass=_ContractMeta):
 
 
 _JSON: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
+
+# YAML 1.1 line breaks, which PyYAML reads as breaks even inside a quoted string, so
+# load_config refuses them raw (T23-D1). JSON holds them raw only inside strings, where
+# the escape means the same character (T38-D1).
+_LINE_BREAK_ESCAPES = str.maketrans({"\x85": "\\u0085", "\u2028": "\\u2028", "\u2029": "\\u2029"})
+
+
+def escape_json_line_breaks(text: str) -> str:
+    """``text``, JSON, with each raw U+0085, U+2028 and U+2029 written as its ``\\u`` escape.
+
+    The JSON means the same, and reads back through ``load_config``; JSON without them is
+    returned unchanged. ``Contract.model_dump_json()`` applies it; JSON written another way,
+    such as a ``TypeAdapter``'s ``dump_json``, must apply it too (T38-D2).
+    """
+    return text.translate(_LINE_BREAK_ESCAPES)
 
 
 def _declares_unhashable(cls: type[BaseModel]) -> bool:
