@@ -115,8 +115,9 @@ class Contract(BaseModel, metaclass=_ContractMeta):
         super().__pydantic_on_complete__()
         cls._check_field_types()
 
+    # Not mutated: pydantic calls it while defining Contract itself, before mutmut can route it.
     @classmethod
-    def _check_field_types(cls) -> None:
+    def _check_field_types(cls) -> None:  # pragma: no mutate block
         for name, field in cls.model_fields.items():
             found = _part(field.annotation, _is_mutable)
             if found is not None:
