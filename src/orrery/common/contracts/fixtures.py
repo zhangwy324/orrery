@@ -399,13 +399,15 @@ def desktop_host_profile() -> HostProfile:
     """The reference host, Ubuntu 24.04 on WSL2 on the desktop PC, as the profiler would
     report it.
 
-    ``os`` is ``platform.platform()`` there. ``memory`` is what the distro sees, Measured:
-    WSL gives it about half the PC's 32 GB, and host-safety limits use that figure. The GPU
-    numbers are Assumed from the parts' specs; the version strings are illustrative.
+    ``os`` is ``platform.platform()`` there, and ``cpu_cores`` is ``os.cpu_count()``: 16
+    logical CPUs, the 9700X's 8 cores at 2 threads each. ``memory`` is what the distro sees,
+    Measured: WSL gives it about half the PC's 32 GB, and host-safety limits use that
+    figure. The GPU numbers are Assumed from the parts' specs; the version strings are
+    illustrative.
     """
     return HostProfile(
         cpu="AMD Ryzen 7 9700X 8-Core Processor",
-        cpu_cores=8,
+        cpu_cores=16,
         memory=Value(
             magnitude=16175296,
             unit=Unit.KIB,
