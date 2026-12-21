@@ -1745,7 +1745,7 @@ def _check_real_failure(lab: LabAPI, fail: Callable[[LabAPI, RunId], None], who:
         raise AssertionError(f"{who} loses no work when a job fails past its checkpoint")
     saved = [e.checkpoint for e in events[:index] if isinstance(e, JobCheckpointed)]
     if not saved:
-        raise AssertionError(f"{who} records no checkpoint before a job's failure after one")
+        raise AssertionError(f"{who} records no checkpoint before a job fails past its checkpoint")
     last = saved[-1]
     after = events[index + 1] if index + 1 < len(events) else None
     if isinstance(after, JobRestarted):

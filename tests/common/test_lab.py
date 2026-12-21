@@ -1135,7 +1135,7 @@ class _AccountsAJobUnderAnotherRun(FakeLab):
         (_UncountsFailedRuns, "miscounts its failures"),
         (_RefusesFailedRuns, "refuses to register a failed run"),
         (_RegistersAFailedRunWithoutData, "does not register a failed run at its checkpoint"),
-        (_ForgetsCheckpointsOnFailing, "records no checkpoint before a job's failure"),
+        (_ForgetsCheckpointsOnFailing, "records no checkpoint before a job fails past"),
         (_StartsTheClockLate, "a new lab has a history"),
         (_ListsAnEventBeforeAnyJob, "a new lab has a history"),
         (_QueuesAJobBeforeAnyIsSubmitted, "a new lab has a history"),
@@ -1730,6 +1730,16 @@ class _LeavesAJobOutOfAccountingByID(FakeLab):
         return tuple(r for r in records if r.job_id != _PENDING)
 
 
+class _AddsAJobToAccountingByID(FakeLab):
+    """Adds job 3 to any accounting asked for by ID that names three jobs."""
+
+    def accounting(self, job_ids: Iterable[JobId] | None = None) -> tuple[JobAccounting, ...]:
+        records = super().accounting(job_ids)
+        if job_ids is None or len(set(job_ids)) < 3:
+            return records
+        return (*records, *super().accounting([_UNTOUCHED]))
+
+
 class _InventsAParent(FakeLab):
     """Gives a version registered without a parent one."""
 
@@ -1770,6 +1780,7 @@ class _RegistersAsTheLab(FakeLab):
     ("kind", "match"),
     [
         (_LeavesAJobOutOfAccountingByID, "does not give accounting by job ID"),
+        (_AddsAJobToAccountingByID, "does not give accounting by job ID"),
         (_InventsAParent, "does not register a version as asked"),
         (_RegistersAsTheLab, "does not register a version as asked"),
         (_DropsTheParent, "register a version with its parent"),
