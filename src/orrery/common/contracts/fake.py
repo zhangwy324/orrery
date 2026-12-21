@@ -499,10 +499,11 @@ class FakePerformanceModel:
             raise ValueError("expert parallelism needs a mixture-of-experts model")
         weights = shape.parameters * _STORED_BYTES[layout.weight_precision]
         memory = accelerator.memory
-        if weights / layout.accelerators > convert(memory.magnitude, memory.unit, Unit.B):
+        usable = (1 - _RUNTIME_RESERVE) * convert(memory.magnitude, memory.unit, Unit.B)
+        if weights / layout.accelerators > usable:
             raise ValueError(
                 f"the weights take {weights / layout.accelerators / 2**30:.1f} GiB an "
-                f"accelerator, more than {accelerator.name}'s memory"
+                f"accelerator, more than {accelerator.name}'s usable memory"
             )
         # Weights with no peak of their own (integer, or a format the accelerator lacks)
         # are weight-only quantized: dequantized to BF16 to compute.

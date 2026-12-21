@@ -4,6 +4,7 @@ from pydantic import ValidationError
 from orrery.common import (
     BatchState,
     FakePerformanceModel,
+    HuggingFaceModel,
     Precision,
     Provenance,
     SequenceState,
@@ -235,8 +236,21 @@ def test_layouts_that_cannot_run_are_refused() -> None:
         _serve(layout=ServingLayout(tensor_parallel_size=8, pipeline_parallel_size=128))
     with pytest.raises(ValueError, match="expert parallelism needs a mixture-of-experts model"):
         _serve(layout=ServingLayout(tensor_parallel_size=8, expert_parallel_size=2))
-    with pytest.raises(ValueError, match="more than H100-SXM5's memory"):
+    with pytest.raises(ValueError, match="more than H100-SXM5's usable memory"):
         _serve(layout=ServingLayout())
+
+
+def test_weights_must_fit_the_memory_left_after_the_runtimes_reserve() -> None:
+    preset = fixtures.large_dense_preset()
+    config = preset.model.config
+    assert isinstance(config, dict)
+    deeper = HuggingFaceModel(config={**config, "num_hidden_layers": 95})
+    one_fp8 = ServingLayout(weight_precision=Precision.FP8)
+    args = (fixtures.decode_batch_state(), one_fp8, preset.cluster, fixtures.h100_calibration())
+    _FAKE.serving_iteration(preset.model, *args)  # 65.7 GiB of FP8 weights fit
+    # 95 layers take 77.7 GiB: within the H100's 80 GiB, not the 76 GiB it leaves usable.
+    with pytest.raises(ValueError, match=r"77\.7 GiB an accelerator"):
+        _FAKE.serving_iteration(deeper, *args)
 
 
 def test_each_parallel_dimension_adds_a_share_of_compute_in_communication() -> None:
