@@ -2,12 +2,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from orrery.common import (
     CheckpointRef,
     DataRecord,
     DatasetSource,
+    EvalJob,
+    EvalResult,
     FakeRunner,
     FrozenMap,
     HfDatasetId,
@@ -38,6 +40,20 @@ def _measured(magnitude: float) -> Value:
     return Value(magnitude=magnitude, unit=Unit.ONE, provenance=Provenance.MEASURED)
 
 
+def _result(**changes: Any) -> EvalResult:
+    fields = {
+        "run_id": RunId("run-3"),
+        "checkpoint": CheckpointRef(run_id=RunId("run-1"), step=10),
+        "suite": "proxy-basics",
+        "scores": FrozenMap({"heldout/loss": _measured(3.1)}),
+    }
+    return EvalResult.model_validate({**fields, **changes})
+
+
+def _eval(**changes: Any) -> EvalJob:
+    return EvalJob.model_validate({**dict(fixtures.tiny_dense_eval_job()), **changes})
+
+
 def test_the_fake_runner_passes_conformance() -> None:
     check_runner(FakeRunner)
 
@@ -55,14 +71,19 @@ def test_execution_fixtures_round_trip() -> None:
         fixtures.tiny_dense_training_job(),
         StepReport(step=1, values=FrozenMap({"train/loss": _measured(3.0)})),
         CheckpointRef(run_id=RunId("run-1"), step=0),
+        fixtures.tiny_dense_eval_job(),
+        fixtures.tiny_dense_eval_result(),
     ):
         check_round_trip(contract)
 
 
-def test_a_real_job_is_a_training_job_by_kind() -> None:
-    job = fixtures.tiny_dense_training_job()
-    assert job.kind == "training"
-    assert RealJob is TrainingJob
+def test_a_real_job_is_told_apart_by_kind() -> None:
+    real: TypeAdapter[TrainingJob | EvalJob] = TypeAdapter(RealJob)
+    training, evaluation = fixtures.tiny_dense_training_job(), fixtures.tiny_dense_eval_job()
+    assert real.validate_json(training.model_dump_json()) == training
+    assert real.validate_json(evaluation.model_dump_json()) == evaluation
+    with pytest.raises(ValidationError):
+        real.validate_json('{"kind": "serving"}')
 
 
 def test_a_training_job_runs_on_one_device() -> None:
@@ -212,3 +233,81 @@ def test_the_fake_refuses_a_relaunch_of_a_changed_job(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="saved by another job"):
         runner.relaunch(_job(steps=5), checkpoint)
     assert runner.relaunch(job, checkpoint).steps_done == 5
+
+
+def test_an_eval_evaluates_another_runs_checkpoint() -> None:
+    with pytest.raises(ValidationError, match="evaluates another run's checkpoint"):
+        _eval(run_id=RunId("run-1"))
+
+
+def test_an_eval_names_each_task_once_and_at_least_one() -> None:
+    with pytest.raises(ValidationError, match="names a task twice"):
+        _eval(tasks=("heldout/loss", "heldout/loss"))
+    with pytest.raises(ValidationError, match="at least 1 item"):
+        _eval(tasks=())
+    with pytest.raises(ValidationError, match="only whitespace"):
+        _eval(tasks=(" ",))
+
+
+@pytest.mark.parametrize("steps", [0, True, 1.0])
+def test_an_eval_refuses_a_step_count_that_is_not_a_positive_int(steps: object) -> None:
+    with pytest.raises(ValidationError):
+        _eval(steps=steps)
+
+
+def test_an_eval_result_holds_measured_scores_and_at_least_one() -> None:
+    modeled = Value(magnitude=1.0, unit=Unit.ONE, provenance=Provenance.MODELED)
+    with pytest.raises(ValidationError, match="'x' is Modeled, not Measured"):
+        _result(scores=FrozenMap({"x": modeled}))
+    with pytest.raises(ValidationError, match="no scores"):
+        _result(scores=FrozenMap())
+    with pytest.raises(ValidationError, match="blank"):
+        _result(scores=FrozenMap({"": _measured(1.0)}))
+    with pytest.raises(ValidationError):
+        _result(suite=" ")
+
+
+def test_the_fake_eval_scores_depend_on_the_checkpoint_step(tmp_path: Path) -> None:
+    runner = FakeRunner(LabDir(tmp_path))
+    trained = runner.launch(fixtures.tiny_dense_training_job())
+    early = trained.save()
+    trained.step(10)
+    end = trained.save()
+    trained.kill()
+
+    def scores(checkpoint: CheckpointRef) -> FrozenMap[Value]:
+        handle = runner.launch(_eval(checkpoint=checkpoint))
+        handle.step(4)
+        handle.kill()
+        return handle.result().scores
+
+    first, last = scores(early), scores(end)
+    assert first.keys() == last.keys() == {"heldout/loss", "synthetic/copy-loss"}
+    assert last["heldout/loss"].magnitude < first["heldout/loss"].magnitude
+    assert scores(end) == last
+
+
+def test_an_eval_runs_on_one_device_and_records_its_datasets() -> None:
+    plan = ParallelPlan(
+        micro_batch_size=8, global_batch_size=32, seq_length=512, data_parallel_size=2
+    )
+    with pytest.raises(ValidationError, match="one device, not 2"):
+        _eval(plan=plan)
+    assert _eval(datasets=()).datasets == ()  # tasks generating their own data
+    with pytest.raises(ValidationError, match="names a dataset twice"):
+        _eval(datasets=(fixtures.wikitext_source(), fixtures.wikitext_source()))
+    records = fixtures.tiny_dense_eval_result().data
+    assert [r.source for r in records] == list(fixtures.tiny_dense_eval_job().datasets)
+
+
+def test_the_fake_eval_records_each_dataset_in_order(tmp_path: Path) -> None:
+    runner = FakeRunner(LabDir(tmp_path))
+    trained = runner.launch(fixtures.tiny_dense_training_job())
+    trained.step(10)
+    trained.save()
+    trained.kill()
+    other = DatasetSource(dataset=HfDatasetId("openai/gsm8k"), subset="main", split="test")
+    sources = (other, fixtures.fineweb_edu_source())
+    handle = runner.launch(_eval(datasets=sources))
+    handle.step(4)
+    assert tuple(r.source for r in handle.result().data) == sources
