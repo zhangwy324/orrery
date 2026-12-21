@@ -226,6 +226,44 @@ class ServingIterationCost(Contract):
         return self
 
 
+class ServingMemory(Contract):
+    """What one serving replica holds: its weights, and the KV cache that fits beside them.
+
+    ``weights``, ``kv_cache_per_token`` and ``capacity`` are per accelerator: the weights
+    the most loaded one holds, the KV-cache bytes one token takes on it (each token's keys
+    and values spread over every accelerator of the replica), and the memory it offers,
+    less the runtime's reserve. ``kv_tokens`` is how many tokens' keys and values the
+    replica can cache at once, a whole count that may be 0. The weights and those tokens
+    must fit within ``capacity``; a model may keep more aside, such as activation
+    workspace (T43-D2).
+    """
+
+    weights: Value
+    kv_cache_per_token: Value
+    capacity: Value
+    kv_tokens: Value
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        check_modeled(self.weights, Dimension.DATA, "serving weights", positive=True)
+        check_modeled(self.kv_cache_per_token, Dimension.DATA, "KV cache per token", positive=True)
+        check_modeled(self.capacity, Dimension.DATA, "serving capacity", positive=True)
+        check_modeled(self.kv_tokens, Dimension.TOKENS, "KV tokens")
+        tokens = convert(self.kv_tokens.magnitude, self.kv_tokens.unit, Unit.TOKENS)
+        if tokens != math.floor(tokens):
+            raise ValueError(f"KV tokens must be a whole count, not {tokens:g}")
+        held = convert(self.weights.magnitude, self.weights.unit, Unit.B) + tokens * convert(
+            self.kv_cache_per_token.magnitude, self.kv_cache_per_token.unit, Unit.B
+        )
+        capacity = convert(self.capacity.magnitude, self.capacity.unit, Unit.B)
+        if held > capacity * (1 + SUM_TOLERANCE):
+            raise ValueError(
+                f"the weights and {tokens:g} KV tokens take {held:g} B, more than the "
+                f"capacity, {capacity:g} B"
+            )
+        return self
+
+
 class PerformanceModel(Protocol):
     """What the lab asks of the performance model (T9-D1): box 2 and the fake provide it.
 
@@ -274,4 +312,10 @@ class PerformanceModel(Protocol):
         calibration: Calibration,
     ) -> ServingIterationCost:
         """One serving iteration of ``batch`` on a replica of ``model`` laid out as ``layout``."""
+        ...
+
+    def serving_memory(
+        self, model: ModelSpec, layout: ServingLayout, cluster: ClusterSpec
+    ) -> ServingMemory:
+        """The weights and KV cache a replica of ``model`` laid out as ``layout`` holds."""
         ...

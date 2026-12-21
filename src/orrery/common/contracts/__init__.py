@@ -16,6 +16,7 @@ from orrery.common.contracts.cost import (
     PerformanceModel,
     RunEstimate,
     ServingIterationCost,
+    ServingMemory,
     StageMemory,
     StepCost,
 )
@@ -263,6 +264,7 @@ __all__ = [
     "ServingJob",
     "ServingJobRequest",
     "ServingLayout",
+    "ServingMemory",
     "ServingRequest",
     "SoftwareVersions",
     "Stage",

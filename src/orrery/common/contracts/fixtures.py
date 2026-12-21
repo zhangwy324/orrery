@@ -18,6 +18,7 @@ from orrery.common.contracts.cost import (
     MemoryReport,
     RunEstimate,
     ServingIterationCost,
+    ServingMemory,
     StepCost,
 )
 from orrery.common.contracts.events import (
@@ -563,6 +564,14 @@ def large_dense_serving_iteration_cost() -> ServingIterationCost:
         large_dense_serving_layout(),
         preset.cluster,
         h100_calibration(),
+    )
+
+
+def large_dense_serving_memory() -> ServingMemory:
+    """The large dense serving layout's weights and KV cache, as the fake sizes them."""
+    preset = large_dense_preset()
+    return FakePerformanceModel().serving_memory(
+        preset.model, large_dense_serving_layout(), preset.cluster
     )
 
 
