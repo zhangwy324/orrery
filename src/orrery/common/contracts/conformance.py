@@ -1239,7 +1239,7 @@ def check_registry(make_registry: Callable[[], ModelRegistry]) -> None:
     ``make_registry()`` builds an empty registry. It must number each name's versions from 1
     in the order registered, apart from other names; register each as a candidate with its
     checkpoint, lineage, actor and time; give back what it registered (``get``, ``versions``,
-    ``names``) as copies a caller cannot change it through; and move a version between any
+    ``names``); and move a version between any
     two stages, recording each change whole, gates included, and an override of a failed
     gate. It must refuse, with ``ValueError`` and recording nothing: a checkpoint of another
     run than the lineage's record, an unregistered parent, a blank actor, a version not
