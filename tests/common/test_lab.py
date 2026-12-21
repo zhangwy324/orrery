@@ -449,6 +449,29 @@ class _ForgetsRestarts(FakeLab):
         )
 
 
+class _ChargesNothing(FakeLab):
+    def accounting(self, job_ids: Iterable[JobId] | None = None) -> tuple[JobAccounting, ...]:
+        return tuple(
+            r.model_validate(
+                {
+                    **dict(r),
+                    "accelerator_time": r.accelerator_time.model_copy(update={"magnitude": 0.0}),
+                }
+            )
+            for r in super().accounting(job_ids)
+        )
+
+
+class _KeepsCancelledNodes(FakeLab):
+    def nodes(self) -> tuple[NodeStatus, ...]:
+        return tuple(
+            n
+            if n.node != 0 or n.state is not NodeState.IDLE
+            else NodeStatus(node=0, state=NodeState.DRAINED)
+            for n in super().nodes()
+        )
+
+
 class _IgnoresThePast(FakeLab):
     def run_until(self, t: VirtualTime) -> None:
         if t >= self.now():
@@ -480,6 +503,8 @@ def _made(kind: type[FakeLab]) -> Callable[[ClusterSpec, LabDir], LabAPI]:
         (_GivesEveryEvent, "events from a number on"),
         (_ForgetsRestarts, "miscounts its failures"),
         (_IgnoresThePast, "takes a past time"),
+        (_ChargesNothing, "charges it no accelerator time"),
+        (_KeepsCancelledNodes, "free a cancelled running job's nodes"),
         (_EndsFailedJobs, "does not restart a job whose node failed"),
     ],
 )
