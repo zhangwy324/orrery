@@ -8,6 +8,7 @@ from orrery.common import (
     ArtifactRef,
     Calibration,
     Contract,
+    DatasetSource,
     Derivation,
     FrozenMap,
     KnobRole,
