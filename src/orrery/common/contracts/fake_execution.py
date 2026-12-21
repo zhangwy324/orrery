@@ -5,7 +5,8 @@ step whatever came before it, so a relaunched job measures what the first run di
 checkpoints are small JSON files in the lab directory, under the run's ID, holding the
 job that saved them, so a relaunch or an eval finds and checks them as box 3's would. An
 eval scores each task on the same curve at the checkpoint's step; an engine counts words
-as tokens and caches prompts' common starts. It passes
+as tokens and caches prompts' common starts. ``fail`` makes a live job fail on its own
+at its next working call, as an OOM or a crash would (T47-D4). It passes
 ``check_runner``.
 """
 
@@ -18,6 +19,8 @@ from orrery.common.contracts.execution import (
     EvalJob,
     EvalResult,
     FinishReason,
+    JobFailure,
+    RealJobFailed,
     RequestResult,
     ServingJob,
     ServingRequest,
@@ -25,7 +28,17 @@ from orrery.common.contracts.execution import (
     TrainingJob,
 )
 from orrery.common.contracts.workload import HfModelId
-from orrery.common.core import Contract, Derivation, FrozenMap, LabDir, Provenance, Rng, Unit, Value
+from orrery.common.core import (
+    Contract,
+    Derivation,
+    FrozenMap,
+    LabDir,
+    Provenance,
+    Rng,
+    RunId,
+    Unit,
+    Value,
+)
 
 FAKE_TOKENS_PER_S = 50_000.0
 """The throughput every fake step measures."""
@@ -81,14 +94,42 @@ _THROUGHPUT = Value(
 )
 
 
-class FakeTrainingHandle:
+class _Lifecycle:
+    """What every fake handle shares: alive until killed or failed, and a failure to come."""
+
+    def __init__(self, runner: "FakeRunner", run_id: RunId) -> None:
+        self._runner = runner
+        self._run_id = run_id
+        self._alive = True
+        self._failure: JobFailure | None = None
+
+    @property
+    def alive(self) -> bool:
+        return self._alive
+
+    def _end(self) -> None:
+        if self._alive:
+            self._alive = False
+            self._runner._finished(self._run_id, self)  # pyright: ignore[reportPrivateUsage]
+
+    def _fail_if_due(self) -> None:
+        """Raise the failure ``FakeRunner.fail`` set, ending the job first."""
+        if self._failure is not None:
+            reason, self._failure = self._failure, None
+            self._end()
+            raise RealJobFailed(reason, f"FakeRunner.fail({self._run_id!r})")
+
+    def kill(self) -> None:
+        self._end()
+
+
+class FakeTrainingHandle(_Lifecycle):
     """A ``TrainingHandle`` for a ``FakeRunner``'s job, from ``start`` steps done."""
 
     def __init__(self, runner: "FakeRunner", job: TrainingJob, start: int) -> None:
-        self._runner = runner
+        super().__init__(runner, job.run_id)
         self._job = job
         self._steps_done = start
-        self._alive = True
 
     @property
     def job(self) -> TrainingJob:
@@ -103,20 +144,17 @@ class FakeTrainingHandle:
         return self._steps_done / self._job.steps
 
     @property
-    def alive(self) -> bool:
-        return self._alive
-
-    @property
     def data_record(self) -> DataRecord:
         return _unknown_licence(self._job.dataset, self._job.tokenizer)
 
     def _check_alive(self) -> None:
         if not self._alive:
-            raise ValueError(f"the job of {self._job.run_id} was killed")
+            raise ValueError(f"the job of {self._job.run_id} was killed or failed")
 
     def step(self, n: int) -> tuple[StepReport, ...]:
         self._check_alive()
         _check_steps(n, self._steps_done, self._job.steps)
+        self._fail_if_due()
         first = self._steps_done + 1
         reports = tuple(
             StepReport(
@@ -132,6 +170,7 @@ class FakeTrainingHandle:
 
     def save(self) -> CheckpointRef:
         self._check_alive()
+        self._fail_if_due()
         ref = CheckpointRef(run_id=self._job.run_id, step=self._steps_done)
         folder = ref.path(self._runner.lab)
         folder.mkdir(parents=True, exist_ok=True)
@@ -139,20 +178,14 @@ class FakeTrainingHandle:
         (folder / _STATE_FILE).write_text(state.model_dump_json(), encoding="utf-8")
         return ref
 
-    def kill(self) -> None:
-        if self._alive:
-            self._alive = False
-            self._runner._finished(self)  # pyright: ignore[reportPrivateUsage]
 
-
-class FakeEvalHandle:
+class FakeEvalHandle(_Lifecycle):
     """An ``EvalHandle`` for a ``FakeRunner``'s eval."""
 
     def __init__(self, runner: "FakeRunner", job: EvalJob) -> None:
-        self._runner = runner
+        super().__init__(runner, job.run_id)
         self._job = job
         self._steps_done = 0
-        self._alive = True
 
     @property
     def job(self) -> EvalJob:
@@ -166,14 +199,11 @@ class FakeEvalHandle:
     def progress(self) -> float:
         return self._steps_done / self._job.steps
 
-    @property
-    def alive(self) -> bool:
-        return self._alive
-
     def step(self, n: int) -> tuple[StepReport, ...]:
         if not self._alive:
-            raise ValueError(f"the eval {self._job.run_id} was killed")
+            raise ValueError(f"the eval {self._job.run_id} was killed or failed")
         _check_steps(n, self._steps_done, self._job.steps)
+        self._fail_if_due()
         first = self._steps_done + 1
         self._steps_done += n
         return tuple(StepReport(step=step) for step in range(first, first + n))
@@ -203,11 +233,6 @@ class FakeEvalHandle:
             ),
         )
 
-    def kill(self) -> None:
-        if self._alive:
-            self._alive = False
-            self._runner._finished(self)  # pyright: ignore[reportPrivateUsage]
-
 
 FAKE_TTFT_BASE_S = 0.002
 FAKE_PREFILL_S_PER_TOKEN = 0.0001
@@ -232,7 +257,7 @@ def _common_start(a: list[str], b: list[str]) -> int:
     return common
 
 
-class FakeServingHandle:
+class FakeServingHandle(_Lifecycle):
     """A ``ServingHandle`` for a ``FakeRunner``'s engine.
 
     A token is a word of the prompt (a prompt of only whitespace is one token). A prompt's
@@ -242,28 +267,24 @@ class FakeServingHandle:
     """
 
     def __init__(self, runner: "FakeRunner", job: ServingJob) -> None:
-        self._runner = runner
+        super().__init__(runner, job.run_id)
         self._job = job
-        self._alive = True
         self._seen: list[list[str]] = []
 
     @property
     def job(self) -> ServingJob:
         return self._job
 
-    @property
-    def alive(self) -> bool:
-        return self._alive
-
     def submit_request(self, request: ServingRequest) -> RequestResult:
         if not self._alive:
-            raise ValueError(f"the engine of {self._job.run_id} was killed")
+            raise ValueError(f"the engine of {self._job.run_id} was killed or failed")
         words = request.prompt.split() or [request.prompt]
         if len(words) + request.max_tokens > self._job.max_model_len:
             raise ValueError(
                 f"{len(words)} prompt tokens and {request.max_tokens} more pass the job's "
                 f"max_model_len of {self._job.max_model_len}"
             )
+        self._fail_if_due()
         cached = max((_common_start(words, earlier) for earlier in self._seen), default=0)
         cached = min(cached, len(words) - 1)
         self._seen.append(words)
@@ -280,11 +301,6 @@ class FakeServingHandle:
             ),
             tpot=_seconds(FAKE_TPOT_S, "fake: constant") if out >= 2 else None,
         )
-
-    def kill(self) -> None:
-        if self._alive:
-            self._alive = False
-            self._runner._finished(self)  # pyright: ignore[reportPrivateUsage]
 
 
 type _FakeHandle = FakeTrainingHandle | FakeEvalHandle | FakeServingHandle
@@ -307,9 +323,20 @@ class FakeRunner:
         self._live[job.run_id] = handle
         return handle
 
-    def _finished(self, handle: _FakeHandle) -> None:
-        if self._live.get(handle.job.run_id) is handle:
-            del self._live[handle.job.run_id]
+    def _finished(self, run_id: RunId, handle: _Lifecycle) -> None:
+        if self._live.get(run_id) is handle:
+            del self._live[run_id]
+
+    def fail(self, run_id: RunId, reason: JobFailure = JobFailure.CRASH) -> None:
+        """Make the live job of ``run_id`` fail on its own for ``reason`` at its next working
+        call: a training ``step`` or ``save``, an eval ``step``, a serving request.
+
+        Refused when no live handle runs ``run_id``.
+        """
+        handle = self._live.get(run_id)
+        if handle is None:
+            raise ValueError(f"no live job runs {run_id}")
+        handle._failure = reason  # pyright: ignore[reportPrivateUsage]
 
     def _saved(self, checkpoint: CheckpointRef) -> _FakeState:
         state = checkpoint.path(self.lab) / _STATE_FILE
