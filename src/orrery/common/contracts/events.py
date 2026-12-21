@@ -278,10 +278,11 @@ class JobAccounting(Contract):
     """One job's accounting, as ``sacct`` reports it (FR-SCH-3, T13-D6).
 
     ``submit``, ``start`` and ``end`` are virtual times: no start for a job that never
-    ran, no end for one not done; a pending job has neither, a running one no end, an
-    ended one an end. ``accelerators`` is its allocation's count and ``accelerator_time``
-    the accelerator time it was charged, a Modeled Value (virtual GPUs), failures' lost
-    work included. ``restarts`` and ``failures`` count its restart and failure events.
+    ran, no end for one not done; a pending job has neither (unless it failed and waits to
+    restart, so has started), a running one no end, an ended one an end. ``accelerators``
+    is its allocation's count and ``accelerator_time`` the accelerator time it was charged,
+    a Modeled Value (virtual GPUs), failures' lost work included. ``restarts`` and
+    ``failures`` count its restart and failure events.
     """
 
     job_id: JobId
@@ -297,8 +298,9 @@ class JobAccounting(Contract):
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
-        if self.state is JobState.PENDING and self.start is not None:
-            raise ValueError("a pending job has not started")
+        waiting = self.failures > self.restarts  # failed, and waiting to restart
+        if self.state is JobState.PENDING and self.start is not None and not waiting:
+            raise ValueError("a pending job has not started, unless it waits to restart")
         if self.state is JobState.RUNNING and self.start is None:
             raise ValueError("a running job has started")
         if self.state.ended != (self.end is not None):
