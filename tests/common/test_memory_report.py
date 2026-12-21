@@ -86,11 +86,9 @@ def test_capacity_is_modeled_positive_data(capacity: Value, problem: str) -> Non
 def test_the_peak_stage_needs_the_most_memory() -> None:
     assert _report(50.0, 70.0, 60.0).peak.stage == 1
     assert _report(70.0, 70.0).peak.stage == 0
-    mixed = MemoryReport(
-        stages=(_stage(0), _stage(1, activations=_v(2.5 * 1024, Unit.MIB), total=_v(10.5))),
-        capacity=_v(76.0),
-    )
-    assert mixed.peak.stage == 1
+    smaller_in_mib = _stage(1, activations=_v(1024.0, Unit.MIB), total=_v(9 * 1024.0, Unit.MIB))
+    mixed = MemoryReport(stages=(_stage(0), smaller_in_mib), capacity=_v(76.0))
+    assert mixed.peak.stage == 0
 
 
 @pytest.mark.parametrize(
@@ -196,3 +194,21 @@ def test_the_workspace_is_a_share_of_the_rest() -> None:
     for stage in fixtures.large_dense_memory_report().stages:
         rest = sum(v.magnitude for v in stage.parts[:4])
         assert stage.workspace.magnitude == pytest.approx(0.05 * rest)
+
+
+def test_zero_shards_experts_only_over_the_ranks_that_share_them() -> None:
+    def optimizer_state(zero: int) -> float:
+        plan = ParallelPlan(
+            expert_model_parallel_size=8,
+            data_parallel_size=8,
+            zero_stage=zero,
+            micro_batch_size=1,
+            global_batch_size=8,
+            seq_length=4096,
+        )
+        report = _FAKE.memory(fixtures.moe_model(), plan, fixtures.one_node_cluster())
+        return report.stages[0].optimizer_state.magnitude
+
+    # EP 8 over DP 8 leaves each expert on one rank: ZeRO can shard only the dense part,
+    # a small share of a mixture-of-experts model.
+    assert 0.9 * optimizer_state(0) < optimizer_state(1) < optimizer_state(0)
