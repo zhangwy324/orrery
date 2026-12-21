@@ -394,7 +394,16 @@ def test_main_reports_a_mutmut_failure_with_its_output(
 def test_main_goes_on_when_no_changed_function_has_mutants(
     changed_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    fake = FakeMutmut(_completed(1, "", f"AssertionError: {mc.NOTHING_MATCHES}"))
+    fake = FakeMutmut(
+        _completed(
+            1,
+            "",
+            (
+                "AssertionError: Filtered for specific mutants, but nothing matches\n\n"
+                "Filter: ('orrery.mod.x_f__mutmut_*',)"
+            ),
+        )
+    )
     monkeypatch.setattr(mc, "_mutmut", fake)
     assert mc.main(["--base", "main"]) == 0
     assert capsys.readouterr().out == (
@@ -440,7 +449,14 @@ def test_main_suggests_clearing_the_cache_when_mutmut_cannot_run_the_tests(
     changed_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     fake = FakeMutmut(
-        _completed(1, "", f"BadTestExecutionCommandsException: {mc.BAD_TEST_RUN} [...]")
+        _completed(
+            1,
+            "",
+            (
+                "mutmut.runners.harness.BadTestExecutionCommandsException: "
+                "Failed to run pytest with args: ['--rootdir=.', '-x']"
+            ),
+        )
     )
     monkeypatch.setattr(mc, "_mutmut", fake)
     assert mc.main(["--base", "main"]) == 1
