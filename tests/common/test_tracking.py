@@ -46,6 +46,13 @@ def test_box_4_logs_its_own_values_at_the_clock_beside_measured_ones_stamped_ahe
         run.log({"train/loss": _loss(4.1)}, 101, VirtualTime(3950))
 
 
+def test_a_key_may_be_logged_at_its_latest_time_at_a_later_step() -> None:
+    run = InMemoryTracker().init(fixtures.tiny_dense_run_record(), "p")
+    run.log({"train/loss": _loss(4.2)}, 100, VirtualTime(4000))
+    run.log({"train/loss": _loss(4.1)}, 101, VirtualTime(4000))
+    assert [(e.step, e.t) for e in run.history("train/loss")] == [(100, 4000.0), (101, 4000.0)]
+
+
 def test_a_tracked_run_keeps_its_record_as_it_was_at_init() -> None:
     record = fixtures.tiny_dense_run_record()
     run = InMemoryTracker().init(record, "p")
@@ -223,6 +230,23 @@ class _ReversesHistory(_Wrapped):
         return tuple(reversed(self.inner.history(key)))
 
 
+class _ForgetsItsProject(_Wrapped):
+    @property
+    def project(self) -> str:
+        return "default"
+
+
+class _KeepsAnotherRecord(_Wrapped):
+    @property
+    def record(self) -> RunRecord:
+        return self.inner.record.model_copy(update={"seed": self.inner.record.seed + 1})
+
+
+class _StartsWithAnArtifact(_Wrapped):
+    def artifacts(self) -> tuple[ArtifactRef, ...]:
+        return self.inner.artifacts() or (ArtifactRef(name="config", path="config.yaml"),)
+
+
 def _tracker_of(wrap: Callable[[InMemoryTrackedRun], TrackedRun]) -> Callable[[], Tracker]:
     class _Tracker:
         def __init__(self) -> None:
@@ -253,6 +277,9 @@ class _ReturnsTheTrackedRun:
     ("make_tracker", "match"),
     [
         (_tracker_of(_DropsBands), "give back what it logged"),
+        (_tracker_of(_ForgetsItsProject), "does not keep its record and project"),
+        (_tracker_of(_KeepsAnotherRecord), "does not keep its record and project"),
+        (_tracker_of(_StartsWithAnArtifact), "a new run has history"),
         (_tracker_of(_IgnoresFinish), "does not say it is finished"),
         (_tracker_of(_ReversesHistory), "give back what it logged"),
         (_ReturnsTheTrackedRun, "second run with the same ID"),

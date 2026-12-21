@@ -1,4 +1,5 @@
 import pickle
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -11,11 +12,14 @@ from orrery.common import (
     DatasetSource,
     EvalJob,
     EvalResult,
+    FakeEvalHandle,
     FakeRunner,
+    FakeServingHandle,
     FakeTrainingHandle,
     FinishReason,
     FrozenMap,
     HfDatasetId,
+    HfModelId,
     HuggingFaceModel,
     Hyperparameters,
     JobFailure,
@@ -567,3 +571,301 @@ def test_the_fake_engine_refuses_a_request_past_max_model_len(tmp_path: Path) ->
     assert engine.submit_request(ServingRequest(prompt="a b c", max_tokens=3)).output_tokens == 3
     with pytest.raises(ValueError, match="pass the job's max_model_len of 6"):
         engine.submit_request(ServingRequest(prompt="a b c", max_tokens=4))
+
+
+# Runners that break one rule of the contract, each by patching one call of the fake, to
+# show check_runner catches each on its own.
+
+
+def _patch_property(
+    monkeypatch: pytest.MonkeyPatch, cls: type, name: str, value: Callable[[Any, Any], object]
+) -> None:
+    """Make ``cls.name`` give ``value(handle, what the fake gives)``."""
+    original = getattr(cls, name)
+    assert isinstance(original, property) and original.fget is not None
+    fget = original.fget
+    monkeypatch.setattr(cls, name, property(lambda self: value(self, fget(self))))
+
+
+def _patch_method(
+    monkeypatch: pytest.MonkeyPatch,
+    cls: type,
+    name: str,
+    wrap: Callable[[Callable[..., Any]], Callable[..., Any]],
+) -> None:
+    """Replace ``cls.name`` by ``wrap`` of the fake's."""
+    monkeypatch.setattr(cls, name, wrap(getattr(cls, name)))
+
+
+def _another_job_at_launch(monkeypatch: pytest.MonkeyPatch) -> None:
+    def job(handle: FakeTrainingHandle, job: TrainingJob) -> TrainingJob:
+        return _job(seed=job.seed + 1) if handle.steps_done == 0 else job
+
+    _patch_property(monkeypatch, FakeTrainingHandle, "job", job)
+
+
+def _a_step_done_at_launch(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_property(monkeypatch, FakeTrainingHandle, "steps_done", lambda _, done: done or 1)
+
+
+def _progress_at_launch(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_property(monkeypatch, FakeTrainingHandle, "progress", lambda _, p: p or 0.5)
+
+
+def _a_data_record_of_another_split(monkeypatch: pytest.MonkeyPatch) -> None:
+    def record(_: FakeTrainingHandle, record: DataRecord) -> DataRecord:
+        other = record.source.model_copy(update={"split": "validation"})
+        return record.model_copy(update={"source": other})
+
+    _patch_property(monkeypatch, FakeTrainingHandle, "data_record", record)
+
+
+def _a_checkpoint_saved_outside_its_folder(monkeypatch: pytest.MonkeyPatch) -> None:
+    labs: list[LabDir] = []
+
+    def wrap_init(init: Callable[..., None]) -> Callable[..., None]:
+        def remembered(runner: FakeRunner, lab: LabDir) -> None:
+            labs.append(lab)
+            init(runner, lab)
+
+        return remembered
+
+    def wrap(save: Callable[..., CheckpointRef]) -> Callable[..., CheckpointRef]:
+        def saved(handle: FakeTrainingHandle) -> CheckpointRef:
+            ref = save(handle)
+            for path in ref.path(labs[-1]).iterdir():
+                path.rename(path.parent.parent / f"{ref.step}-{path.name}")
+            return ref
+
+        return saved
+
+    _patch_method(monkeypatch, FakeRunner, "__init__", wrap_init)
+    _patch_method(monkeypatch, FakeTrainingHandle, "save", wrap)
+
+
+def _reporting_lists(monkeypatch: pytest.MonkeyPatch, cls: type) -> None:
+    """``cls.step`` reports its steps in a list, not a tuple."""
+
+    def wrap(step: Callable[..., tuple[StepReport, ...]]) -> Callable[..., object]:
+        def listed(handle: object, n: int) -> list[StepReport]:
+            return list(step(handle, n))
+
+        return listed
+
+    _patch_method(monkeypatch, cls, "step", wrap)
+
+
+def _steps_as_a_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    _reporting_lists(monkeypatch, FakeTrainingHandle)
+
+
+def _short_of_the_end_with_full_progress(monkeypatch: pytest.MonkeyPatch) -> None:
+    def done(handle: FakeTrainingHandle, done: int) -> int:
+        return done - 1 if done == handle.job.steps else done
+
+    _patch_property(monkeypatch, FakeTrainingHandle, "steps_done", done)
+
+
+def _short_of_full_progress_at_the_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_property(monkeypatch, FakeTrainingHandle, "progress", lambda _, p: 0.99 if p == 1 else p)
+
+
+def _relaunched_one_step_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    def wrap(relaunch: Callable[..., FakeTrainingHandle]) -> Callable[..., FakeTrainingHandle]:
+        def relaunched(
+            runner: FakeRunner, job: TrainingJob, at: CheckpointRef
+        ) -> FakeTrainingHandle:
+            handle = relaunch(runner, job, at)
+            handle.step(1)
+            return handle
+
+        return relaunched
+
+    _patch_method(monkeypatch, FakeRunner, "relaunch", wrap)
+
+
+def _relaunched_as_another_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    relaunched: list[FakeTrainingHandle] = []
+
+    def wrap(relaunch: Callable[..., FakeTrainingHandle]) -> Callable[..., FakeTrainingHandle]:
+        def marked(runner: FakeRunner, job: TrainingJob, at: CheckpointRef) -> FakeTrainingHandle:
+            handle = relaunch(runner, job, at)
+            relaunched.append(handle)
+            return handle
+
+        return marked
+
+    _patch_method(monkeypatch, FakeRunner, "relaunch", wrap)
+
+    def job(handle: FakeTrainingHandle, job: TrainingJob) -> TrainingJob:
+        return _job(seed=job.seed + 1) if any(h is handle for h in relaunched) else job
+
+    _patch_property(monkeypatch, FakeTrainingHandle, "job", job)
+
+
+def _relaunched_after_a_failure_one_step_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    failed: set[RunId] = set()
+
+    def wrap_fail(fail: Callable[..., None]) -> Callable[..., None]:
+        def failing(runner: FakeRunner, run_id: RunId) -> None:
+            failed.add(run_id)
+            fail(runner, run_id)
+
+        return failing
+
+    def wrap(relaunch: Callable[..., FakeTrainingHandle]) -> Callable[..., FakeTrainingHandle]:
+        def relaunched(
+            runner: FakeRunner, job: TrainingJob, at: CheckpointRef
+        ) -> FakeTrainingHandle:
+            handle = relaunch(runner, job, at)
+            if job.run_id in failed:
+                handle.step(1)
+            return handle
+
+        return relaunched
+
+    _patch_method(monkeypatch, FakeRunner, "fail", wrap_fail)
+    _patch_method(monkeypatch, FakeRunner, "relaunch", wrap)
+
+
+def _counting_the_failed_call(
+    monkeypatch: pytest.MonkeyPatch, cls: type, name: str, counted: Callable[[tuple[int, ...]], int]
+) -> None:
+    """``cls.name`` counts ``counted(its arguments)`` more steps done once it fails on its own."""
+    extra: list[tuple[object, int]] = []  # each handle that failed, and the steps it adds
+
+    def wrap(call: Callable[..., Any]) -> Callable[..., Any]:
+        def counting(handle: object, *args: int) -> object:
+            try:
+                return call(handle, *args)
+            except RealJobFailed:
+                extra.append((handle, counted(args)))
+                raise
+
+        return counting
+
+    _patch_method(monkeypatch, cls, name, wrap)
+
+    def done(handle: object, done: int) -> int:
+        return done + sum(n for failed, n in extra if failed is handle)
+
+    _patch_property(monkeypatch, cls, "steps_done", done)
+
+
+def _a_failed_step_counts_its_steps(monkeypatch: pytest.MonkeyPatch) -> None:
+    _counting_the_failed_call(monkeypatch, FakeTrainingHandle, "step", lambda args: args[0])
+
+
+def _a_failed_save_counts_a_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    _counting_the_failed_call(monkeypatch, FakeTrainingHandle, "save", lambda _: 1)
+
+
+def _a_failed_eval_step_counts_its_batches(monkeypatch: pytest.MonkeyPatch) -> None:
+    _counting_the_failed_call(monkeypatch, FakeEvalHandle, "step", lambda args: args[0])
+
+
+def _another_eval_at_launch(monkeypatch: pytest.MonkeyPatch) -> None:
+    def job(handle: FakeEvalHandle, job: EvalJob) -> EvalJob:
+        return _eval(seed=job.seed + 1) if handle.steps_done == 0 else job
+
+    _patch_property(monkeypatch, FakeEvalHandle, "job", job)
+
+
+def _an_eval_batch_done_at_launch(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_property(monkeypatch, FakeEvalHandle, "steps_done", lambda _, done: done or 1)
+
+
+def _eval_progress_at_launch(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_property(monkeypatch, FakeEvalHandle, "progress", lambda _, p: p or 0.5)
+
+
+def _eval_steps_as_a_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    _reporting_lists(monkeypatch, FakeEvalHandle)
+
+
+def _eval_steps_numbered_from_0(monkeypatch: pytest.MonkeyPatch) -> None:
+    def wrap(step: Callable[..., tuple[StepReport, ...]]) -> Callable[..., object]:
+        def renumbered(handle: FakeEvalHandle, n: int) -> tuple[StepReport, ...]:
+            return tuple(r.model_copy(update={"step": r.step - 1}) for r in step(handle, n))
+
+        return renumbered
+
+    _patch_method(monkeypatch, FakeEvalHandle, "step", wrap)
+
+
+def _eval_data_of_another_tokenizer(monkeypatch: pytest.MonkeyPatch) -> None:
+    def wrap(result: Callable[..., EvalResult]) -> Callable[..., EvalResult]:
+        def retokenized(handle: FakeEvalHandle) -> EvalResult:
+            given = result(handle)
+            data = tuple(r.model_copy(update={"tokenizer": HfModelId("gpt2")}) for r in given.data)
+            return given.model_copy(update={"data": data})
+
+        return retokenized
+
+    _patch_method(monkeypatch, FakeEvalHandle, "result", wrap)
+
+
+def _a_done_eval_alive_once_killed(monkeypatch: pytest.MonkeyPatch) -> None:
+    def wrap(kill: Callable[..., None]) -> Callable[..., None]:
+        def killed(handle: FakeEvalHandle) -> None:
+            if handle.steps_done < handle.job.steps:
+                kill(handle)
+
+        return killed
+
+    _patch_method(monkeypatch, FakeEvalHandle, "kill", wrap)
+
+
+def _another_serving_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    def job(_: FakeServingHandle, job: ServingJob) -> ServingJob:
+        return job.model_copy(update={"max_num_seqs": job.max_num_seqs + 1})
+
+    _patch_property(monkeypatch, FakeServingHandle, "job", job)
+
+
+def _a_cached_prompt_counted_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    def wrap(submit: Callable[..., RequestResult]) -> Callable[..., RequestResult]:
+        def counted(handle: FakeServingHandle, request: ServingRequest) -> RequestResult:
+            result = submit(handle, request)
+            cached = result.cached_prompt_tokens
+            return result.model_copy(update={"prompt_tokens": result.prompt_tokens + cached})
+
+        return counted
+
+    _patch_method(monkeypatch, FakeServingHandle, "submit_request", wrap)
+
+
+@pytest.mark.parametrize(
+    ("breaks", "match"),
+    [
+        (_another_job_at_launch, "a launched job does not start at step 0"),
+        (_a_step_done_at_launch, "a launched job does not start at step 0"),
+        (_progress_at_launch, "a launched job does not start at step 0"),
+        (_a_data_record_of_another_split, "not of the job's dataset and tokenizer"),
+        (_a_checkpoint_saved_outside_its_folder, "not saved in its folder"),
+        (_steps_as_a_list, "does not report 3 steps as a tuple"),
+        (_short_of_the_end_with_full_progress, "a job run to its end is not done"),
+        (_short_of_full_progress_at_the_end, "a job run to its end is not done"),
+        (_relaunched_one_step_on, "does not resume at its checkpoint's step"),
+        (_relaunched_as_another_job, "does not resume at its checkpoint's step"),
+        (_relaunched_after_a_failure_one_step_on, "relaunched once failed does not resume"),
+        (_a_failed_step_counts_its_steps, "counts steps of the call that failed"),
+        (_a_failed_save_counts_a_step, "a job whose save failed is alive or counts other steps"),
+        (_a_failed_eval_step_counts_its_batches, "counts batches of the call that failed"),
+        (_another_eval_at_launch, "a launched eval does not start at step 0"),
+        (_an_eval_batch_done_at_launch, "a launched eval does not start at step 0"),
+        (_eval_progress_at_launch, "a launched eval does not start at step 0"),
+        (_eval_steps_as_a_list, "does not report 4 eval steps as tuples"),
+        (_eval_steps_numbered_from_0, "does not report eval step 1 as a StepReport"),
+        (_eval_data_of_another_tokenizer, "does not record its job's datasets in order"),
+        (_a_done_eval_alive_once_killed, "a killed eval run to its end does not keep its result"),
+        (_another_serving_job, "does not keep its job, alive"),
+        (_a_cached_prompt_counted_again, "not read in part from the prefix cache"),
+    ],
+)
+def test_conformance_catches_a_runner_breaking_one_rule(
+    monkeypatch: pytest.MonkeyPatch, breaks: Callable[[pytest.MonkeyPatch], None], match: str
+) -> None:
+    breaks(monkeypatch)
+    with pytest.raises(AssertionError, match=match):
+        check_runner(FakeRunner, FakeRunner.fail)

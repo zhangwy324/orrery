@@ -4,6 +4,7 @@ from pydantic import JsonValue, TypeAdapter, ValidationError
 from orrery.common import (
     FactoryModel,
     FactoryRef,
+    HfDatasetId,
     HfModelId,
     HuggingFaceModel,
     KnobRole,
@@ -245,6 +246,16 @@ def test_a_plan_is_read_from_json_strictly() -> None:
         ' "recompute_granularity": "full", "precision": "fp16"}'
     )
     assert (plan.recompute_granularity, plan.precision) == (Recompute.FULL, Precision.FP16)
+
+
+@pytest.mark.parametrize(
+    ("kind", "text"), [(FactoryRef, "models.tiny:build"), (HfModelId, "gpt2"), (HfDatasetId, "c4")]
+)
+def test_a_reference_or_hub_id_is_parsed_only_from_a_string(kind: type[str], text: str) -> None:
+    adapter = TypeAdapter(kind)
+    assert type(adapter.validate_python(text)) is kind
+    with pytest.raises(ValidationError, match="Input should be a valid string"):
+        adapter.validate_python(text.encode())
 
 
 def test_a_hugging_face_model_id_is_parsed() -> None:
