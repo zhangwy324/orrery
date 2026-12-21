@@ -5,6 +5,7 @@ This package's root is its public API: other boxes import it, never the modules 
 
 from orrery.common.contracts import (
     AcceleratorSpec,
+    BatchState,
     Calibration,
     CheckpointCost,
     ClusterSpec,
@@ -37,6 +38,9 @@ from orrery.common.contracts import (
     RunEstimate,
     RunRecord,
     ScalingKnob,
+    SequenceState,
+    ServingIterationCost,
+    ServingLayout,
     SoftwareVersions,
     StageMemory,
     StepCost,
@@ -71,6 +75,7 @@ from orrery.common.core import (
 __all__ = [
     "MAX_DERIVATION_DEPTH",
     "AcceleratorSpec",
+    "BatchState",
     "Calibration",
     "CheckpointCost",
     "ClusterSpec",
@@ -117,6 +122,9 @@ __all__ = [
     "RunId",
     "RunRecord",
     "ScalingKnob",
+    "SequenceState",
+    "ServingIterationCost",
+    "ServingLayout",
     "SoftwareVersions",
     "StageMemory",
     "StepCost",

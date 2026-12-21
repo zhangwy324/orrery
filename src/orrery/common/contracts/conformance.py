@@ -8,10 +8,10 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from orrery.common.contracts import fixtures
-from orrery.common.contracts.cost import SUM_TOLERANCE, PerformanceModel
+from orrery.common.contracts.cost import SUM_TOLERANCE, PerformanceModel, ServingIterationCost
 from orrery.common.contracts.hardware import ClusterSpec, Placement
 from orrery.common.contracts.host import Calibration
-from orrery.common.contracts.workload import ModelSpec, ParallelPlan
+from orrery.common.contracts.workload import BatchState, ModelSpec, ParallelPlan, SequenceState
 from orrery.common.core import (
     ConfigError,
     Contract,
@@ -117,8 +117,9 @@ def check_performance_model(model: PerformanceModel) -> None:
     and charge wall time times the plan's accelerators. (More tokens then take longer: a
     run's time is its steps times a positive step total.) A memory report must give one
     entry per pipeline stage and offer no more than the accelerator's memory. A checkpoint
-    cannot be written or read faster than the storage's bandwidth allows. The fake
-    passes it; box 2 must too (T9-D13).
+    cannot be written or read faster than the storage's bandwidth allows. A serving
+    iteration with more cached or more new tokens cannot be faster. The fake passes it;
+    box 2 must too (T9-D13).
     """
     for case in _training_cases():
         args = (case.model, case.plan, case.cluster, case.placement, case.calibration)
@@ -176,3 +177,21 @@ def check_performance_model(model: PerformanceModel) -> None:
                 raise AssertionError(
                     f"a checkpoint is {what} faster than the storage's bandwidth allows"
                 )
+
+    preset = fixtures.large_dense_preset()
+    layout = fixtures.large_dense_serving_layout()
+    calibration = fixtures.h100_calibration()
+
+    def serve(cached: int, new: int) -> ServingIterationCost:
+        batch = BatchState(
+            sequences=tuple(SequenceState(new_tokens=new, cached_tokens=cached) for _ in range(16))
+        )
+        return model.serving_iteration(preset.model, batch, layout, preset.cluster, calibration)
+
+    base = serve(2048, 1)
+    check_round_trip(base)
+    if serve(2048, 1) != base:
+        raise AssertionError("serving_iteration gives different costs for equal inputs")
+    for what, more in (("cached", serve(8192, 1)), ("new", serve(2048, 512))):
+        if more.total.to(Unit.S).magnitude < base.total.to(Unit.S).magnitude:
+            raise AssertionError(f"a serving iteration with more {what} tokens is faster")

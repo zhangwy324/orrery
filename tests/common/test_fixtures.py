@@ -40,6 +40,9 @@ _ALL: list[Callable[[], Contract]] = [
     fixtures.large_dense_run_estimate,
     fixtures.large_dense_memory_report,
     fixtures.large_dense_checkpoint_cost,
+    fixtures.large_dense_serving_layout,
+    fixtures.decode_batch_state,
+    fixtures.large_dense_serving_iteration_cost,
     fixtures.large_dense_preset,
 ]
 

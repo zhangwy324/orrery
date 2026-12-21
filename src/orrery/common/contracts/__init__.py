@@ -7,6 +7,7 @@ from orrery.common.contracts.cost import (
     MemoryReport,
     PerformanceModel,
     RunEstimate,
+    ServingIterationCost,
     StageMemory,
     StepCost,
 )
@@ -35,6 +36,7 @@ from orrery.common.contracts.host import (
 from orrery.common.contracts.preset import Preset
 from orrery.common.contracts.runrecord import RunRecord, SoftwareVersions
 from orrery.common.contracts.workload import (
+    BatchState,
     FactoryModel,
     FactoryRef,
     HfModelId,
@@ -45,10 +47,13 @@ from orrery.common.contracts.workload import (
     Precision,
     Recompute,
     ScalingKnob,
+    SequenceState,
+    ServingLayout,
 )
 
 __all__ = [
     "AcceleratorSpec",
+    "BatchState",
     "Calibration",
     "CheckpointCost",
     "ClusterSpec",
@@ -81,6 +86,9 @@ __all__ = [
     "RunEstimate",
     "RunRecord",
     "ScalingKnob",
+    "SequenceState",
+    "ServingIterationCost",
+    "ServingLayout",
     "SoftwareVersions",
     "StageMemory",
     "StepCost",

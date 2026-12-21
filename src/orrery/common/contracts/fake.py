@@ -4,7 +4,8 @@ It sizes a model from its config, prices a step at about 6 FLOP per active param
 token at a fixed fraction of peak, and adds communication, bubble and optimizer time by
 rules of thumb. Memory is mixed-precision Adam's bytes per parameter, sharded by the plan,
 plus activations per micro-batch in flight; a checkpoint is its weights and optimizer
-state over the storage's bandwidth. Every derivation says "fake". Boxes build and
+state over the storage's bandwidth; a serving iteration is a roofline over its FLOP and
+the weights and KV cache it reads. Every derivation says "fake". Boxes build and
 test against it until box 2's real model replaces it behind the same ``PerformanceModel``
 protocol.
 """
@@ -18,23 +19,27 @@ from orrery.common.contracts.cost import (
     CheckpointCost,
     MemoryReport,
     RunEstimate,
+    ServingIterationCost,
     StageMemory,
     StepCost,
 )
 from orrery.common.contracts.hardware import ClusterSpec, Placement
 from orrery.common.contracts.host import Calibration
 from orrery.common.contracts.workload import (
+    BatchState,
     FactoryModel,
     HuggingFaceModel,
     KnobRole,
     ModelSpec,
     ParallelPlan,
+    Precision,
     Recompute,
+    ServingLayout,
 )
 from orrery.common.core import Derivation, Dimension, FrozenMap, Provenance, Unit, Value, convert
 
 FAKE_EFFICIENCY = 0.5
-"""The fraction of peak compute the fake's compute runs at."""
+"""The fraction of peak compute, and of memory bandwidth, the fake's work runs at."""
 FAKE_BAND = 0.2
 """The fake's band: every Value it returns spans ±20% (PRD §6's training target)."""
 _SOURCE = "fake performance model (orrery.common.FakePerformanceModel)"
@@ -56,6 +61,16 @@ _OPTIMIZER_STATE_BYTES = 12
 _UNSPLIT_ACTIVATION_BYTES = 10
 _SPLIT_ACTIVATION_BYTES = 24
 _FULL_RECOMPUTE_BYTES = 2
+_STORED_BYTES = {
+    Precision.FP32: 4,
+    Precision.BF16: 2,
+    Precision.FP16: 2,
+    Precision.FP8: 1,
+    Precision.INT8: 1,
+    Precision.INT4: 0.5,
+    Precision.FP4: 0.5,
+}
+"""Bytes a stored element takes at each storage precision (TF32 is not one)."""
 _CHECKPOINT_BYTES = 14
 """A checkpoint holds 2-byte weights and Adam's 12 bytes of state per parameter, no gradients."""
 _WORKSPACE_SHARE = 0.05
@@ -70,6 +85,7 @@ class _Shape:
     active_parameters: float
     width: int
     depth: int
+    kv_width: float
     embedding: float
     """One of the input embedding and the output head."""
     dense_per_layer: float
@@ -97,6 +113,7 @@ def _shape(
         active_parameters=depth * (attention + active * mlp) + 2 * embedding,
         width=width,
         depth=depth,
+        kv_width=width * kv,
         embedding=embedding,
         dense_per_layer=attention + (0 if moe else mlp),
         experts_per_layer=experts * mlp if moe else 0,
@@ -194,7 +211,9 @@ class FakePerformanceModel:
     It refuses what it cannot price: a model given by hub id (no config to size), a
     factory model without width, depth and vocab knobs, a placement that is not on the
     cluster or does not hold the plan's world size, layers that do not split evenly over
-    the pipeline stages, and a precision the accelerator has no peak for. The calibration
+    the pipeline stages, and a training precision the accelerator has no peak for. For
+    serving it refuses a layout larger than the cluster, expert parallelism on a dense
+    model, and weights that do not fit the layout's accelerators. The calibration
     is accepted and not read: the fake runs at a fixed efficiency (``FAKE_EFFICIENCY``).
     """
 
@@ -460,3 +479,109 @@ class FakePerformanceModel:
             save=over(storage.write_bandwidth, "write_bandwidth"),
             load=over(storage.read_bandwidth, "read_bandwidth"),
         )
+
+    def serving_iteration(
+        self,
+        model: ModelSpec,
+        batch: BatchState,
+        layout: ServingLayout,
+        cluster: ClusterSpec,
+        calibration: Calibration,
+    ) -> ServingIterationCost:
+        shape = _size(model)
+        accelerator = cluster.node.accelerator
+        if layout.accelerators > cluster.accelerator_count:
+            raise ValueError(
+                f"the layout needs {layout.accelerators} accelerators, "
+                f"the cluster has {cluster.accelerator_count}"
+            )
+        if layout.expert_parallel_size > 1 and shape.experts_per_layer == 0:
+            raise ValueError("expert parallelism needs a mixture-of-experts model")
+        weights = shape.parameters * _STORED_BYTES[layout.weight_precision]
+        memory = accelerator.memory
+        usable = (1 - _RUNTIME_RESERVE) * convert(memory.magnitude, memory.unit, Unit.B)
+        if weights / layout.accelerators > usable:
+            raise ValueError(
+                f"the weights take {weights / layout.accelerators / 2**30:.1f} GiB an "
+                f"accelerator, more than {accelerator.name}'s usable memory"
+            )
+        # Weights with no peak of their own (integer, or a format the accelerator lacks)
+        # are weight-only quantized: dequantized to BF16 to compute.
+        precision = layout.weight_precision
+        if precision.is_integer or accelerator.peak(precision) is None:
+            precision = Precision.BF16
+        peak = accelerator.peak(precision)
+        if peak is None:
+            raise ValueError(f"the fake has no bf16 FLOP peak for {accelerator.name}")
+        # Linear layers take 2 FLOP per active parameter per new token; attention 4 per
+        # hidden unit per layer per (new, attended) pair, causal within the new tokens.
+        pairs = math.fsum(
+            s.new_tokens * (s.cached_tokens + (s.new_tokens + 1) / 2) for s in batch.sequences
+        )
+        flop = _modeled(
+            2 * shape.active_parameters * batch.new_tokens + 4 * shape.depth * shape.width * pairs,
+            Unit.FLOP,
+            "2 * active_parameters * new_tokens + 4 * layers * width * attended_pairs",
+            exact=True,
+        )
+        # Every weight is read once an iteration; keys and values are read for every
+        # cached and new token.
+        kv_tokens = batch.cached_tokens + batch.new_tokens
+        moved = _modeled(
+            weights
+            + 2
+            * shape.depth
+            * shape.kv_width
+            * kv_tokens
+            * _STORED_BYTES[layout.kv_cache_precision],
+            Unit.B,
+            "parameters * weight_bytes + 2 * layers * kv_width * kv_tokens * kv_bytes",
+            exact=True,
+        )
+        # Tensor parallelism splits each layer's work; pipeline stages run one after
+        # another for one batch, so they do not shorten an iteration.
+        tp = layout.tensor_parallel_size
+        math_s = flop.magnitude / (
+            tp * FAKE_EFFICIENCY * convert(peak.magnitude, peak.unit, Unit.FLOP_PER_S)
+        )
+        bandwidth = accelerator.memory_bandwidth
+        memory_s = moved.magnitude / (
+            tp * FAKE_EFFICIENCY * convert(bandwidth.magnitude, bandwidth.unit, Unit.B_PER_S)
+        )
+        bound = "math" if math_s >= memory_s else "memory"
+        compute = _modeled_from(
+            max(math_s, memory_s),
+            Unit.S,
+            f"max(flop / (tp * {FAKE_EFFICIENCY} * peak), "
+            f"bytes / (tp * {FAKE_EFFICIENCY} * memory_bandwidth)): {bound}-bound",
+            {"flop": flop, "bytes": moved, "peak": peak, "memory_bandwidth": bandwidth},
+        )
+        sizes = {
+            "tensor_parallel": tp,
+            "pipeline_parallel": layout.pipeline_parallel_size,
+            "expert_parallel": layout.expert_parallel_size,
+        }
+        collectives = {
+            name: _modeled(
+                _COLLECTIVE_SHARE * compute.magnitude,
+                Unit.S,
+                f"{_COLLECTIVE_SHARE} * compute",
+                compute=compute,
+            )
+            for name, size in sizes.items()
+            if size > 1
+        }
+        communication = _modeled_from(
+            math.fsum(v.magnitude for v in collectives.values()),
+            Unit.S,
+            " + ".join(collectives) or "no parallel dimension in use",
+            collectives,
+        )
+        total = _modeled(
+            compute.magnitude + communication.magnitude,
+            Unit.S,
+            "compute + communication",
+            compute=compute,
+            communication=communication,
+        )
+        return ServingIterationCost(compute=compute, communication=communication, total=total)

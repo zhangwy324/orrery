@@ -21,6 +21,7 @@ class Precision(StrEnum):
     FP8 = "fp8"
     FP4 = "fp4"
     INT8 = "int8"
+    INT4 = "int4"
 
     @property
     def is_integer(self) -> bool:
@@ -254,3 +255,69 @@ class ParallelPlan(Contract):
                 f"{self.tensor_model_parallel_size} tensor-parallel ranks"
             )
         return self
+
+
+class ServingLayout(Contract):
+    """How one serving replica is split across devices and stored (FR-SV-4).
+
+    Tensor and pipeline parallel sizes are named as vLLM's engine arguments name them. A
+    replica runs on tensor * pipeline parallel accelerators. Expert parallelism shards a
+    mixture-of-experts model's experts over the tensor-parallel ranks instead of slicing
+    each one, so its size must divide the tensor parallel size (wide expert parallelism,
+    over data-parallel attention ranks, is not expressed yet). Weights and the KV cache are
+    stored at their own precisions; TF32 is a compute format, stored as FP32, so neither
+    takes it.
+    """
+
+    tensor_parallel_size: int = Field(default=1, ge=1)
+    pipeline_parallel_size: int = Field(default=1, ge=1)
+    expert_parallel_size: int = Field(default=1, ge=1)
+    weight_precision: Precision = Precision.BF16
+    kv_cache_precision: Precision = Precision.BF16
+
+    @property
+    def accelerators(self) -> int:
+        """How many devices one replica uses."""
+        return self.tensor_parallel_size * self.pipeline_parallel_size
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        if self.tensor_parallel_size % self.expert_parallel_size:
+            raise ValueError(
+                f"expert parallel size {self.expert_parallel_size} does not divide "
+                f"tensor parallel size {self.tensor_parallel_size}"
+            )
+        for what, precision in (
+            ("weights", self.weight_precision),
+            ("the KV cache", self.kv_cache_precision),
+        ):
+            if precision is Precision.TF32:
+                raise ValueError(f"{what} cannot be stored as tf32, a compute format")
+        return self
+
+
+class SequenceState(Contract):
+    """One sequence in a serving iteration: tokens it computes now, and tokens it has cached.
+
+    A prefill (or a chunk of one) has many new tokens; a decode step has one. Cached
+    tokens are those whose keys and values are already in the KV cache.
+    """
+
+    new_tokens: int = Field(ge=1)
+    cached_tokens: int = Field(default=0, ge=0)
+
+
+class BatchState(Contract):
+    """The sequences a serving replica runs in one iteration, one entry each (T9-D9)."""
+
+    sequences: tuple[SequenceState, ...] = Field(min_length=1)
+
+    @property
+    def new_tokens(self) -> int:
+        """Tokens the iteration computes, over every sequence."""
+        return sum(s.new_tokens for s in self.sequences)
+
+    @property
+    def cached_tokens(self) -> int:
+        """Tokens already in the KV cache, over every sequence."""
+        return sum(s.cached_tokens for s in self.sequences)

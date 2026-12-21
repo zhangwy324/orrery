@@ -5,6 +5,7 @@ import pytest
 from pydantic import field_serializer
 
 from orrery.common import (
+    BatchState,
     Calibration,
     CheckpointCost,
     ClusterSpec,
@@ -17,6 +18,8 @@ from orrery.common import (
     Placement,
     Provenance,
     RunEstimate,
+    ServingIterationCost,
+    ServingLayout,
     StepCost,
     Unit,
     Value,
@@ -266,6 +269,48 @@ class _UnsettledCheckpoint(FakePerformanceModel):
         return cost.model_copy(update={"load": _modeled(cost.load, cost.load.magnitude * 2)})
 
 
+class _ServingEdit(FakePerformanceModel):
+    """The fake's serving cost, scaled by ``factor(batch)``."""
+
+    def factor(self, batch: BatchState) -> float:
+        raise NotImplementedError
+
+    def serving_iteration(
+        self,
+        model: ModelSpec,
+        batch: BatchState,
+        layout: ServingLayout,
+        cluster: ClusterSpec,
+        calibration: Calibration,
+    ) -> ServingIterationCost:
+        cost = super().serving_iteration(model, batch, layout, cluster, calibration)
+        k = self.factor(batch)
+        return ServingIterationCost(
+            compute=_modeled(cost.compute, cost.compute.magnitude * k),
+            communication=_modeled(cost.communication, cost.communication.magnitude * k),
+            total=_modeled(cost.total, cost.total.magnitude * k),
+        )
+
+
+class _CacheSpeedsUp(_ServingEdit):
+    def factor(self, batch: BatchState) -> float:
+        return 0.1 if batch.cached_tokens > 16 * 2048 else 1.0
+
+
+class _PrefillSpeedsUp(_ServingEdit):
+    def factor(self, batch: BatchState) -> float:
+        return 0.01 if batch.new_tokens > 16 else 1.0
+
+
+class _UnsettledServing(_ServingEdit):
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def factor(self, batch: BatchState) -> float:
+        self.calls += 1
+        return 1.0 + self.calls % 2
+
+
 class _Flat(FakePerformanceModel):
     """Every run is one step, however many tokens."""
 
@@ -298,6 +343,9 @@ class _Flat(FakePerformanceModel):
         (_FastStorage("save"), "saved faster than the storage's bandwidth allows"),
         (_FastStorage("load"), "loaded faster than the storage's bandwidth allows"),
         (_UnsettledCheckpoint(), "different costs for equal inputs"),
+        (_CacheSpeedsUp(), "more cached tokens is faster"),
+        (_PrefillSpeedsUp(), "more new tokens is faster"),
+        (_UnsettledServing(), "serving_iteration gives different costs"),
     ],
 )
 def test_a_performance_model_that_breaks_its_contract_fails_conformance(
