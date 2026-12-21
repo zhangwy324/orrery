@@ -101,6 +101,8 @@ from orrery.common.contracts.lab import (
     LabAPI,
     NodeState,
     NodeStatus,
+    Promotion,
+    PromotionState,
     QueuedJob,
     SnapshotRef,
 )
@@ -263,6 +265,8 @@ __all__ = [
     "Placement",
     "Precision",
     "Preset",
+    "Promotion",
+    "PromotionState",
     "ProxyRule",
     "QueuedJob",
     "RealJob",

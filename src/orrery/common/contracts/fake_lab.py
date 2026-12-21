@@ -15,6 +15,8 @@ against. Its rules, all fake and illustrative:
   failure of a node already down does nothing.
 - A job waiting to restart is not timed out while it waits: it ends ``TIMEOUT`` as soon
   as it runs again past its limit.
+- A promotion takes ``LabScript.promotion_time``: its gates, scripted per stage, take run
+  IDs as it starts and their results arrive as it ends (at once if the time is 0).
 - A Real job's proxy runs through the ``Runner`` given: it is stepped as its work advances,
   each step's report logged to the ``Tracker`` at the virtual time its work reached that
   step, and saved at each checkpoint and at its end if it completes. Its end, whatever its
@@ -67,7 +69,15 @@ from orrery.common.contracts.execution import (
 from orrery.common.contracts.fake_registry import InMemoryRegistry
 from orrery.common.contracts.fake_resolver import FakeResolver
 from orrery.common.contracts.hardware import ClusterSpec, Component, Placement
-from orrery.common.contracts.lab import ConfirmedJob, NodeState, NodeStatus, QueuedJob, SnapshotRef
+from orrery.common.contracts.lab import (
+    ConfirmedJob,
+    NodeState,
+    NodeStatus,
+    Promotion,
+    PromotionState,
+    QueuedJob,
+    SnapshotRef,
+)
 from orrery.common.contracts.registry import (
     Bound,
     GateResult,
@@ -125,16 +135,19 @@ class ScriptedGate(Contract):
 
 
 class LabScript(Contract):
-    """What drives the fake lab besides its calls: failures, repair time, retries, and gates.
+    """What drives the fake lab besides its calls: failures, repair time, retries, gates and
+    promotions.
 
     ``real_failure_retries`` is how many times a job failing on its own is restarted before
     the lab gives up on it (T63-D1); a node failure always restarts it. ``gates`` holds each
-    stage's gates by the stage's name; a stage not named has none.
+    stage's gates by the stage's name; a stage not named has none. ``promotion_time`` is how
+    long a promotion takes, in virtual seconds (T58-D5).
     """
 
     failures: tuple[ScriptedFailure, ...] = ()
     repair_time: float = Field(default=3600.0, gt=0, allow_inf_nan=False)
     real_failure_retries: int = Field(default=0, ge=0)
+    promotion_time: float = Field(default=0.0, ge=0, allow_inf_nan=False)
     gates: FrozenMap[tuple[ScriptedGate, ...]] = Field(
         default_factory=FrozenMap, json_schema_extra={"default": {}}
     )
@@ -246,6 +259,8 @@ class FakeLab:
         self._nodes = [_Node() for _ in range(cluster.node_count)]
         self._resolved: list[tuple[ResolvedJob, RunId, bool]] = []
         self._snapshots = 0
+        self._promotions: list[Promotion] = []
+        self._gating: dict[int, tuple[GateResult, ...]] = {}  # a running promotion's gates
         self.registry: ModelRegistry = registry or InMemoryRegistry()
 
     # The LabAPI.
@@ -439,20 +454,69 @@ class FakeLab:
         reason: str,
         *,
         override: bool = False,
-    ) -> ModelVersion:
+    ) -> Promotion:
         try:
             version = self.registry.get(ref)
         except KeyError as error:
             raise ValueError(f"{ref} is not registered") from error
         if version.stage is stage:
             raise ValueError(f"{ref} is already in {stage}")
-        gates = tuple(
+        if any(p.ref == ref and p.state is PromotionState.RUNNING for p in self._promotions):
+            raise ValueError(f"a promotion of {ref} is running")
+        try:
+            promotion = Promotion(
+                id=len(self._promotions) + 1,
+                ref=ref,
+                stage=stage,
+                actor=actor,
+                reason=reason,
+                override=override,
+                started=self._now,
+            )
+        except ValueError as error:  # a ValidationError is one
+            raise ValueError(str(error)) from error
+        self._promotions.append(promotion)
+        self._gating[promotion.id] = tuple(
             self._gate(spec, version.checkpoint) for spec in self._script.gates.get(stage.value, ())
         )
+        if self._script.promotion_time == 0:
+            self._end_promotion(promotion.id)
+        return self._promotions[-1]
+
+    def promotion(self, number: int) -> Promotion:
+        if isinstance(number, bool) or not isinstance(number, int):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise ValueError(f"not a promotion number: {number!r}")
+        if not 1 <= number <= len(self._promotions):
+            raise ValueError(f"the lab started no promotion {number}")
+        return self._promotions[number - 1]
+
+    def _end_promotion(self, number: int) -> None:
+        promotion = self._promotions[number - 1]
+        gates = self._gating[number]
+        ended: dict[str, object] = {"ended": self._now, "gates": gates}
         failed = any(not gate.passed for gate in gates)
-        if failed and not override:
-            raise ValueError(f"a gate of {stage} failed: promoting {ref} needs an override")
-        return self.registry.set_stage(ref, stage, actor, self._now, reason, gates, failed)
+        if failed and not promotion.override:
+            refusal = (
+                f"a gate of {promotion.stage} failed: promoting {promotion.ref} needs an override"
+            )
+            ended |= {"state": PromotionState.REFUSED, "refusal": refusal}
+        else:
+            try:
+                version = self.registry.set_stage(
+                    promotion.ref,
+                    promotion.stage,
+                    promotion.actor,
+                    self._now,
+                    promotion.reason,
+                    gates,
+                    failed,
+                )
+            except ValueError as error:
+                ended |= {"state": PromotionState.REFUSED, "refusal": str(error)}
+            else:
+                ended |= {"state": PromotionState.PROMOTED, "version": version}
+        self._promotions[number - 1] = Promotion.model_validate({**dict(promotion), **ended})
+        del self._gating[number]
 
     def _gate(self, spec: ScriptedGate, checkpoint: CheckpointRef) -> GateResult:
         score = Value(magnitude=spec.score, unit=Unit.ONE, provenance=Provenance.MEASURED)
@@ -520,8 +584,12 @@ class FakeLab:
         times.extend(n.down_until for n in self._nodes if n.down_until is not None)
         if self._pending_failures:
             times.append(self._pending_failures[0].t)
+        times.extend(self._promotion_end(number) for number in self._gating)
         finite = [t for t in times if math.isfinite(t)]
         return max(min(finite), float(self._now)) if finite else None
+
+    def _promotion_end(self, number: int) -> float:
+        return self._promotions[number - 1].started + self._script.promotion_time
 
     def _advance(self, t: float) -> None:
         span = t - self._now
@@ -579,7 +647,8 @@ class FakeLab:
             job.logged = report.step
 
     def _happen(self) -> None:
-        """Everything due now, in a fixed order: failures, repairs, checkpoints, ends."""
+        """Everything due now, in a fixed order: failures, repairs, checkpoints, ends, then
+        promotions."""
         now = float(self._now)
         while self._pending_failures and self._pending_failures[0].t <= now:
             failure = self._pending_failures.pop(0)
@@ -602,6 +671,9 @@ class FakeLab:
                         self._end(job, JobState.TIMEOUT)
             except RealJobFailed as error:
                 self._fail_job(job, error.reason)
+        for number in sorted(self._gating):
+            if self._promotion_end(number) <= now:
+                self._end_promotion(number)
         self._schedule()
 
     def _reached(self, remaining: float) -> bool:

@@ -47,7 +47,7 @@ from orrery.common.contracts.execution import (
 from orrery.common.contracts.fake_resolver import FakeResolver
 from orrery.common.contracts.hardware import ClusterSpec, Placement
 from orrery.common.contracts.host import Calibration
-from orrery.common.contracts.lab import ConfirmedJob, LabAPI, NodeState
+from orrery.common.contracts.lab import ConfirmedJob, LabAPI, NodeState, Promotion, PromotionState
 from orrery.common.contracts.metrics import (
     LabelName,
     MetricKind,
@@ -753,7 +753,9 @@ def _check_evals(runner: Runner, lab: LabDir, end: CheckpointRef) -> None:
         raise AssertionError("an eval result does not score each of its job's tasks")
     sources = tuple(record.source for record in result.data)
     if sources != job.datasets or any(r.tokenizer != job.tokenizer for r in result.data):
-        raise AssertionError("an eval result does not record its job's datasets in order")
+        raise AssertionError(
+            "an eval result does not record its job's datasets in order with the job's tokenizer"
+        )
     handle.kill()
     if handle.alive or handle.result() != result:
         raise AssertionError("a killed eval run to its end does not keep its result")
@@ -1072,25 +1074,25 @@ def check_runner[R: Runner](
     after a relaunch (T11-D13). Then, on the tiny dense eval of that job's last checkpoint,
     an eval must start at step 0, report each batch as a ``StepReport``, and once done give
     a result of its run, checkpoint and suite scoring each task and recording each of its
-    datasets in order, kept after a kill; run beside a live training job whose checkpoint it
-    evaluates, holding its run ID against a training job; it must refuse a result before it
-    is done (killed part way included), steps as a training job does, a second launch while
-    live, and an eval of a checkpoint never saved or of another model or tokenizer; and it
-    must take a launch again once killed. Then, serving that checkpoint, an engine must
-    answer a request with at most ``max_tokens`` tokens, ``length`` only when it gives
-    ``max_tokens``, read a repeated prompt in part from its prefix cache, and give no tpot
-    for one token; it must refuse a request past ``max_model_len``, a request once killed, a
-    second launch while live, and serving a checkpoint never saved or of another model or
-    tokenizer; and it must take a launch again once killed. Then, with ``fail``, a training
-    step or save, an eval step and a request must raise ``RealJobFailed`` with a
-    ``JobFailure`` reason, after refusing a call the contract refuses, the handle alive and
-    holding its run ID until then; afterwards the handle is not alive, its steps done as
-    before the call and every later call refused, and a kill of it does nothing, even to the
-    job its run starts again; a job of another run ID runs on; a save that failed leaves no
-    checkpoint folder; and the run ID is free, so a training job relaunches from its last
-    checkpoint and every kind launches again. A ``RealJobFailed`` where the check expects a
-    refusal or a result fails it with ``AssertionError``. The fake passes it; box 3 must
-    too.
+    datasets in order, each with the job's tokenizer, kept after a kill; run beside a live
+    training job whose checkpoint it evaluates, holding its run ID against a training job;
+    it must refuse a result before it is done (killed part way included), steps as a
+    training job does, a second launch while live, and an eval of a checkpoint never saved
+    or of another model or tokenizer; and it must take a launch again once killed. Then,
+    serving that checkpoint, an engine must answer a request with at most ``max_tokens``
+    tokens, ``length`` only when it gives ``max_tokens``, read a repeated prompt in part
+    from its prefix cache, and give no tpot for one token; it must refuse a request past
+    ``max_model_len``, a request once killed, a second launch while live, and serving a
+    checkpoint never saved or of another model or tokenizer; and it must take a launch again
+    once killed. Then, with ``fail``, a training step or save, an eval step and a request
+    must raise ``RealJobFailed`` with a ``JobFailure`` reason, after refusing a call the
+    contract refuses, the handle alive and holding its run ID until then; afterwards the
+    handle is not alive, its steps done as before the call and every later call refused, and
+    a kill of it does nothing, even to the job its run starts again; a job of another run ID
+    runs on; a save that failed leaves no checkpoint folder; and the run ID is free, so a
+    training job relaunches from its last checkpoint and every kind launches again. A
+    ``RealJobFailed`` where the check expects a refusal or a result fails it with
+    ``AssertionError``. The fake passes it; box 3 must too.
     """
     try:
         _check_runs(make_runner)
@@ -1463,7 +1465,10 @@ def check_lab_api(
     - end a training run cancelled after it saved a checkpoint with the data it read, and
       register it at that checkpoint with that data (the check advances the clock in
       doubling steps, so a Real training run must save a checkpoint before half its time);
-    - promote a version as asked, refusing an unregistered version or the stage it is in;
+    - start promoting a version now, as asked, refusing an unregistered version, the stage
+      it is in, a blank reason, an unknown promotion number and, while one runs, another
+      promotion of the version; and end it promoted, at its end, with the version moved
+      (the check advances the clock in doubling steps until it ends, T58-D7);
     - record a Real training run made to fail on its own after a checkpoint as a
       ``JobFailed`` with its ``JobFailure`` reason and some lost work, then either restart
       it from that checkpoint, at once or once it gets nodes, and complete it, or end it
@@ -1799,22 +1804,65 @@ def _check_register_and_promote(
         earlier = lab.register(name, runs[real], actor, checkpoint=checkpoints[0])
         if (earlier.version, earlier.checkpoint) != (3, checkpoints[0]):
             raise AssertionError(f"{who} does not register a checkpoint it is asked to")
-    staged = lab.promote(version.ref, Stage.STAGING, actor, "ready")
-    change = staged.history[-1]
-    if (staged.stage, change.actor, change.t, change.reason, change.gates, change.overridden) != (
-        Stage.STAGING,
-        actor,
-        lab.now(),
-        "ready",
-        (),
-        False,
-    ):
-        raise AssertionError(f"{who} does not record a promotion as made")
+    staged = _promoted(lab, version.ref, Stage.STAGING, actor, "ready", who)
     _refuses(
         "a promotion to the stage a version is in",
         lambda: lab.promote(version.ref, Stage.STAGING, actor, "again"),
         lab.events,
         who=who,
     )
-    if lab.promote(version.ref, Stage.PRODUCTION, actor, "ship").stage is not Stage.PRODUCTION:
-        raise AssertionError(f"{who} does not promote a staged version to production")
+    shipped = _promoted(lab, version.ref, Stage.PRODUCTION, actor, "ship", who)
+    if (staged.id, shipped.id) != (1, 2):
+        raise AssertionError(f"{who} does not number promotions from 1")
+    _refuses(
+        "an unknown promotion to read",
+        lambda: lab.promotion(shipped.id + 1),
+        lab.events,
+        who=who,
+    )
+
+
+def _promoted(
+    lab: LabAPI, ref: ModelVersionRef, stage: Stage, actor: str, reason: str, who: str
+) -> Promotion:
+    """Promote ``ref`` to ``stage``, a stage with no gates, and run the clock until it ends."""
+    _refuses(
+        "a promotion with a blank reason",
+        lambda: lab.promote(ref, stage, actor, " "),
+        lab.events,
+        who=who,
+    )
+    started = lab.promote(ref, stage, actor, reason)
+    asked = (started.ref, started.stage, started.actor, started.reason, started.override)
+    if asked != (ref, stage, actor, reason, False) or started.started != lab.now():
+        raise AssertionError(f"{who} does not start a promotion now, as asked")
+    if lab.promotion(started.id) != started:
+        raise AssertionError(f"{who} does not read a promotion back as it started")
+    begin, step = float(lab.now()), 1.0
+    for _ in range(64):  # 1 s doubling: past any promotion's end, well before 2**64 s
+        promotion = lab.promotion(started.id)
+        if promotion.state is not PromotionState.RUNNING:
+            break
+        for other in Stage:  # to any stage: one promotion of a version at a time
+            _refuses(
+                "a second promotion of a version while one runs",
+                lambda other=other: lab.promote(ref, other, actor, reason),
+                lab.events,
+                who=who,
+            )
+        lab.run_until(VirtualTime(begin + step))
+        step *= 2
+    promotion = lab.promotion(started.id)
+    if promotion.state is PromotionState.RUNNING:
+        raise AssertionError(f"{who} never ends a promotion")
+    if promotion.state is not PromotionState.PROMOTED:
+        raise AssertionError(f"{who} refuses a promotion with no gates: {promotion.refusal}")
+    if promotion.ended is None or promotion.ended > lab.now():
+        raise AssertionError(f"{who} ends a promotion after the clock's time")
+    fields = ("id", "ref", "stage", "actor", "reason", "override", "started")
+    if any(getattr(promotion, f) != getattr(started, f) for f in fields):
+        raise AssertionError(f"{who} does not record a promotion as made")
+    # Its version's last change is this move, at its end, on its gates (Promotion's rule).
+    if promotion.gates:
+        raise AssertionError(f"{who} records gates on a stage that has none")
+    return promotion
