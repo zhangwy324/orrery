@@ -66,7 +66,7 @@ def test_a_version_that_is_not_text_is_refused() -> None:
 
 
 @pytest.mark.parametrize("name", ["chat-model", "Llama-3.1-8B", "m", "a_b"])
-def test_a_model_name_is_a_portable_folder_name(name: str) -> None:
+def test_a_model_name_of_ascii_letters_digits_and_separators_is_accepted(name: str) -> None:
     assert ModelName(name) == name
 
 
