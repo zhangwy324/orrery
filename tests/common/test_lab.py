@@ -692,6 +692,17 @@ class _RegistersAFailedRunWithoutData(FakeLab):
         return version
 
 
+class _ForgetsCheckpointsOnFailing(FakeLab):
+    """Drops a job's checkpoints from its events once it fails on its own."""
+
+    def events(self, since: int = 0) -> tuple[LabEvent, ...]:
+        super().events(since)  # its refusals
+        events = super().events()
+        failed = {e.job_id for e in events if isinstance(e, JobFailed) and _own(e)}
+        shown = [e for e in events if not (isinstance(e, JobCheckpointed) and e.job_id in failed)]
+        return _shown(shown, since)
+
+
 class _RestartsFromScratch(FakeLab):
     """Restarts every failed job from no checkpoint."""
 
@@ -1124,6 +1135,7 @@ class _AccountsAJobUnderAnotherRun(FakeLab):
         (_UncountsFailedRuns, "miscounts its failures"),
         (_RefusesFailedRuns, "refuses to register a failed run"),
         (_RegistersAFailedRunWithoutData, "does not register a failed run at its checkpoint"),
+        (_ForgetsCheckpointsOnFailing, "records no checkpoint before a job's failure"),
         (_StartsTheClockLate, "a new lab has a history"),
         (_ListsAnEventBeforeAnyJob, "a new lab has a history"),
         (_QueuesAJobBeforeAnyIsSubmitted, "a new lab has a history"),
@@ -1708,6 +1720,16 @@ class _RegistersOnlyCompletedRuns(FakeLab):
         return super().register(name, run_id, actor, checkpoint=checkpoint, parent=parent)
 
 
+class _LeavesAJobOutOfAccountingByID(FakeLab):
+    """Leaves job 2 out of any accounting asked for by ID that names it."""
+
+    def accounting(self, job_ids: Iterable[JobId] | None = None) -> tuple[JobAccounting, ...]:
+        records = super().accounting(job_ids)
+        if job_ids is None:
+            return records
+        return tuple(r for r in records if r.job_id != _PENDING)
+
+
 class _InventsAParent(FakeLab):
     """Gives a version registered without a parent one."""
 
@@ -1747,6 +1769,7 @@ class _RegistersAsTheLab(FakeLab):
 @pytest.mark.parametrize(
     ("kind", "match"),
     [
+        (_LeavesAJobOutOfAccountingByID, "does not give accounting by job ID"),
         (_InventsAParent, "does not register a version as asked"),
         (_RegistersAsTheLab, "does not register a version as asked"),
         (_DropsTheParent, "register a version with its parent"),

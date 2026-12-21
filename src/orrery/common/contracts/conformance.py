@@ -1743,7 +1743,10 @@ def _check_real_failure(lab: LabAPI, fail: Callable[[LabAPI, RunId], None], who:
         raise AssertionError(f"{who} does not record a real job's own failure as its reason")
     if failed.lost_work.magnitude <= 0:
         raise AssertionError(f"{who} loses no work when a job fails past its checkpoint")
-    last = [e.checkpoint for e in events[:index] if isinstance(e, JobCheckpointed)][-1]
+    saved = [e.checkpoint for e in events[:index] if isinstance(e, JobCheckpointed)]
+    if not saved:
+        raise AssertionError(f"{who} records no checkpoint before a job's failure after one")
+    last = saved[-1]
     after = events[index + 1] if index + 1 < len(events) else None
     if isinstance(after, JobRestarted):
         if after.checkpoint != last:
@@ -1773,6 +1776,8 @@ def _check_register_and_promote(
 ) -> None:
     """Register the Real job's run and promote it, on a lab whose stages have no gates."""
     runs = {r.job_id: r.run_id for r in lab.accounting([real, modeled, cancelled])}
+    if set(runs) != {real, modeled, cancelled}:
+        raise AssertionError(f"{who} does not give accounting by job ID")
     log = _event_log(lab, who)
     ended = _end_of(log, real, f"{who} does not end a completed training job")
     if ended.checkpoint is None:
