@@ -589,15 +589,17 @@ def tiny_dense_eval_job() -> EvalJob:
         model=trained.model,
         tokenizer=trained.tokenizer,
         checkpoint=CheckpointRef(run_id=trained.run_id, step=trained.steps),
+        plan=trained.plan,
         suite="proxy-basics",
-        tasks=("heldout/loss", "synthetic/copy"),
+        tasks=("heldout/loss", "synthetic/copy-loss"),
+        datasets=(trained.dataset,),
         steps=4,
         seed=1234,
     )
 
 
 def tiny_dense_eval_result() -> EvalResult:
-    """The tiny dense eval's result: illustrative Measured scores, a loss and an accuracy."""
+    """A result of the tiny dense eval: illustrative Measured losses, not the fake's output."""
     job = tiny_dense_eval_job()
     return EvalResult(
         run_id=job.run_id,
@@ -606,9 +608,10 @@ def tiny_dense_eval_result() -> EvalResult:
         scores=FrozenMap(
             {
                 "heldout/loss": Value(magnitude=3.4, unit=Unit.ONE, provenance=Provenance.MEASURED),
-                "synthetic/copy": Value(
-                    magnitude=0.62, unit=Unit.ONE, provenance=Provenance.MEASURED
+                "synthetic/copy-loss": Value(
+                    magnitude=1.9, unit=Unit.ONE, provenance=Provenance.MEASURED
                 ),
             }
         ),
+        data=(fineweb_edu_data_record(),),
     )

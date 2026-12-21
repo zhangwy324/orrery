@@ -13,11 +13,13 @@ from typing import ClassVar, overload
 from orrery.common.contracts.execution import (
     CheckpointRef,
     DataRecord,
+    DatasetSource,
     EvalJob,
     EvalResult,
     StepReport,
     TrainingJob,
 )
+from orrery.common.contracts.workload import HfModelId
 from orrery.common.core import Contract, Derivation, FrozenMap, LabDir, Provenance, Rng, Unit, Value
 
 FAKE_TOKENS_PER_S = 50_000.0
@@ -35,21 +37,28 @@ class _FakeState(Contract):
     job: TrainingJob
 
 
-def _curve(seed: int, step: int, stream: str) -> Value:
+def _curve(seed: int, step: int, stream: str, formula: str) -> Value:
     noise = Rng(seed).stream(stream).random() * 2 - 1
     return Value(
         magnitude=(2.0 + 6.0 * max(step, 1) ** -0.3) * (1 + 0.02 * noise),
         unit=Unit.ONE,
         provenance=Provenance.MEASURED,
-        derivation=Derivation(
-            formula="fake: (2 + 6 * max(step, 1)^-0.3) * (1 + 0.02 * noise), noise seeded",
-            source="FakeRunner",
-        ),
+        derivation=Derivation(formula=formula, source="FakeRunner"),
     )
 
 
 def _loss(seed: int, step: int) -> Value:
-    return _curve(seed, step, f"fake-runner/loss/{step}")
+    return _curve(
+        seed,
+        step,
+        f"fake-runner/loss/{step}",
+        "fake: (2 + 6 * step^-0.3) * (1 + 0.02 * noise), noise seeded per step",
+    )
+
+
+def _unknown_licence(source: DatasetSource, tokenizer: HfModelId) -> DataRecord:
+    # The fake reads no data, so it cannot know the licence: SPDX's NOASSERTION.
+    return DataRecord(source=source, licence="NOASSERTION", tokenizer=tokenizer)
 
 
 def _check_steps(n: int, done: int, total: int) -> None:
@@ -94,10 +103,7 @@ class FakeTrainingHandle:
 
     @property
     def data_record(self) -> DataRecord:
-        # The fake reads no data, so it cannot know the licence: SPDX's NOASSERTION.
-        return DataRecord(
-            source=self._job.dataset, licence="NOASSERTION", tokenizer=self._job.tokenizer
-        )
+        return _unknown_licence(self._job.dataset, self._job.tokenizer)
 
     def _check_alive(self) -> None:
         if not self._alive:
@@ -177,9 +183,18 @@ class FakeEvalHandle:
             suite=self._job.suite,
             scores=FrozenMap(
                 {
-                    task: _curve(self._job.seed, at, f"fake-runner/eval/{task}/{at}")
+                    task: _curve(
+                        self._job.seed,
+                        at,
+                        f"fake-runner/eval/{task}/{at}",
+                        "fake: a loss, (2 + 6 * max(checkpoint step, 1)^-0.3) * (1 + 0.02 * noise),"
+                        " noise seeded per task and step",
+                    )
                     for task in self._job.tasks
                 }
+            ),
+            data=tuple(
+                _unknown_licence(source, self._job.tokenizer) for source in self._job.datasets
             ),
         )
 

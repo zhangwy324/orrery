@@ -243,9 +243,10 @@ def test_an_eval_evaluates_another_runs_checkpoint() -> None:
 def test_an_eval_names_each_task_once_and_at_least_one() -> None:
     with pytest.raises(ValidationError, match="names a task twice"):
         _eval(tasks=("heldout/loss", "heldout/loss"))
-    for tasks in ((), (" ",)):
-        with pytest.raises(ValidationError):
-            _eval(tasks=tasks)
+    with pytest.raises(ValidationError, match="at least 1 item"):
+        _eval(tasks=())
+    with pytest.raises(ValidationError, match="only whitespace"):
+        _eval(tasks=(" ",))
 
 
 @pytest.mark.parametrize("steps", [0, True, 1.0])
@@ -281,6 +282,30 @@ def test_the_fake_eval_scores_depend_on_the_checkpoint_step(tmp_path: Path) -> N
         return handle.result().scores
 
     first, last = scores(early), scores(end)
-    assert first.keys() == last.keys() == {"heldout/loss", "synthetic/copy"}
+    assert first.keys() == last.keys() == {"heldout/loss", "synthetic/copy-loss"}
     assert last["heldout/loss"].magnitude < first["heldout/loss"].magnitude
     assert scores(end) == last
+
+
+def test_an_eval_runs_on_one_device_and_records_its_datasets() -> None:
+    plan = ParallelPlan(
+        micro_batch_size=8, global_batch_size=32, seq_length=512, data_parallel_size=2
+    )
+    with pytest.raises(ValidationError, match="one device, not 2"):
+        _eval(plan=plan)
+    assert _eval(datasets=()).datasets == ()  # tasks generating their own data
+    record = fixtures.tiny_dense_eval_result().data[0]
+    assert record == fixtures.fineweb_edu_data_record()
+
+
+def test_the_fake_eval_records_each_dataset_in_order(tmp_path: Path) -> None:
+    runner = FakeRunner(LabDir(tmp_path))
+    trained = runner.launch(fixtures.tiny_dense_training_job())
+    trained.step(10)
+    trained.save()
+    trained.kill()
+    other = DatasetSource(dataset=HfDatasetId("openai/gsm8k"), subset="main", split="test")
+    sources = (other, fixtures.fineweb_edu_source())
+    handle = runner.launch(_eval(datasets=sources))
+    handle.step(4)
+    assert tuple(r.source for r in handle.result().data) == sources

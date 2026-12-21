@@ -127,8 +127,11 @@ class EvalJob(Contract):
 
     ``run_id`` is the eval's own run, which its outputs go under; ``checkpoint`` is a training
     run's, so of another run. ``model`` and ``tokenizer`` are those the checkpoint was trained
-    with. The eval runs ``steps`` batches over its ``tasks``, named once each, from ``seed``;
-    gates compare its result with their thresholds (FR-MR-3, T11-D10).
+    with. ``plan`` sizes the host's one device as a training job's does (T1-D7): each step is
+    one batch of its global batch size, at its sequence length and precision. The eval runs
+    ``steps`` batches over its ``tasks``, named once each, reading ``datasets`` (none for
+    tasks that generate their own data), from ``seed``; gates compare its result with their
+    thresholds (FR-MR-3, T11-D10).
     """
 
     __hash__: ClassVar[None]  # for pyright: a model's config is a JSON payload (T21-D3)
@@ -138,13 +141,17 @@ class EvalJob(Contract):
     model: ModelSpec
     tokenizer: HfModelId
     checkpoint: CheckpointRef
+    plan: ParallelPlan
     suite: NonBlank
     tasks: tuple[NonBlank, ...] = Field(min_length=1)
+    datasets: tuple[DatasetSource, ...] = ()
     steps: int = Field(ge=1)
     seed: int
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
+        if self.plan.world_size != 1:
+            raise ValueError(f"a real job runs on one device, not {self.plan.world_size}")
         if self.checkpoint.run_id == self.run_id:
             raise ValueError(f"an eval run {self.run_id} evaluates another run's checkpoint")
         if len(set(self.tasks)) != len(self.tasks):
@@ -184,7 +191,8 @@ class StepReport(Contract):
 class EvalResult(Contract):
     """An eval's scores (GAP-2): its run, the checkpoint evaluated, the suite, a score per task.
 
-    Every score is a Measured Value at proxy scale. Whether higher is better is the gate's to
+    ``data`` records each dataset the eval read, in its job's order (FR-DP-1). Every score is
+    a Measured Value at proxy scale. Whether higher is better is the gate's to
     say, not the result's (T11-D10). Box 3 produces it; box 4's gates and box 5 read it.
     """
 
@@ -192,6 +200,7 @@ class EvalResult(Contract):
     checkpoint: CheckpointRef
     suite: NonBlank
     scores: FrozenMap[Value]
+    data: tuple[DataRecord, ...] = ()
 
     @field_validator("scores")
     @classmethod
@@ -290,7 +299,8 @@ class EvalHandle(Protocol):
         ...
 
     def result(self) -> EvalResult:
-        """The eval's result: a score for each of the job's tasks, under the task's name.
+        """The eval's result: a score for each of the job's tasks, under the task's name, and a
+        record of each of its datasets, in order, with the job's tokenizer.
 
         Refused until every step is done.
         """
