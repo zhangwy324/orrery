@@ -294,8 +294,8 @@ def test_an_eval_runs_on_one_device_and_records_its_datasets() -> None:
     with pytest.raises(ValidationError, match="one device, not 2"):
         _eval(plan=plan)
     assert _eval(datasets=()).datasets == ()  # tasks generating their own data
-    record = fixtures.tiny_dense_eval_result().data[0]
-    assert record == fixtures.fineweb_edu_data_record()
+    records = fixtures.tiny_dense_eval_result().data
+    assert [r.source for r in records] == list(fixtures.tiny_dense_eval_job().datasets)
 
 
 def test_the_fake_eval_records_each_dataset_in_order(tmp_path: Path) -> None:

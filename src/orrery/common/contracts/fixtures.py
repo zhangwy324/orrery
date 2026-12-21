@@ -5,8 +5,8 @@ published hardware numbers cite their source, and the rest are labelled illustra
 hardware numbers are Assumed Values, and so is the calibration. The cost outputs are the
 fake performance model's (``FakePerformanceModel``) on the preset, so they are Modeled.
 The metric samples are illustrative, one of each provenance a serving metric carries.
-The real jobs and the eval result are illustrative; FineWeb-Edu's id and licence are as
-published on the Hugging Face Hub.
+The real jobs and the eval result are illustrative; the datasets' ids and licences are as
+published on the Hugging Face Hub (FineWeb-Edu ODC-By 1.0, WikiText CC BY-SA 3.0).
 """
 
 from orrery.common.contracts.cost import (
@@ -581,6 +581,13 @@ def tiny_dense_training_job() -> TrainingJob:
     )
 
 
+def wikitext_source() -> DatasetSource:
+    """WikiText-103's test split on the Hugging Face Hub: held-out text for an eval."""
+    return DatasetSource(
+        dataset=HfDatasetId("Salesforce/wikitext"), subset="wikitext-103-raw-v1", split="test"
+    )
+
+
 def tiny_dense_eval_job() -> EvalJob:
     """An eval, run 3, of the tiny dense training job's last checkpoint: illustrative tasks."""
     trained = tiny_dense_training_job()
@@ -592,7 +599,7 @@ def tiny_dense_eval_job() -> EvalJob:
         plan=trained.plan,
         suite="proxy-basics",
         tasks=("heldout/loss", "synthetic/copy-loss"),
-        datasets=(trained.dataset,),
+        datasets=(wikitext_source(), trained.dataset),
         steps=4,
         seed=1234,
     )
@@ -613,5 +620,12 @@ def tiny_dense_eval_result() -> EvalResult:
                 ),
             }
         ),
-        data=(fineweb_edu_data_record(),),
+        data=(
+            DataRecord(
+                source=wikitext_source(),
+                licence="CC-BY-SA-3.0",
+                tokenizer=job.tokenizer,
+            ),
+            fineweb_edu_data_record(),
+        ),
     )
