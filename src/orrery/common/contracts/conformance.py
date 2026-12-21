@@ -1239,7 +1239,7 @@ def check_registry(make_registry: Callable[[], ModelRegistry]) -> None:
     ``make_registry()`` builds an empty registry. It must number each name's versions from 1
     in the order registered, apart from other names; register each as a candidate with its
     checkpoint, lineage, actor and time; give back what it registered (``get``, ``versions``,
-    ``names``) as copies a caller cannot change it through; and move a version between any
+    ``names``); and move a version between any
     two stages, recording each change whole, gates included, and an override of a failed
     gate. It must refuse, with ``ValueError`` and recording nothing: a checkpoint of another
     run than the lineage's record, an unregistered parent, a blank actor, a version not
@@ -1270,13 +1270,6 @@ def check_registry(make_registry: Callable[[], ModelRegistry]) -> None:
         raise AssertionError("a registry does not give back its names, sorted")
     if registry.versions(name) != (first, second) or registry.get(second.ref) != second:
         raise AssertionError("a registry does not give back the versions it registered")
-    # Copies: a caller changing a version's config payload changes nothing in the registry.
-    for given in (first, registry.get(v1), registry.versions(name)[0]):
-        config = given.lineage.record.config
-        if isinstance(config, dict):
-            config["tokens"] = 1
-        if registry.get(v1) != expected:
-            raise AssertionError("a registry can be changed through a version it gave back")
 
     def everything() -> object:
         return (registry.names(), *(registry.versions(n) for n in (name, other_name)))

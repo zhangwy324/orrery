@@ -4,6 +4,7 @@ from pydantic import ValidationError
 from orrery.common import (
     BatchState,
     FakePerformanceModel,
+    FrozenMap,
     HuggingFaceModel,
     PeakCompute,
     Precision,
@@ -15,6 +16,7 @@ from orrery.common import (
     Value,
     check_round_trip,
     fixtures,
+    freeze_json,
 )
 
 _FAKE = FakePerformanceModel()
@@ -303,8 +305,8 @@ def test_layouts_that_cannot_run_are_refused() -> None:
 def test_weights_must_fit_the_memory_left_after_the_runtimes_reserve() -> None:
     preset = fixtures.large_dense_preset()
     config = preset.model.config
-    assert isinstance(config, dict)
-    deeper = HuggingFaceModel(config={**config, "num_hidden_layers": 95})
+    assert isinstance(config, FrozenMap)
+    deeper = HuggingFaceModel(config=freeze_json({**config, "num_hidden_layers": 95}))
     one_fp8 = ServingLayout(weight_precision=Precision.FP8)
     args = (fixtures.decode_batch_state(), one_fp8, preset.cluster, fixtures.h100_calibration())
     _FAKE.serving_iteration(preset.model, *args)  # 65.7 GiB of FP8 weights fit

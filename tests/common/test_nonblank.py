@@ -11,6 +11,7 @@ from orrery.common import (
     Contract,
     DatasetSource,
     Derivation,
+    FrozenJson,
     FrozenMap,
     KnobRole,
     NonBlank,
@@ -150,7 +151,7 @@ def _strings(annotation: object) -> set[str]:
         return {"NonBlank"}
     if annotation is str:
         return {"str"}
-    if annotation is JsonValue:  # a JSON payload, stored as given
+    if annotation == FrozenJson:  # a JSON payload: its strings are data, not names
         return set()
     if isinstance(annotation, typing.TypeAliasType | typing_extensions.TypeAliasType):
         return _strings(annotation.__value__)

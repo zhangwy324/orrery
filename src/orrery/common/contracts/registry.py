@@ -13,7 +13,7 @@ Every refusal by a registry is a ``ValueError`` that changes nothing.
 import math
 import re
 from enum import StrEnum
-from typing import Any, ClassVar, Protocol, Self
+from typing import Any, Protocol, Self
 
 from pydantic import Field, GetCoreSchemaHandler, field_validator, model_validator
 from pydantic_core import CoreSchema, core_schema
@@ -162,8 +162,6 @@ class Lineage(Contract):
     request). ``parent`` is the version it was trained from, if any.
     """
 
-    __hash__: ClassVar[None] = None  # a run record is unhashable
-
     model: ModelSpec
     data: tuple[DataRecord, ...]
     record: RunRecord
@@ -178,8 +176,6 @@ class ModelVersion(Contract):
     earlier than it. ``stage`` follows from the history. Gates evaluate this version's
     checkpoint. Box 5 produces it; boxes 4 and 6 read it (T2-D10).
     """
-
-    __hash__: ClassVar[None] = None  # its lineage holds a run record
 
     name: ModelName
     version: int = Field(ge=1)
@@ -231,7 +227,7 @@ class ModelVersion(Contract):
 class ModelRegistry(Protocol):
     """Where model versions are kept: box 5 provides it, ``InMemoryRegistry`` is the fake.
 
-    Versions come back as copies: changing what a caller got back changes nothing here.
+    Versions are frozen contracts, so a caller cannot change one it got back (T32-D6).
     Every refusal raises ``ValueError`` and records nothing. Checked by ``check_registry``.
     """
 

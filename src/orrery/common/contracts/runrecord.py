@@ -3,13 +3,13 @@
 import importlib.metadata
 import platform
 import re
-from typing import ClassVar, Self
+from typing import Self, cast
 
 from pydantic import BaseModel, JsonValue
 
 from orrery.common.contracts.host import HostProfile
 from orrery.common.contracts.request import ResolvedJob
-from orrery.common.core import Contract, FrozenMap, RunId
+from orrery.common.core import Contract, FrozenJson, FrozenMap, RunId
 
 
 class SoftwareVersions(Contract):
@@ -52,20 +52,15 @@ class RunRecord(Contract):
 
     ``seed`` is the root seed of the run's ``Rng``. ``config`` is the full config the run
     was given, the host profile the host it ran on, and the resolved request the job it
-    ran (T12-D9). A record is not hashable, even when its payloads are. The
-    same inputs serialize to the same bytes; mappings keep the order they were given in.
+    ran (T12-D9). A record cannot change and hashes. The config is frozen JSON with its
+    keys sorted, so the same inputs serialize to the same bytes whatever order the config's
+    keys were given in (T32-D1).
     """
-
-    # A JSON payload, stored as given.
-    mutable_fields: ClassVar[frozenset[str]] = frozenset({"config"})
-    # Unhashable even when its config happens to hash (a scalar), so a record
-    # never works in a set only by chance; the annotation tells pyright (T21-D3).
-    __hash__: ClassVar[None] = None
 
     run_id: RunId
     seed: int
     versions: SoftwareVersions
-    config: JsonValue
+    config: FrozenJson
     host_profile: HostProfile | None = None
     resolved_request: ResolvedJob | None = None
 
@@ -74,7 +69,7 @@ class RunRecord(Contract):
         cls,
         run_id: RunId,
         seed: int,
-        config: BaseModel | JsonValue,
+        config: BaseModel | JsonValue | FrozenJson,
         *,
         host_profile: HostProfile | None = None,
         resolved_request: ResolvedJob | None = None,
@@ -87,11 +82,11 @@ class RunRecord(Contract):
             run_id=run_id,
             seed=seed,
             versions=SoftwareVersions.capture(),
-            config=_as_json(config),
+            config=cast("FrozenJson", _as_json(config)),  # the field parses it
             host_profile=host_profile,
             resolved_request=resolved_request,
         )
 
 
-def _as_json(value: BaseModel | JsonValue) -> JsonValue:
+def _as_json(value: BaseModel | JsonValue | FrozenJson) -> JsonValue | FrozenJson:
     return value.model_dump(mode="json") if isinstance(value, BaseModel) else value

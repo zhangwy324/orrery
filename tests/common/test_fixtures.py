@@ -2,11 +2,13 @@ from collections.abc import Callable
 from typing import cast
 
 import pytest
-from pydantic import BaseModel, JsonValue
+from pydantic import BaseModel
 
 from orrery.common import (
     ClusterSpec,
     Contract,
+    FrozenJson,
+    FrozenMap,
     HuggingFaceModel,
     Precision,
     Provenance,
@@ -64,8 +66,8 @@ def test_each_call_returns_a_fresh_equal_fixture(make: Callable[[], Contract]) -
     assert a is not b
 
 
-def _config(model: HuggingFaceModel) -> dict[str, JsonValue]:
-    assert isinstance(model.config, dict)
+def _config(model: HuggingFaceModel) -> FrozenMap[FrozenJson]:
+    assert isinstance(model.config, FrozenMap)
     return model.config
 
 

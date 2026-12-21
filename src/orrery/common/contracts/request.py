@@ -18,7 +18,7 @@ duration to fill (PRD §4.7).
 
 import math
 from enum import StrEnum
-from typing import Annotated, ClassVar, Literal, Protocol, Self
+from typing import Annotated, Literal, Protocol, Self
 
 from pydantic import Field, model_validator
 
@@ -112,8 +112,6 @@ class TrainingTargetRequest(Contract):
     virtual time limit (``--time``).
     """
 
-    __hash__: ClassVar[None]  # for pyright: a model's config is a JSON payload (T21-D3)
-
     preset: NonBlank | None = None
     model: ModelSpec | None = None
     cluster: ClusterSpec | None = None
@@ -150,8 +148,6 @@ class TrainingProxyRequest(Contract):
     ``time_budget`` is the most host time the proxy may take: a limit, not a duration to
     fill (PRD §4.7). Training tokens are given as a count or per parameter, not both.
     """
-
-    __hash__: ClassVar[None]  # for pyright: a model's config is a JSON payload (T21-D3)
 
     model: ModelSpec | None = None
     plan: ParallelPlan | None = None
@@ -190,8 +186,6 @@ class TrainingJobRequest(Contract):
     has no proxy, sets nothing on the proxy.
     """
 
-    __hash__: ClassVar[None]  # for pyright: a model's config is a JSON payload (T21-D3)
-
     kind: Literal["training"] = "training"
     target: TrainingTargetRequest = Field(default_factory=TrainingTargetRequest)
     proxy: TrainingProxyRequest = Field(default_factory=TrainingProxyRequest)
@@ -213,8 +207,6 @@ class EvalJobRequest(Contract):
     resolver fills in. An eval runs for real, on the host's one device, so it has no
     fidelity to choose.
     """
-
-    __hash__: ClassVar[None]  # for pyright: a model's config is a JSON payload (T21-D3)
 
     kind: Literal["eval"] = "eval"
     checkpoint: CheckpointRef
@@ -244,8 +236,6 @@ class ServingJobRequest(Contract):
     checkpoint's model's context resolves to no ``ServingJob``, so the resolver gives it
     ``Infeasible`` (T12-D23). Serving fleets and their traffic are box 4's.
     """
-
-    __hash__: ClassVar[None]  # for pyright: a model's config is a JSON payload (T21-D3)
 
     kind: Literal["serving"] = "serving"
     checkpoint: CheckpointRef
@@ -298,8 +288,6 @@ class Resources(Contract):
 
 class TrainingTarget(Contract):
     """The target of a resolved training job: what box 2 prices at full scale (T12-D3)."""
-
-    __hash__: ClassVar[None]  # for pyright: a model's config is a JSON payload (T21-D3)
 
     model: ModelSpec
     cluster: ClusterSpec
@@ -464,8 +452,6 @@ class ResolvedTrainingJob(Contract):
     lists each rule relaxed. ``target_estimate`` and ``proxy_estimate`` are box 2's
     predictions; the proxy's runs the proxy job's steps within ``time_budget``.
     """
-
-    __hash__: ClassVar[None]  # for pyright: a model's config is a JSON payload (T21-D3)
 
     kind: Literal["training"] = "training"
     request: TrainingJobRequest
@@ -654,8 +640,6 @@ class ResolvedEvalJob(Contract):
     that set the derived ones (its model and tokenizer, from the checkpoint's run).
     """
 
-    __hash__: ClassVar[None]  # for pyright: a model's config is a JSON payload (T21-D3)
-
     kind: Literal["eval"] = "eval"
     request: EvalJobRequest
     proxy: EvalJob
@@ -678,8 +662,6 @@ class ResolvedServingJob(Contract):
     As a resolved eval: no target, ``origins`` over the job's fields but its kind and run
     ID, and ``proxy_plan`` for the derived ones.
     """
-
-    __hash__: ClassVar[None]  # for pyright: a model's config is a JSON payload (T21-D3)
 
     kind: Literal["serving"] = "serving"
     request: ServingJobRequest
@@ -708,8 +690,6 @@ class Infeasible(Contract):
 
     ``nearest`` differs from ``request``; resolving it gives a ``ResolvedJob``.
     """
-
-    __hash__: ClassVar[None]  # for pyright: a model's config is a JSON payload (T21-D3)
 
     request: JobRequest
     reason: NonBlank

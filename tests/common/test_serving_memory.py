@@ -6,6 +6,7 @@ from pydantic import ValidationError
 
 from orrery.common import (
     FakePerformanceModel,
+    FrozenMap,
     HuggingFaceModel,
     Precision,
     Provenance,
@@ -15,6 +16,7 @@ from orrery.common import (
     Value,
     check_round_trip,
     fixtures,
+    freeze_json,
 )
 
 _FAKE = FakePerformanceModel()
@@ -157,10 +159,10 @@ def test_serving_memory_is_exact_and_derived_from_its_parts() -> None:
 def test_weights_beyond_the_usable_memory_are_refused() -> None:
     preset = fixtures.large_dense_preset()
     config = preset.model.config
-    assert isinstance(config, dict)
+    assert isinstance(config, FrozenMap)
     one_fp8: dict[str, Any] = {"tensor_parallel_size": 1, "weight_precision": Precision.FP8}
     assert _tokens(_held(**one_fp8)) > 0  # 65.7 GiB of FP8 weights fit, with room
-    deeper = HuggingFaceModel(config={**config, "num_hidden_layers": 95})
+    deeper = HuggingFaceModel(config=freeze_json({**config, "num_hidden_layers": 95}))
     with pytest.raises(ValueError, match=r"77\.7 GiB an accelerator, more than H100-SXM5's"):
         _held(deeper, **one_fp8)
 
@@ -213,7 +215,9 @@ def test_weights_and_kv_cache_take_their_precisions_bytes(
 
 def test_a_mixture_of_two_experts_may_be_split_by_expert_parallelism() -> None:
     config = fixtures.moe_model().config
-    assert isinstance(config, dict)
-    two = HuggingFaceModel(config={**config, "num_local_experts": 2, "num_experts_per_tok": 1})
+    assert isinstance(config, FrozenMap)
+    two = HuggingFaceModel(
+        config=freeze_json({**config, "num_local_experts": 2, "num_experts_per_tok": 1})
+    )
     split = _held(two, tensor_parallel_size=8, expert_parallel_size=2)
     assert split.weights == _held(two, tensor_parallel_size=8).weights

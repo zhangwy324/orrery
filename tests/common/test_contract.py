@@ -4,7 +4,7 @@ import json
 import math
 from collections.abc import Iterable, Mapping, MutableSequence, Sequence
 from enum import StrEnum
-from typing import Annotated, Any, ClassVar, NewType
+from typing import Annotated, Any, NewType
 
 import pytest
 import typing_extensions
@@ -13,11 +13,14 @@ from pydantic import BaseModel, JsonValue, ValidationError
 from orrery.common import (
     Contract,
     Derivation,
+    FrozenJson,
     FrozenMap,
     Provenance,
     Unit,
     Value,
     escape_json_line_breaks,
+    freeze_json,
+    thaw_json,
 )
 
 
@@ -217,27 +220,21 @@ def test_from_json_data_parses_decoded_json_strictly() -> None:
 
 
 class _Bag(Contract):
-    mutable_fields: ClassVar[frozenset[str]] = frozenset({"counts"})  # a test payload
-    __hash__: ClassVar[None]
-
-    counts: dict[str, int] = {}  # noqa: RUF012  (a test contract; copied by pydantic)
+    counts: FrozenJson = None
     sizes: tuple[int, ...] = ()
 
 
-class _Counted(Contract):
-    mutable_fields: ClassVar[frozenset[str]] = frozenset({"counts"})  # hashed below
-
-    counts: dict[str, int]
-
-    def __hash__(self) -> int:
-        return hash(tuple(self.counts.items()))
-
-
-@pytest.mark.parametrize("data", [{"counts": {1: 2}}, {"counts": {None: 2}}, {"sizes": (1, 2)}])
+@pytest.mark.parametrize("data", [{"counts": {1: 2}}, {"counts": {None: 2}}, {"sizes": {1, 2}}])
 def test_from_json_data_rejects_data_that_is_not_json(data: object) -> None:
-    # json.dumps would quietly turn these into {"1": 2}, {"null": 2} and [1, 2].
+    # json.dumps would quietly turn these into {"1": 2}, {"null": 2}, or fail with TypeError.
     with pytest.raises(ValidationError):
         _Bag.from_json_data(data)  # pyright: ignore[reportArgumentType]
+
+
+def test_from_json_data_reads_a_payload_in_its_frozen_form() -> None:
+    frozen = freeze_json({"counts": {"a": [1, 2]}, "sizes": [3]})
+    assert _Bag.from_json_data(frozen) == _Bag.from_json_data(thaw_json(frozen))
+    assert _Bag.from_json_data(frozen).sizes == (3,)
 
 
 class _Flag(enum.Flag):  # its members are iterable, but immutable
@@ -304,7 +301,8 @@ def test_a_contract_with_a_mutable_field_type_is_refused_when_defined(annotation
         Layer,
         _Tree,
         _Flag,
-        _Counted,  # a contract with mutable_fields: its exception carries over
+        FrozenJson,
+        _Bag,  # a contract holding a JSON payload
         FrozenMap[int],
         FrozenMap[tuple[Layer, ...]],
         tuple[Annotated[int, list], ...],  # pydantic strips a top-level Annotated
@@ -315,88 +313,10 @@ def test_a_contract_with_immutable_field_types_is_accepted(annotation: Any) -> N
     _define(annotation)
 
 
-def test_mutable_fields_lets_a_named_field_hold_a_mapping() -> None:
-    probe = _define(dict[str, int], mutable_fields=frozenset({"x"}), __hash__=None)
-    assert probe.model_validate_json('{"x": {"a": 1}}').model_dump() == {"x": {"a": 1}}
-
-
-def test_mutable_fields_must_name_fields_of_the_contract() -> None:
-    with pytest.raises(TypeError, match=r"mutable_fields names no field: \['y'\]"):
-        _define(int, mutable_fields=frozenset({"y"}))
-
-
-def test_a_subclass_keeps_its_parents_mutable_fields() -> None:
-    class Child(_Bag):
-        __hash__: ClassVar[None]
-
-        label: str = ""
-
-    assert Child(counts={"a": 1}).counts == {"a": 1}
-
-
-def test_a_contract_with_mutable_fields_must_declare_its_hash() -> None:
-    with pytest.raises(TypeError, match=r"Probe has mutable_fields but no __hash__"):
-        _define(dict[str, int], mutable_fields=frozenset({"x"}))
-
-
-def test_a_subclass_must_declare_its_hash_again() -> None:
-    # Pyright reads only the class's own declaration, so _Bag's does not carry over.
-    with pytest.raises(TypeError, match=r"Child has mutable_fields but no __hash__"):
-
-        class Child(_Bag):  # pyright: ignore[reportUnusedClass]
-            label: str = ""
-
-
-class _Generic[T](Contract):
-    mutable_fields: ClassVar[frozenset[str]] = frozenset({"counts"})  # a test payload
-    __hash__: ClassVar[None]
-
-    counts: dict[str, T]
-
-
-@pytest.mark.parametrize("annotation", [_Bag, tuple[_Bag | None, ...], _Generic[int]])
-def test_a_contract_holding_an_unhashable_contract_must_declare_its_hash(
-    annotation: Any,
-) -> None:
-    with pytest.raises(TypeError, match=r"Probe holds the unhashable .* but no __hash__"):
-        _define(annotation)
-
-
-def test_a_contract_holding_a_contract_that_hashes_itself_need_not_declare() -> None:
-    _define(_Counted | int)
-
-
-def test_a_contract_holding_an_unhashable_contract_may_declare_its_hash() -> None:
-    probe = _define(_Bag, __hash__=None)
-    with pytest.raises(TypeError, match="unhashable"):
-        hash(probe.model_validate({"x": _Bag()}))
-
-
-def test_a_parametrised_generic_contract_shares_its_classs_hash_declaration() -> None:
-    assert _Generic[int](counts={"a": 1}).counts == {"a": 1}
-
-
-def test_a_contract_with_mutable_fields_may_drop_its_hash() -> None:
-    probe = _define(dict[str, int], mutable_fields=frozenset({"x"}), __hash__=None)
-    with pytest.raises(TypeError, match="unhashable"):
-        hash(probe.model_validate({"x": {}}))
-
-
-def test_a_contract_with_mutable_fields_may_define_its_hash() -> None:
-    assert hash(_Counted(counts={"a": 1})) == hash(_Counted(counts={"a": 1}))
-
-
-def test_a_subclass_may_inherit_a_hash_a_class_defined() -> None:
-    class Child(_Counted):
-        label: str = ""
-
-    assert hash(Child(counts={"a": 1})) == hash(Child(counts={"a": 1}))
-
-
-def test_a_subclass_cannot_add_a_mutable_field_unlisted() -> None:
+def test_a_subclass_cannot_add_a_mutable_field() -> None:
     with pytest.raises(TypeError, match=r"Child\.extra has the mutable type"):
 
-        class Child(_Bag):  # pyright: ignore[reportUnusedClass]
+        class Child(Layer):  # pyright: ignore[reportUnusedClass]
             extra: list[int] = []  # noqa: RUF012
 
 
@@ -406,8 +326,3 @@ def test_a_forward_reference_is_checked_once_it_resolves() -> None:
 
     with pytest.raises(TypeError, match=r"Later\.x has the mutable type"):
         Later.model_rebuild(_types_namespace={"Pending": list[int]})
-
-
-def test_mutable_fields_must_be_a_frozenset() -> None:
-    with pytest.raises(TypeError, match="must be a frozenset"):
-        _define(dict[str, int], mutable_fields={"x"})
