@@ -21,6 +21,9 @@ from orrery.common.contracts.execution import (
     CheckpointRef,
     DataRecord,
     DatasetSource,
+    EvalHandle,
+    EvalJob,
+    EvalResult,
     Hyperparameters,
     LrSchedule,
     RealJob,
@@ -30,7 +33,7 @@ from orrery.common.contracts.execution import (
     TrainingJob,
 )
 from orrery.common.contracts.fake import FakePerformanceModel
-from orrery.common.contracts.fake_execution import FakeRunner, FakeTrainingHandle
+from orrery.common.contracts.fake_execution import FakeEvalHandle, FakeRunner, FakeTrainingHandle
 from orrery.common.contracts.fake_observability import (
     InMemoryMetricSink,
     InMemoryTrackedRun,
@@ -100,9 +103,13 @@ __all__ = [
     "DatasetSource",
     "EfficiencyCurve",
     "EfficiencyPoint",
+    "EvalHandle",
+    "EvalJob",
+    "EvalResult",
     "FactoryModel",
     "FactoryRef",
     "FailureSpec",
+    "FakeEvalHandle",
     "FakePerformanceModel",
     "FakeRunner",
     "FakeTrainingHandle",

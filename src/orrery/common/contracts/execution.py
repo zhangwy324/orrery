@@ -10,12 +10,15 @@ the run's ID in the lab directory (T11-D6); ``kill`` is abrupt, and ``relaunch``
 from a checkpoint (T11-D7). After a relaunch box 4 logs only steps past the latest it
 logged, so a tracked run keeps one curve (T11-D8).
 
+An ``EvalJob`` evaluates a saved checkpoint the same way, batch by batch, and its handle
+gives an ``EvalResult`` once done (T11-D10, GAP-2).
+
 Every refusal by a handle or a runner is a ``ValueError`` that changes nothing.
 """
 
 from enum import StrEnum
 from pathlib import Path
-from typing import ClassVar, Literal, Protocol, Self
+from typing import Annotated, ClassVar, Literal, Protocol, Self, overload
 
 from pydantic import Field, field_validator, model_validator
 
@@ -104,10 +107,6 @@ class TrainingJob(Contract):
         return self
 
 
-RealJob = TrainingJob
-"""The proxy side of a resolved job (T11-D1); eval and serving jobs join it by ``kind``."""
-
-
 class CheckpointRef(Contract):
     """A saved checkpoint: the run it belongs to and the steps done when it was saved.
 
@@ -123,6 +122,49 @@ class CheckpointRef(Contract):
         return lab.run(self.run_id).checkpoints / f"step-{self.step}"
 
 
+class EvalJob(Contract):
+    """An eval of a saved checkpoint (FR-EV-1): its own run, the weights, the suite and tasks.
+
+    ``run_id`` is the eval's own run, which its outputs go under; ``checkpoint`` is a training
+    run's, so of another run. ``model`` and ``tokenizer`` are those the checkpoint was trained
+    with. The eval runs ``steps`` batches over its ``tasks``, named once each, from ``seed``;
+    gates compare its result with their thresholds (FR-MR-3, T11-D10).
+    """
+
+    __hash__: ClassVar[None]  # for pyright: a model's config is a JSON payload (T21-D3)
+
+    kind: Literal["eval"] = "eval"
+    run_id: RunId
+    model: ModelSpec
+    tokenizer: HfModelId
+    checkpoint: CheckpointRef
+    suite: NonBlank
+    tasks: tuple[NonBlank, ...] = Field(min_length=1)
+    steps: int = Field(ge=1)
+    seed: int
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        if self.checkpoint.run_id == self.run_id:
+            raise ValueError(f"an eval run {self.run_id} evaluates another run's checkpoint")
+        if len(set(self.tasks)) != len(self.tasks):
+            raise ValueError(f"the eval names a task twice: {self.tasks}")
+        return self
+
+
+RealJob = Annotated[TrainingJob | EvalJob, Field(discriminator="kind")]
+"""The proxy side of a resolved job (T11-D1), told apart by ``kind``; serving jobs join it."""
+
+
+def _measured_values(values: FrozenMap[Value], what: str) -> FrozenMap[Value]:
+    for key, value in values.items():
+        if not key.strip():
+            raise ValueError(f"{what} key is blank: {key!r}")
+        if value.provenance is not Provenance.MEASURED:
+            raise ValueError(f"{key!r} is {value.provenance.name.title()}, not Measured")
+    return values
+
+
 class StepReport(Contract):
     """What one optimizer step measured: its number, from 1, and its Values by key.
 
@@ -136,12 +178,27 @@ class StepReport(Contract):
     @field_validator("values")
     @classmethod
     def _measured(cls, values: FrozenMap[Value]) -> FrozenMap[Value]:
-        for key, value in values.items():
-            if not key.strip():
-                raise ValueError(f"a step report key is blank: {key!r}")
-            if value.provenance is not Provenance.MEASURED:
-                raise ValueError(f"{key!r} is {value.provenance.name.title()}, not Measured")
-        return values
+        return _measured_values(values, "a step report")
+
+
+class EvalResult(Contract):
+    """An eval's scores (GAP-2): its run, the checkpoint evaluated, the suite, a score per task.
+
+    Every score is a Measured Value at proxy scale. Whether higher is better is the gate's to
+    say, not the result's (T11-D10). Box 3 produces it; box 4's gates and box 5 read it.
+    """
+
+    run_id: RunId
+    checkpoint: CheckpointRef
+    suite: NonBlank
+    scores: FrozenMap[Value]
+
+    @field_validator("scores")
+    @classmethod
+    def _measured(cls, scores: FrozenMap[Value]) -> FrozenMap[Value]:
+        if not scores:
+            raise ValueError("an eval result has no scores")
+        return _measured_values(scores, "a score")
 
 
 class TrainingHandle(Protocol):
@@ -196,6 +253,54 @@ class TrainingHandle(Protocol):
         ...
 
 
+class EvalHandle(Protocol):
+    """A running eval, as ``Runner.launch`` returns it for an ``EvalJob`` (T11-D9, T11-D10).
+
+    It steps over the eval's batches like a training job, saves nothing, and is not
+    relaunched: an eval killed part way is launched again. ``result`` is ready once every
+    step is done, a killed eval's included.
+    """
+
+    @property
+    def job(self) -> EvalJob:
+        """The eval the handle runs."""
+        ...
+
+    @property
+    def steps_done(self) -> int:
+        """Batches completed, from 0 up to the job's ``steps``."""
+        ...
+
+    @property
+    def progress(self) -> float:
+        """The fraction of the eval done: ``steps_done / job.steps``."""
+        ...
+
+    @property
+    def alive(self) -> bool:
+        """True until ``kill``, an eval run to its end included."""
+        ...
+
+    def step(self, n: int) -> tuple[StepReport, ...]:
+        """Run the next ``n`` batches and return a report per batch, in order.
+
+        ``n`` is an ``int`` of at least 1 that does not pass the job's ``steps``. Blocks
+        until the batches are done; reports may hold no Values.
+        """
+        ...
+
+    def result(self) -> EvalResult:
+        """The eval's result: a score for each of the job's tasks, under the task's name.
+
+        Refused until every step is done.
+        """
+        ...
+
+    def kill(self) -> None:
+        """Stop the eval at once; again does nothing."""
+        ...
+
+
 class Runner(Protocol):
     """Starts real jobs: box 3 provides it, ``FakeRunner`` is the fake. Checked by ``check_runner``.
 
@@ -203,8 +308,16 @@ class Runner(Protocol):
     jobs of different run IDs may run at once.
     """
 
-    def launch(self, job: TrainingJob) -> TrainingHandle:
-        """Start ``job`` from its first step. Refused while a live handle runs its run ID."""
+    @overload
+    def launch(self, job: TrainingJob) -> TrainingHandle: ...
+    @overload
+    def launch(self, job: EvalJob) -> EvalHandle: ...
+    def launch(self, job: TrainingJob | EvalJob) -> TrainingHandle | EvalHandle:
+        """Start ``job`` from its first step. Refused while a live handle runs its run ID.
+
+        An eval is refused for a checkpoint not saved in the lab directory, or saved by a
+        job of another model or tokenizer.
+        """
         ...
 
     def relaunch(self, job: TrainingJob, checkpoint: CheckpointRef) -> TrainingHandle:

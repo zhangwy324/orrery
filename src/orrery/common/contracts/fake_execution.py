@@ -3,15 +3,18 @@
 ``FakeRunner(lab)`` runs no model: each step's loss follows a seeded curve, the same for a
 step whatever came before it, so a relaunched job measures what the first run did. Its
 checkpoints are small JSON files in the lab directory, under the run's ID, holding the
-job that saved them, so a relaunch finds and checks them as box 3's would.
-It passes ``check_runner``.
+job that saved them, so a relaunch or an eval finds and checks them as box 3's would. An
+eval scores each task on the same curve at the checkpoint's step. It passes
+``check_runner``.
 """
 
-from typing import ClassVar
+from typing import ClassVar, overload
 
 from orrery.common.contracts.execution import (
     CheckpointRef,
     DataRecord,
+    EvalJob,
+    EvalResult,
     StepReport,
     TrainingJob,
 )
@@ -32,17 +35,28 @@ class _FakeState(Contract):
     job: TrainingJob
 
 
-def _loss(seed: int, step: int) -> Value:
-    noise = Rng(seed).stream(f"fake-runner/loss/{step}").random() * 2 - 1
+def _curve(seed: int, step: int, stream: str) -> Value:
+    noise = Rng(seed).stream(stream).random() * 2 - 1
     return Value(
-        magnitude=(2.0 + 6.0 * step**-0.3) * (1 + 0.02 * noise),
+        magnitude=(2.0 + 6.0 * max(step, 1) ** -0.3) * (1 + 0.02 * noise),
         unit=Unit.ONE,
         provenance=Provenance.MEASURED,
         derivation=Derivation(
-            formula="fake: (2 + 6 * step^-0.3) * (1 + 0.02 * noise), noise seeded per step",
+            formula="fake: (2 + 6 * max(step, 1)^-0.3) * (1 + 0.02 * noise), noise seeded",
             source="FakeRunner",
         ),
     )
+
+
+def _loss(seed: int, step: int) -> Value:
+    return _curve(seed, step, f"fake-runner/loss/{step}")
+
+
+def _check_steps(n: int, done: int, total: int) -> None:
+    if isinstance(n, bool) or not isinstance(n, int) or n < 1:  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise ValueError(f"not a number of steps: {n!r}")
+    if done + n > total:
+        raise ValueError(f"{n} steps after {done} pass the job's {total}")
 
 
 _THROUGHPUT = Value(
@@ -91,10 +105,7 @@ class FakeTrainingHandle:
 
     def step(self, n: int) -> tuple[StepReport, ...]:
         self._check_alive()
-        if isinstance(n, bool) or not isinstance(n, int) or n < 1:  # pyright: ignore[reportUnnecessaryIsInstance]
-            raise ValueError(f"not a number of steps: {n!r}")
-        if self._steps_done + n > self._job.steps:
-            raise ValueError(f"{n} steps after {self._steps_done} pass the job's {self._job.steps}")
+        _check_steps(n, self._steps_done, self._job.steps)
         first = self._steps_done + 1
         reports = tuple(
             StepReport(
@@ -123,37 +134,112 @@ class FakeTrainingHandle:
             self._runner._finished(self)  # pyright: ignore[reportPrivateUsage]
 
 
+class FakeEvalHandle:
+    """An ``EvalHandle`` for a ``FakeRunner``'s eval."""
+
+    def __init__(self, runner: "FakeRunner", job: EvalJob) -> None:
+        self._runner = runner
+        self._job = job
+        self._steps_done = 0
+        self._alive = True
+
+    @property
+    def job(self) -> EvalJob:
+        return self._job
+
+    @property
+    def steps_done(self) -> int:
+        return self._steps_done
+
+    @property
+    def progress(self) -> float:
+        return self._steps_done / self._job.steps
+
+    @property
+    def alive(self) -> bool:
+        return self._alive
+
+    def step(self, n: int) -> tuple[StepReport, ...]:
+        if not self._alive:
+            raise ValueError(f"the eval {self._job.run_id} was killed")
+        _check_steps(n, self._steps_done, self._job.steps)
+        first = self._steps_done + 1
+        self._steps_done += n
+        return tuple(StepReport(step=step) for step in range(first, first + n))
+
+    def result(self) -> EvalResult:
+        if self._steps_done < self._job.steps:
+            raise ValueError(f"the eval {self._job.run_id} is not done")
+        at = self._job.checkpoint.step
+        return EvalResult(
+            run_id=self._job.run_id,
+            checkpoint=self._job.checkpoint,
+            suite=self._job.suite,
+            scores=FrozenMap(
+                {
+                    task: _curve(self._job.seed, at, f"fake-runner/eval/{task}/{at}")
+                    for task in self._job.tasks
+                }
+            ),
+        )
+
+    def kill(self) -> None:
+        if self._alive:
+            self._alive = False
+            self._runner._finished(self)  # pyright: ignore[reportPrivateUsage]
+
+
 class FakeRunner:
     """A ``Runner`` whose jobs step instantly and checkpoint to small files in ``lab``."""
 
     def __init__(self, lab: LabDir) -> None:
         self.lab = lab
-        self._live: dict[str, FakeTrainingHandle] = {}
+        self._live: dict[str, FakeTrainingHandle | FakeEvalHandle] = {}
 
-    def _start(self, job: TrainingJob, start: int) -> FakeTrainingHandle:
+    def _free(self, job: TrainingJob | EvalJob) -> None:
         if job.run_id in self._live:
             raise ValueError(f"the run {job.run_id} is already running")
+
+    def _start(self, job: TrainingJob, start: int) -> FakeTrainingHandle:
+        self._free(job)
         handle = FakeTrainingHandle(self, job, start)
         self._live[job.run_id] = handle
         return handle
 
-    def _finished(self, handle: FakeTrainingHandle) -> None:
+    def _finished(self, handle: FakeTrainingHandle | FakeEvalHandle) -> None:
         if self._live.get(handle.job.run_id) is handle:
             del self._live[handle.job.run_id]
 
-    def launch(self, job: TrainingJob) -> FakeTrainingHandle:
-        return self._start(job, 0)
-
-    def relaunch(self, job: TrainingJob, checkpoint: CheckpointRef) -> FakeTrainingHandle:
-        if checkpoint.run_id != job.run_id:
-            raise ValueError(f"the checkpoint is of {checkpoint.run_id}, not {job.run_id}")
+    def _saved(self, checkpoint: CheckpointRef) -> _FakeState:
         state = checkpoint.path(self.lab) / _STATE_FILE
         try:
             saved = _FakeState.model_validate_json(state.read_text(encoding="utf-8"))
         except (OSError, ValueError) as error:
-            raise ValueError(f"no checkpoint of {job.run_id} at step {checkpoint.step}") from error
+            raise ValueError(
+                f"no checkpoint of {checkpoint.run_id} at step {checkpoint.step}"
+            ) from error
         if saved.checkpoint != checkpoint:
             raise ValueError(f"the checkpoint at {state} is not {checkpoint}")
-        if saved.job != job:
+        return saved
+
+    @overload
+    def launch(self, job: TrainingJob) -> FakeTrainingHandle: ...
+    @overload
+    def launch(self, job: EvalJob) -> FakeEvalHandle: ...
+    def launch(self, job: TrainingJob | EvalJob) -> FakeTrainingHandle | FakeEvalHandle:
+        if isinstance(job, TrainingJob):
+            return self._start(job, 0)
+        self._free(job)
+        trained = self._saved(job.checkpoint).job
+        if (trained.model, trained.tokenizer) != (job.model, job.tokenizer):
+            raise ValueError(f"the checkpoint {job.checkpoint} is of another model or tokenizer")
+        handle = FakeEvalHandle(self, job)
+        self._live[job.run_id] = handle
+        return handle
+
+    def relaunch(self, job: TrainingJob, checkpoint: CheckpointRef) -> FakeTrainingHandle:
+        if checkpoint.run_id != job.run_id:
+            raise ValueError(f"the checkpoint is of {checkpoint.run_id}, not {job.run_id}")
+        if self._saved(checkpoint).job != job:
             raise ValueError(f"the checkpoint at step {checkpoint.step} was saved by another job")
         return self._start(job, checkpoint.step)

@@ -5,6 +5,8 @@ published hardware numbers cite their source, and the rest are labelled illustra
 hardware numbers are Assumed Values, and so is the calibration. The cost outputs are the
 fake performance model's (``FakePerformanceModel``) on the preset, so they are Modeled.
 The metric samples are illustrative, one of each provenance a serving metric carries.
+The real jobs and the eval result are illustrative; FineWeb-Edu's id and licence are as
+published on the Hugging Face Hub.
 """
 
 from orrery.common.contracts.cost import (
@@ -15,8 +17,11 @@ from orrery.common.contracts.cost import (
     StepCost,
 )
 from orrery.common.contracts.execution import (
+    CheckpointRef,
     DataRecord,
     DatasetSource,
+    EvalJob,
+    EvalResult,
     HfDatasetId,
     Hyperparameters,
     TrainingJob,
@@ -573,4 +578,37 @@ def tiny_dense_training_job() -> TrainingJob:
         steps=10,
         seed=1234,
         hyperparameters=Hyperparameters(learning_rate=3e-4, warmup_steps=2, weight_decay=0.1),
+    )
+
+
+def tiny_dense_eval_job() -> EvalJob:
+    """An eval, run 3, of the tiny dense training job's last checkpoint: illustrative tasks."""
+    trained = tiny_dense_training_job()
+    return EvalJob(
+        run_id=RunId("run-3"),
+        model=trained.model,
+        tokenizer=trained.tokenizer,
+        checkpoint=CheckpointRef(run_id=trained.run_id, step=trained.steps),
+        suite="proxy-basics",
+        tasks=("heldout/loss", "synthetic/copy"),
+        steps=4,
+        seed=1234,
+    )
+
+
+def tiny_dense_eval_result() -> EvalResult:
+    """The tiny dense eval's result: illustrative Measured scores, a loss and an accuracy."""
+    job = tiny_dense_eval_job()
+    return EvalResult(
+        run_id=job.run_id,
+        checkpoint=job.checkpoint,
+        suite=job.suite,
+        scores=FrozenMap(
+            {
+                "heldout/loss": Value(magnitude=3.4, unit=Unit.ONE, provenance=Provenance.MEASURED),
+                "synthetic/copy": Value(
+                    magnitude=0.62, unit=Unit.ONE, provenance=Provenance.MEASURED
+                ),
+            }
+        ),
     )

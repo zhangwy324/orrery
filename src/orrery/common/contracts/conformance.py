@@ -14,6 +14,8 @@ from orrery.common.contracts.cost import SUM_TOLERANCE, PerformanceModel, Servin
 from orrery.common.contracts.execution import (
     CheckpointRef,
     DataRecord,
+    EvalJob,
+    EvalResult,
     Runner,
     StepReport,
     TrainingHandle,
@@ -31,7 +33,13 @@ from orrery.common.contracts.metrics import (
 )
 from orrery.common.contracts.runrecord import RunRecord
 from orrery.common.contracts.tracking import ArtifactRef, LoggedValue, Tracker
-from orrery.common.contracts.workload import BatchState, ModelSpec, ParallelPlan, SequenceState
+from orrery.common.contracts.workload import (
+    BatchState,
+    HfModelId,
+    ModelSpec,
+    ParallelPlan,
+    SequenceState,
+)
 from orrery.common.core import (
     ConfigError,
     Contract,
@@ -592,6 +600,73 @@ def _relaunched(
     return handle
 
 
+def _check_evals(runner: Runner, lab: LabDir, end: CheckpointRef) -> None:
+    """The eval half of ``check_runner``: ``end`` is the training job's saved last step."""
+    who = "a runner"
+    job = fixtures.tiny_dense_eval_job()
+    if job.checkpoint != end:
+        raise AssertionError("the eval fixture does not evaluate the training job's end")
+
+    def files() -> list[Path]:
+        return sorted(p.relative_to(lab.root) for p in lab.root.rglob("*"))
+
+    unsaved = EvalJob.model_validate(
+        {**dict(job), "checkpoint": CheckpointRef(run_id=end.run_id, step=5)}
+    )
+    other_model = EvalJob.model_validate({**dict(job), "model": fixtures.moe_model()})
+    other_tokenizer = EvalJob.model_validate({**dict(job), "tokenizer": HfModelId("gpt2")})
+    for what, bad in (
+        ("an eval of a checkpoint never saved", unsaved),
+        ("an eval of another model", other_model),
+        ("an eval with another tokenizer", other_tokenizer),
+    ):
+        _refuses(what, lambda bad=bad: runner.launch(bad), files, who=who)
+    try:
+        handle = runner.launch(job)
+    except ValueError as error:
+        raise AssertionError(f"a runner refuses an eval after refusing others: {error}") from error
+    if handle.job != job or handle.steps_done != 0 or handle.progress != 0 or not handle.alive:
+        raise AssertionError("a launched eval does not start at step 0")
+
+    def state() -> object:
+        return (handle.steps_done, handle.alive, files())
+
+    _refuses("a result before the eval is done", handle.result, state, who=who)
+    _refuses("a second launch of a live eval", lambda: runner.launch(job), state, who=who)
+    for what, call in (
+        ("0 eval steps", lambda: handle.step(0)),
+        ("a bool eval step count", lambda: handle.step(True)),
+        ("eval steps past its end", lambda: handle.step(job.steps + 1)),
+    ):
+        _refuses(what, call, state, who=who)
+    reports = cast(object, handle.step(job.steps - 1) + handle.step(1))
+    if not isinstance(reports, tuple) or len(cast(tuple[object, ...], reports)) != job.steps:
+        raise AssertionError(f"a runner does not report {job.steps} eval steps as tuples")
+    for step, report in enumerate(cast(tuple[object, ...], reports), start=1):
+        if not isinstance(report, StepReport) or report.step != step:
+            raise AssertionError(f"a runner does not report eval step {step} as a StepReport")
+        check_round_trip(report)
+    if (handle.steps_done, handle.progress) != (job.steps, 1):
+        raise AssertionError("an eval run to its end is not done")
+    _refuses("an eval step past its end", lambda: handle.step(1), state, who=who)
+    result = handle.result()
+    if not isinstance(result, EvalResult):  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise AssertionError(f"a runner gives a {type(result).__name__}, not an EvalResult")
+    check_round_trip(result)
+    if (result.run_id, result.checkpoint, result.suite) != (job.run_id, end, job.suite):
+        raise AssertionError("an eval result is not of its job's run, checkpoint and suite")
+    if sorted(result.scores) != sorted(job.tasks):
+        raise AssertionError("an eval result does not score each of its job's tasks")
+    handle.kill()
+    if handle.alive or handle.result() != result:
+        raise AssertionError("a killed eval run to its end does not keep its result")
+    _refuses("an eval step once killed", lambda: handle.step(1), state, who=who)
+    again = runner.launch(job)
+    again.step(1)
+    again.kill()
+    _refuses("the result of an eval killed part way", again.result, files, who=who)
+
+
 def check_runner(make_runner: Callable[[LabDir], Runner]) -> None:
     """Raise ``AssertionError`` unless the runners ``make_runner`` builds keep the contract.
 
@@ -609,7 +684,13 @@ def check_runner(make_runner: Callable[[LabDir], Runner]) -> None:
     one passing the job's end; a launch or relaunch while a live handle runs the run ID;
     and a relaunch from another run's checkpoint, one never saved, or one saved by another
     job of the run ID. It need not measure the same Values again after a relaunch
-    (T11-D13). The fake passes it; box 3 must too.
+    (T11-D13). Then, on the tiny dense eval of that job's last checkpoint, an eval must
+    start at step 0, report each batch as a ``StepReport``, and once done give a result of
+    its run, checkpoint and suite scoring each task, kept after a kill; it must refuse a
+    result before it is done (killed part way included), steps as a training job does, a
+    second launch while live, and an eval of a checkpoint never saved or of another model
+    or tokenizer; and it must take a launch again once killed. The fake passes it; box 3
+    must too.
     """
     who = "a runner"
     with tempfile.TemporaryDirectory() as root:
@@ -689,3 +770,4 @@ def check_runner(make_runner: Callable[[LabDir], Runner]) -> None:
         if at_end.progress != 1:
             raise AssertionError("a relaunch from the job's end does not resume there")
         at_end.kill()
+        _check_evals(runner, lab, end)
