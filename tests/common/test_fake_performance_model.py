@@ -343,3 +343,100 @@ def test_the_fake_bands_its_estimates_twenty_percent_either_way() -> None:
         run.throughput,
     ):
         assert value.band == pytest.approx((0.8 * value.magnitude, 1.2 * value.magnitude))
+
+
+def test_a_pipeline_bubble_is_its_idle_share_of_the_busy_time() -> None:
+    # 2 stages, 8 micro-batches: 1/8 of the compute and communication a step keeps busy.
+    step = _step(
+        plan=_plan(data_parallel_size=4, pipeline_model_parallel_size=2, global_batch_size=32)
+    )
+    busy = step.compute.magnitude + step.communication.magnitude
+    assert step.bubble.magnitude == pytest.approx(busy / 8)
+
+
+def test_a_run_reports_its_tokens_over_its_time_as_throughput() -> None:
+    cluster, placement = _node()
+    plan = _plan()
+    args = (fixtures.tiny_dense_model(), plan, cluster, placement, fixtures.h100_calibration())
+    run = _FAKE.training_run(*args, _tokens(plan.tokens_per_step * 10))
+    tokens = run.steps * plan.tokens_per_step
+    assert run.throughput.magnitude == pytest.approx(tokens / run.time.to(Unit.S).magnitude)
+
+
+def _weights(model: ModelSpec) -> float:
+    """The bytes of BF16 weights ``model``'s one pipeline stage holds, unsharded."""
+    (stage,) = _FAKE.memory(model, _plan(), fixtures.one_node_cluster()).stages
+    return stage.parameters.to(Unit.B).magnitude
+
+
+def test_a_single_stage_holds_every_parameter_embedding_and_head_included() -> None:
+    # 4 layers of 4 * 256^2 attention and 3 * 256 * 1024 MLP weights, and a 32,000 x 256
+    # embedding and output head, 2 bytes each.
+    parameters = 4 * (4 * 256**2 + 3 * 256 * 1024) + 2 * 32000 * 256
+    assert _weights(fixtures.tiny_dense_model()) == 2 * parameters
+
+
+def test_activations_are_bytes_per_token_per_hidden_unit_per_layer() -> None:
+    # Korthikanti et al.'s 10 + 24 bytes, no recomputation or tensor parallelism: 2 tokens
+    # of 1024 per micro-batch, over the context ranks, 256 wide, 4 layers, 1 in flight.
+    for cp in (1, 2):
+        plan = _plan(
+            data_parallel_size=8 // cp,
+            context_parallel_size=cp,
+            micro_batch_size=2,
+            global_batch_size=64 // cp,
+        )
+        (stage,) = _FAKE.memory(
+            fixtures.tiny_dense_model(), plan, fixtures.one_node_cluster()
+        ).stages
+        expected = 2 * 1024 / cp * 256 * (10 + 24) * 4
+        assert stage.activations.to(Unit.B).magnitude == pytest.approx(expected)
+
+
+def test_zero_shards_expert_state_over_every_data_parallel_rank_whatever_the_ep() -> None:
+    # Under ZeRO-2, each of 8 data-parallel ranks holds 1/8 of the experts' gradients and
+    # optimizer state, however many ways expert parallelism splits them; the weights stay whole.
+    cluster = fixtures.one_node_cluster()
+    stages = [
+        _FAKE.memory(
+            fixtures.moe_model(),
+            _plan(expert_model_parallel_size=ep, zero_stage=2),
+            cluster,
+        ).peak
+        for ep in (1, 2, 4, 8)
+    ]
+    for stage in stages[1:]:
+        assert stage.gradients.magnitude == pytest.approx(stages[0].gradients.magnitude)
+        assert stage.optimizer_state.magnitude == pytest.approx(stages[0].optimizer_state.magnitude)
+    weights = [stage.parameters.magnitude for stage in stages]
+    assert weights == sorted(weights, reverse=True)
+    assert len(set(weights)) == 4
+
+
+def _without_ffn_width(model: HuggingFaceModel) -> HuggingFaceModel:
+    config = model.config
+    assert isinstance(config, dict)
+    return HuggingFaceModel(config={k: v for k, v in config.items() if k != "intermediate_size"})
+
+
+def test_an_ffn_width_not_given_is_four_times_the_hidden_width() -> None:
+    tiny = fixtures.tiny_dense_model()  # its intermediate_size is 4 * its 256 hidden units
+    assert _weights(_without_ffn_width(tiny)) == _weights(tiny)
+
+    def factory(*knobs: ScalingKnob, ffn: int = 1024) -> FactoryModel:
+        return FactoryModel(
+            factory=FactoryRef("my_models.attention:build"),
+            config={"d_model": 256, "n_layers": 4, "vocab": 32000, "d_ff": ffn},
+            scaling_knobs=(
+                ScalingKnob(role=KnobRole.WIDTH, key="d_model"),
+                ScalingKnob(role=KnobRole.DEPTH, key="n_layers"),
+                ScalingKnob(role=KnobRole.VOCAB, key="vocab"),
+                *knobs,
+            ),
+        )
+
+    with_knob = factory(ScalingKnob(role=KnobRole.FFN, key="d_ff"))
+    assert _weights(factory()) == _weights(with_knob)
+    assert _weights(factory(ScalingKnob(role=KnobRole.FFN, key="d_ff"), ffn=512)) < (
+        _weights(with_knob)
+    )

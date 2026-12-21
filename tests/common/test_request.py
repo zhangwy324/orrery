@@ -1,3 +1,4 @@
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -389,6 +390,94 @@ def test_a_resolved_job_trains_the_proxy_on_the_tokens_the_request_sets() -> Non
         given((proxy.steps - 1) * step)
     with pytest.raises(ValidationError, match="steps are user"):
         given(proxy.steps * step, steps=Origin.DEFAULT)
+
+
+# Where the request sets each path a resolved training job keeps: its side and field.
+_REQUEST_SETS = {
+    "target.model": ("target", "model"),
+    "target.cluster": ("target", "cluster"),
+    "target.plan": ("target", "plan"),
+    "target.training_tokens": ("target", "training_tokens"),
+    "resources.nodes": ("target", "nodes"),
+    "resources.accelerators_per_node": ("target", "accelerators_per_node"),
+    "resources.time_limit": ("target", "time_limit"),
+    "fidelity": (None, "fidelity"),
+    "proxy.model": ("proxy", "model"),
+    "proxy.plan": ("proxy", "plan"),
+    "proxy.dataset": ("proxy", "dataset"),
+    "proxy.tokenizer": ("proxy", "tokenizer"),
+    "proxy.hyperparameters": ("proxy", "hyperparameters"),
+    "proxy.seed": (None, "seed"),
+    "time_budget": ("proxy", "time_budget"),
+}
+
+
+def _requesting(resolved: ResolvedTrainingJob, path: str, value: object) -> ResolvedTrainingJob:
+    """``resolved`` with its request setting ``path`` to ``value``, marked user."""
+    side, field = _REQUEST_SETS[path]
+    request = resolved.request
+    if side is None:
+        request = TrainingJobRequest.model_validate({**dict(request), field: value})
+    else:
+        part: TrainingTargetRequest | TrainingProxyRequest = getattr(request, side)
+        changed = type(part).model_validate({**dict(part), field: value})
+        request = TrainingJobRequest.model_validate({**dict(request), side: changed})
+    rules = tuple(r for r in resolved.proxy_plan if path not in r.fields)
+    marks = _marks(resolved, **{path.replace(".", "__"): Origin.USER})
+    return _rebuilt(resolved, request=request, proxy_plan=rules, origins=marks)
+
+
+def _other(resolved: ResolvedTrainingJob, path: str) -> object:
+    """A valid value for ``path`` other than ``resolved``'s."""
+    proxy = _proxy_of(resolved)
+    cluster = resolved.target.cluster
+    others: dict[str, object] = {
+        "target.model": fixtures.moe_model(),
+        "target.cluster": ClusterSpec.model_validate({**dict(cluster), "name": "other"}),
+        "target.plan": resolved.target.plan.model_copy(update={"seq_length": 4096}),
+        "target.training_tokens": _tokens(1e12),
+        "resources.nodes": 8,
+        "resources.accelerators_per_node": 4,
+        "resources.time_limit": _hours(48),
+        "fidelity": Fidelity.SAMPLED,
+        "proxy.model": fixtures.moe_model(),
+        "proxy.plan": proxy.plan.model_copy(update={"seq_length": 256}),
+        "proxy.dataset": proxy.dataset.model_copy(update={"split": "validation"}),
+        "proxy.tokenizer": HfModelId("gpt2"),
+        "proxy.hyperparameters": proxy.hyperparameters.model_copy(update={"learning_rate": 1e-4}),
+        "proxy.seed": proxy.seed + 1,
+        "time_budget": _hours(11),
+    }
+    return others[path]
+
+
+@pytest.mark.parametrize("path", list(_REQUEST_SETS))
+def test_a_resolved_job_keeps_each_value_the_request_sets(path: str) -> None:
+    resolved = fixtures.proxied_training_resolution()
+    if path == "resources.time_limit":  # the fixture sets none, so give one to keep
+        limited = Resources(nodes=16, accelerators_per_node=8, time_limit=_hours(24))
+        resolved = _rebuilt(resolved, resources=limited)
+    kept = _get(resolved, path)
+    assert _requesting(resolved, path, kept).origins[path] is Origin.USER
+    with pytest.raises(
+        ValidationError, match=rf"the request sets '{re.escape(path)}', so it is kept"
+    ):
+        _requesting(resolved, path, _other(resolved, path))
+
+
+def _get(resolved: ResolvedTrainingJob, path: str) -> object:
+    """``resolved``'s value at ``path``."""
+    if path == "proxy.seed":
+        return _proxy_of(resolved).seed
+    head, _, tail = path.partition(".")
+    return getattr(getattr(resolved, head), tail) if tail else getattr(resolved, head)
+
+
+def test_a_resolved_job_asks_for_no_more_nodes_than_its_cluster_has() -> None:
+    resolved = fixtures.modeled_training_resolution()
+    assert resolved.target.cluster.node_count == 16
+    with pytest.raises(ValidationError, match="more than its cluster"):
+        _rebuilt(resolved, resources=Resources(nodes=32, accelerators_per_node=4))
 
 
 def test_a_resolved_job_marks_user_only_what_the_request_sets() -> None:

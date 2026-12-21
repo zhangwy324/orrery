@@ -170,3 +170,32 @@ def test_layouts_that_cannot_run_are_refused() -> None:
         _held(pipeline_parallel_size=128)
     with pytest.raises(ValueError, match="expert parallelism needs a mixture-of-experts model"):
         _held(expert_parallel_size=2)
+
+
+@pytest.mark.parametrize(
+    ("precision", "bytes_"),
+    [
+        (Precision.FP32, 4),
+        (Precision.BF16, 2),
+        (Precision.FP16, 2),
+        (Precision.FP8, 1),
+        (Precision.INT8, 1),
+        (Precision.INT4, 0.5),
+        (Precision.FP4, 0.5),
+    ],
+)
+def test_weights_and_kv_cache_take_their_precisions_bytes(
+    precision: Precision, bytes_: float
+) -> None:
+    # Llama 3 70B over 8 accelerators: 70.6B weights, and 2 * 80 * 1,024 KV elements a token.
+    memory = _held(weight_precision=precision, kv_cache_precision=precision)
+    assert memory.weights.to(Unit.B).magnitude == 70_552_387_584 * bytes_ / 8
+    assert memory.kv_cache_per_token.to(Unit.B).magnitude == 2 * 80 * 1024 * bytes_ / 8
+
+
+def test_a_mixture_of_two_experts_may_be_split_by_expert_parallelism() -> None:
+    config = fixtures.moe_model().config
+    assert isinstance(config, dict)
+    two = HuggingFaceModel(config={**config, "num_local_experts": 2, "num_experts_per_tok": 1})
+    split = _held(two, tensor_parallel_size=8, expert_parallel_size=2)
+    assert split.weights == _held(two, tensor_parallel_size=8).weights

@@ -57,6 +57,7 @@ def test_a_layout_size_is_a_positive_integer(field: str) -> None:
     for bad in (0, 1.5, "2"):
         with pytest.raises(ValidationError):
             ServingLayout.model_validate({field: bad})
+    assert getattr(ServingLayout.model_validate({field: 1}), field) == 1
 
 
 def test_a_sequence_computes_at_least_one_new_token() -> None:
@@ -154,10 +155,16 @@ def test_a_decode_is_memory_bound_and_a_long_prefill_math_bound() -> None:
     assert _formula(_serve(cached=0, new=4096, sequences=1)).endswith("math-bound")
 
 
-def test_a_decode_reads_every_weight_and_the_kv_cache() -> None:
-    cost = _serve(cached=2048, sequences=64)
+@pytest.mark.parametrize(
+    ("kv_precision", "kv_bytes"), [(Precision.FP8, 1), (Precision.BF16, 2), (Precision.FP32, 4)]
+)
+def test_a_decode_reads_every_weight_and_the_kv_cache(
+    kv_precision: Precision, kv_bytes: int
+) -> None:
+    layout = ServingLayout(tensor_parallel_size=8, kv_cache_precision=kv_precision)
+    cost = _serve(cached=2048, sequences=64, layout=layout)
     params = 70_552_387_584  # the large dense preset's parameters
-    kv = 2 * 80 * 1024 * (2048 + 1) * 64 * 1  # K and V, 80 layers, 8 KV heads of 128, FP8
+    kv = 2 * 80 * 1024 * (2048 + 1) * 64 * kv_bytes  # K and V, 80 layers, 8 KV heads of 128
     bandwidth = 3.35e12 * 8 * 0.5  # eight H100s at the fake's efficiency
     assert cost.compute.to(Unit.S).magnitude == pytest.approx(
         (2 * params + kv) / bandwidth, rel=1e-9
@@ -229,6 +236,30 @@ def test_fp16_weights_are_read_as_bf16_ones_are() -> None:
 
     assert cost(Precision.FP16) == pytest.approx(cost(Precision.BF16))
     assert cost(Precision.FP32) > cost(Precision.BF16)
+
+
+def test_a_layout_may_use_every_accelerator_of_the_cluster() -> None:
+    cluster = fixtures.one_node_cluster()
+    for layout in (
+        ServingLayout(tensor_parallel_size=8),
+        ServingLayout(tensor_parallel_size=4, pipeline_parallel_size=2),
+    ):
+        cost = _FAKE.serving_iteration(
+            fixtures.tiny_dense_model(),
+            fixtures.decode_batch_state(),
+            layout,
+            cluster,
+            fixtures.h100_calibration(),
+        )
+        assert cost.total.magnitude > 0
+    with pytest.raises(ValueError, match="needs 16 accelerators, the cluster has 8"):
+        _FAKE.serving_iteration(
+            fixtures.tiny_dense_model(),
+            fixtures.decode_batch_state(),
+            ServingLayout(tensor_parallel_size=8, pipeline_parallel_size=2),
+            cluster,
+            fixtures.h100_calibration(),
+        )
 
 
 def test_layouts_that_cannot_run_are_refused() -> None:
