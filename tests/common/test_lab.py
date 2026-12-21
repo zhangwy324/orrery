@@ -1019,6 +1019,8 @@ class _EndsAnotherJobCancelledLast(FakeLab):
 
 
 class _NumbersEventsFrom1(FakeLab):
+    """Numbers its events from 1, so they do not make an ``EventLog``."""
+
     def events(self, since: int = 0) -> tuple[LabEvent, ...]:
         return tuple(e.model_copy(update={"seq": e.seq + 1}) for e in super().events(since))
 
@@ -1105,7 +1107,6 @@ class _AccountsAJobUnderAnotherRun(FakeLab):
         (_ForgetsACancelledEnd, "accounting ends a job that has not"),
         (_EndsAnotherJobCancelledLast, "does not end a cancelled running job cancelled"),
         (_NumbersEventsFrom1, "events do not make an EventLog"),
-        (_HidesACompletedEnd, "does not end a completed training job"),
         (_ListsCancelledRunningJobs, "free a cancelled running job's nodes"),
         (_ShowsACancelledJobElsewhere, "free a cancelled running job's nodes"),
         (_GivesCancelledNodesToAGhost, "free a cancelled running job's nodes"),
@@ -1720,6 +1721,7 @@ class _RegistersAsTheLab(FakeLab):
         (_DropsTheParent, "register a version with its parent"),
         (_DropsAStoppedRunsData, "without the data it read"),
         (_DropsAStoppedRunsEnd, "does not end a training run it cancelled"),
+        (_HidesACompletedEnd, "does not end a completed training job"),
         (_RegistersOnlyCompletedRuns, "refuses to register a stopped run"),
         (_PromotesWithoutAReason, "start a promotion now, as asked"),
         (_NeverEndsAPromotion, "never ends a promotion"),
