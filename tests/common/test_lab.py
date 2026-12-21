@@ -937,12 +937,12 @@ class _StartsAnotherStagesPromotion(FakeLab):
         except ValueError as error:
             if "is running" not in str(error):
                 raise
-            (running,) = (p for p in self._running() if p.ref == ref)
+            (running,) = (p for p in self._running_promotions() if p.ref == ref)
             if stage is running.stage:
                 raise
             return running
 
-    def _running(self) -> list[Promotion]:
+    def _running_promotions(self) -> list[Promotion]:
         promotions: list[Promotion] = []
         while True:
             try:
