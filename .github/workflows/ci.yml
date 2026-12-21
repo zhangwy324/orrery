@@ -47,4 +47,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Every OS job passed
-        run: test "${{ needs.os.result }}" = success
+        run: |
+          echo "OS jobs: ${{ needs.os.result }}"
+          test "${{ needs.os.result }}" = success
