@@ -67,22 +67,27 @@ class InMemoryMetricSink:
         return tuple(sorted(found, key=lambda sample: sample.t))
 
 
-_KEY: TypeAdapter[str] = TypeAdapter(NonBlank)
+_NON_BLANK: TypeAdapter[str] = TypeAdapter(NonBlank)
 
 
 class InMemoryTrackedRun:
-    """A ``TrackedRun`` kept in memory, as ``InMemoryTracker.init`` returns it."""
+    """A ``TrackedRun`` kept in memory, as ``InMemoryTracker.init`` returns it.
+
+    It keeps its own copy of ``record``, so a caller changing the record's config payload
+    afterwards changes nothing here; ``project`` must be ``NonBlank``.
+    """
 
     def __init__(self, record: RunRecord, project: str) -> None:
-        self._record = record
-        self._project = project
+        try:
+            self._project = _NON_BLANK.validate_python(project)
+        except ValidationError as error:
+            raise ValueError(f"not a project: {project!r}") from error
+        self._record = RunRecord.model_validate_json(record.model_dump_json())
         self._finished = False
         self._history: dict[str, list[LoggedValue]] = {}
         self._artifacts: list[ArtifactRef] = []
         self._step: int | None = None  # the latest step logged
-        self._keys_at_step: set[str] = set()
         self._on_clock: bool | None = None  # decided by the first log
-        self._t: VirtualTime | None = None  # the latest time logged
 
     @property
     def record(self) -> RunRecord:
@@ -100,13 +105,13 @@ class InMemoryTrackedRun:
         if self._finished:
             raise ValueError(f"the run {self._record.run_id} is finished")
 
-    def log(self, values: Mapping[str, Value], step: int, t: VirtualTime | None = None) -> None:
+    def log(self, values: Mapping[str, Value], step: int, t: VirtualTime | None) -> None:
         self._check_open()
         if not values:
             raise ValueError("nothing to log")
         try:
             entries = {
-                _KEY.validate_python(key): LoggedValue(step=step, t=t, value=value)
+                _NON_BLANK.validate_python(key): LoggedValue(step=step, t=t, value=value)
                 for key, value in values.items()
             }
         except ValidationError as error:
@@ -116,20 +121,21 @@ class InMemoryTrackedRun:
         if self._on_clock is not None and (t is not None) != self._on_clock:
             clock = "on the clock: give t" if self._on_clock else "detached: give no t"
             raise ValueError(f"the run {self._record.run_id} is {clock}")
-        if t is not None and self._t is not None and t < self._t:
-            raise ValueError(f"time {float(t)} s is before the run's latest, {float(self._t)} s")
-        same_step: set[str] = self._keys_at_step if step == self._step else set()
-        repeated = sorted(same_step & set(entries))
-        if repeated:
-            raise ValueError(f"{repeated} already logged at step {step}")
+        for key in entries:
+            past = self._history.get(key)
+            if not past:
+                continue
+            latest = past[-1]
+            if latest.step == step:
+                raise ValueError(f"{key!r} is already logged at step {step}")
+            if t is not None and latest.t is not None and t < latest.t:
+                raise ValueError(
+                    f"time {float(t)} s is before {key!r}'s latest, {float(latest.t)} s"
+                )
         for key, entry in entries.items():
             self._history.setdefault(key, []).append(entry)
-        if step != self._step:
-            self._keys_at_step = set()
-        self._keys_at_step |= set(entries)
         self._step = step
         self._on_clock = t is not None
-        self._t = t if t is not None else self._t
 
     def log_artifact(self, name: str, path: str) -> None:
         self._check_open()
@@ -158,10 +164,6 @@ class InMemoryTracker:
         self._runs: dict[str, InMemoryTrackedRun] = {}
 
     def init(self, record: RunRecord, project: str) -> InMemoryTrackedRun:
-        try:
-            project = _KEY.validate_python(project)
-        except ValidationError as error:
-            raise ValueError(f"not a project: {project!r}") from error
         if record.run_id in self._runs:
             raise ValueError(f"the run {record.run_id} is already tracked")
         run = InMemoryTrackedRun(record, project)

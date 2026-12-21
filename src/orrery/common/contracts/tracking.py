@@ -12,6 +12,7 @@ with the step and progress they were measured at, to box 4 through its ``RunnerH
 and box 4 stamps their virtual time and logs them.
 """
 
+import re
 from collections.abc import Mapping
 from typing import Protocol, Self
 
@@ -32,8 +33,11 @@ class LoggedValue(Contract):
 class ArtifactRef(Contract):
     """A file a run recorded: its ``name``, and its ``path`` in the run's artifacts folder.
 
-    ``path`` is relative, with ``/`` between parts, and stays inside the folder: no
-    absolute path, drive, backslash, empty part, ``.`` or ``..``. The file itself is at
+    ``path`` is relative, with ``/`` between parts, and names the same file inside the
+    folder on Windows and POSIX: each part is ASCII letters, digits, ``_``, ``-``, ``.`` and
+    spaces, starting and ending with a letter, digit, ``_`` or ``-`` (so no ``.``, ``..``,
+    empty part, absolute path, drive, colon or backslash, and nothing Windows trims), and
+    is no Windows device name (``NUL``, ``com1.txt``) (T10-D21). The file itself is at
     ``LabDir(lab).run(run_id).artifacts / path``; the tracker keeps only the reference.
     """
 
@@ -42,11 +46,17 @@ class ArtifactRef(Contract):
 
     @model_validator(mode="after")
     def _inside(self) -> Self:
-        # A leading "/" makes an empty first part, so absolute paths are refused too.
-        parts = self.path.split("/")
-        if "\\" in self.path or ":" in self.path or any(part in ("", ".", "..") for part in parts):
-            raise ValueError(f"artifact path {self.path!r} is not a relative path inside the run")
+        for part in self.path.split("/"):
+            device = part.split(".")[0].rstrip(" ").upper()
+            if not _PATH_PART.fullmatch(part) or device in _DEVICES:
+                raise ValueError(f"artifact path {self.path!r} is not a portable path in the run")
         return self
+
+
+_PATH_PART = re.compile(r"[A-Za-z0-9_-]([A-Za-z0-9_. -]*[A-Za-z0-9_-])?")
+_DEVICES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"} | {f"{port}{n}" for port in ("COM", "LPT") for n in range(1, 10)}
+)
 
 
 class TrackedRun(Protocol):
@@ -70,14 +80,16 @@ class TrackedRun(Protocol):
         """Whether ``finish`` has been called."""
         ...
 
-    def log(self, values: Mapping[str, Value], step: int, t: VirtualTime | None = None) -> None:
+    def log(self, values: Mapping[str, Value], step: int, t: VirtualTime | None) -> None:
         """Record ``values``, each under its key, at ``step`` and, on the clock, time ``t``.
 
         Keys are ``NonBlank``; ``values`` is not empty. ``step`` is an ``int`` of at least 0
         and never below the run's latest step; several logs may share a step, but a key at
-        most once per step. A run's first log decides whether it is on the clock: then every
-        log gives ``t``, never earlier than the latest; otherwise none does. Refused once
-        the run is finished.
+        most once per step. ``t`` has no default: a run's first log decides whether it is on
+        the clock (a time) or detached (``None``), and every later log must agree. Times are
+        ordered per key, never earlier than that key's latest, so box 4 may log its own
+        values at the clock's time beside Measured ones it stamped ahead (T10-D5, T10-D18).
+        Refused, as a whole, if any part is; and once the run is finished.
         """
         ...
 

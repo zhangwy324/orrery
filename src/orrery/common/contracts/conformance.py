@@ -5,6 +5,7 @@ import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 from pydantic import ValidationError
 
@@ -368,19 +369,28 @@ def _refuses(what: str, call: Callable[[], object], *readings: Callable[[], obje
         raise AssertionError(f"a tracker records {what} it refused")
 
 
+def _takes(what: str, call: Callable[[], object]) -> None:
+    try:
+        call()
+    except ValueError as error:
+        raise AssertionError(f"a tracker refuses {what}: {error}") from error
+
+
 def check_tracker(make_tracker: Callable[[], Tracker]) -> None:
     """Raise ``AssertionError`` unless the trackers ``make_tracker`` builds keep the contract.
 
     ``make_tracker()`` builds an empty tracker. A tracked run must keep its record and
     project; give back every logged Value whole (band, provenance, derivation), with its
     step and time, in the order logged; take several logs at one step and a key once per
-    step; keep a detached run's logs without times; and record artifacts in order. It must
-    refuse, with ``ValueError`` and recording nothing: a second run with the same ID, a
-    blank project, an empty log, a blank key, a negative or ``bool`` step, a step or time
-    before the latest, a key twice at one step, a time in a detached run or none in a run
-    on the clock, an artifact path outside the run's folder or a repeated artifact name,
-    and any log or artifact once the run is finished, which can still be read. The fake
-    passes it; box 5 must too (T10-D8).
+    step; order times per key, so another key may log an earlier time; keep a detached
+    run's logs without times; and record artifacts in order. It must refuse, with
+    ``ValueError`` and recording nothing (not part of a log with several keys either): a
+    second run with the same ID, a blank project, an empty log, a blank key, a negative,
+    ``bool`` or ``float`` step, a step before the latest, a time before its key's latest, a
+    key twice at one step, a time in a detached run or none in a run on the clock, an
+    artifact path outside the run's folder or a repeated artifact name, and any log or
+    artifact once the run is finished, which reads back unchanged. The fake passes it; box
+    5 must too (T10-D8).
     """
     record = fixtures.tiny_dense_run_record()
     tracker = make_tracker()
@@ -398,10 +408,11 @@ def check_tracker(make_tracker: Callable[[], Tracker]) -> None:
     )
     step_time = Value(magnitude=1.5, unit=Unit.S, provenance=Provenance.MODELED)
     lower = Value(magnitude=2.9, unit=Unit.ONE, provenance=Provenance.MEASURED)
-    run.log({"train/loss": loss, "perf/step_time": step_time}, step=0, t=VirtualTime(0))
-    run.log({"eval/loss": loss}, step=0, t=VirtualTime(0))
-    run.log({"train/loss": lower}, step=5, t=VirtualTime(90))
-    run.log({"perf/step_time": step_time}, step=5, t=VirtualTime(90.5))
+    run.log({"train/loss": loss, "perf/step_time": step_time}, 0, VirtualTime(0))
+    run.log({"eval/loss": loss}, 0, VirtualTime(0))
+    run.log({"train/loss": lower}, 5, VirtualTime(90))
+    # Box 4 stamps Measured values ahead of the clock (T10-D5), its own at the clock's time.
+    run.log({"perf/step_time": step_time}, 5, VirtualTime(80))
     expected = {
         "train/loss": (
             LoggedValue(step=0, t=VirtualTime(0), value=loss),
@@ -409,40 +420,49 @@ def check_tracker(make_tracker: Callable[[], Tracker]) -> None:
         ),
         "perf/step_time": (
             LoggedValue(step=0, t=VirtualTime(0), value=step_time),
-            LoggedValue(step=5, t=VirtualTime(90.5), value=step_time),
+            LoggedValue(step=5, t=VirtualTime(80), value=step_time),
         ),
         "eval/loss": (LoggedValue(step=0, t=VirtualTime(0), value=loss),),
         "never/logged": (),
     }
     for key, logged in expected.items():
-        if run.history(key) != logged:
+        got = run.history(key)
+        if got != logged:
             raise AssertionError(f"a run does not give back what it logged under {key!r}")
-    for entries in expected.values():
-        for entry in entries:
+        for entry in got:
             check_round_trip(entry)
 
     def history() -> object:
-        return {key: run.history(key) for key in (*expected, "x")}
+        return {key: run.history(key) for key in (*expected, "x", "y")}
 
-    _refuses("a second run with the same ID", lambda: tracker.init(record, "other"))
+    _refuses("a second run with the same ID", lambda: tracker.init(record, "other"), history)
     other = RunRecord.model_validate({**dict(record), "run_id": RunId("run-2")})
-    _refuses("a blank project", lambda: tracker.init(other, " "))
+    _refuses("a blank project", lambda: tracker.init(other, " "), history)
     t91 = VirtualTime(91)
     bad_logs: list[tuple[str, Callable[[], object]]] = [
-        ("an empty log", lambda: run.log({}, step=6, t=t91)),
-        ("a blank key", lambda: run.log({" ": loss}, step=6, t=t91)),
-        ("a negative step", lambda: run.log({"x": loss}, step=-1, t=t91)),
-        ("a bool step", lambda: run.log({"x": loss}, step=True, t=t91)),
-        ("a step before the latest", lambda: run.log({"x": loss}, step=4, t=t91)),
-        ("a time before the latest", lambda: run.log({"x": loss}, step=6, t=VirtualTime(90))),
-        ("a key twice at one step", lambda: run.log({"train/loss": loss}, step=5, t=t91)),
-        ("a log with no time on the clock", lambda: run.log({"x": loss}, step=6)),
+        ("an empty log", lambda: run.log({}, 6, t91)),
+        ("a blank key", lambda: run.log({" ": loss}, 6, t91)),
+        ("a blank key among others", lambda: run.log({"y": loss, " ": loss}, 6, t91)),
+        ("a negative step", lambda: run.log({"x": loss}, -1, t91)),
+        ("a bool step", lambda: run.log({"x": loss}, True, t91)),
+        ("a float step", lambda: run.log({"x": loss}, cast(int, 6.0), t91)),
+        ("a step before the latest", lambda: run.log({"x": loss}, 4, t91)),
+        (
+            "a time before its key's latest",
+            lambda: run.log({"train/loss": loss}, 6, VirtualTime(89)),
+        ),
+        ("a key twice at one step", lambda: run.log({"train/loss": loss}, 5, t91)),
+        (
+            "a key twice at one step among others",
+            lambda: run.log({"y": loss, "train/loss": loss}, 5, t91),
+        ),
+        ("a log with no time on the clock", lambda: run.log({"x": loss}, 6, None)),
     ]
     for what, call in bad_logs:
         _refuses(what, call, history)
-    # The refusals at step 6 and time 91 recorded nothing, so these are still the latest.
-    run.log({"x": loss}, step=5, t=VirtualTime(90.5))
-    if run.history("x") != (LoggedValue(step=5, t=VirtualTime(90.5), value=loss),):
+    # The refusals recorded nothing: step 5 is still the latest, and "x" and "y" are new.
+    _takes("a valid log after refusing others", lambda: run.log({"x": loss, "y": lower}, 5, t91))
+    if run.history("x") != (LoggedValue(step=5, t=t91, value=loss),):
         raise AssertionError("a run does not take a valid log after refusing others")
 
     run.log_artifact("loss-curve", "plots/loss.png")
@@ -453,7 +473,23 @@ def check_tracker(make_tracker: Callable[[], Tracker]) -> None:
     )
     if run.artifacts() != refs:
         raise AssertionError("a run does not give back its artifacts in order")
-    outside = ("/etc/passwd", "../x", "plots/../../x", "a\\b", "C:/x", "a//b", "./x", "a/", "")
+    outside = (
+        "/etc/passwd",
+        "../x",
+        "plots/../../x",
+        "a\\b",
+        "C:/x",
+        "c:x",
+        "a//b",
+        "./x",
+        "a/",
+        "",
+        "...",
+        "a/b.",
+        "a/b ",
+        "NUL",
+        "x/com1.txt",
+    )
     for path in outside:
         _refuses(
             f"the artifact path {path!r}",
@@ -464,29 +500,35 @@ def check_tracker(make_tracker: Callable[[], Tracker]) -> None:
         "a repeated artifact name", lambda: run.log_artifact("config", "other.yaml"), run.artifacts
     )
 
-    detached = tracker.init(other, "attention-variants")
-    detached.log({"train/loss": loss}, step=0)
-    detached.log({"train/loss": lower}, step=1)
+    _takes(
+        "a run after refusing a blank project", lambda: tracker.init(other, "attention-variants")
+    )
+    detached = tracker.init(
+        RunRecord.model_validate({**dict(record), "run_id": RunId("run-3")}), "p"
+    )
+    detached.log({"train/loss": loss}, 0, None)
+    detached.log({"train/loss": lower}, 1, None)
     if detached.history("train/loss") != (
         LoggedValue(step=0, t=None, value=loss),
         LoggedValue(step=1, t=None, value=lower),
     ):
         raise AssertionError("a detached run does not keep its logs without times")
-    _refuses(
-        "a time in a detached run",
-        lambda: detached.log({"train/loss": loss}, step=2, t=VirtualTime(5)),
-        lambda: detached.history("train/loss"),
-    )
+    for what, call in (
+        ("a time in a detached run", lambda: detached.log({"x": loss}, 2, VirtualTime(5))),
+        ("a step before the latest in a detached run", lambda: detached.log({"x": loss}, 0, None)),
+    ):
+        _refuses(what, call, lambda: (detached.history("train/loss"), detached.history("x")))
     if detached.artifacts() != ():
         raise AssertionError("two runs share their artifacts")
 
+    before = (history(), run.artifacts(), run.record, run.project)
     run.finish()
     run.finish()
     if not run.finished:
         raise AssertionError("a finished run does not say it is finished")
-    _refuses(
-        "a log once finished", lambda: run.log({"y": loss}, step=7, t=VirtualTime(95)), history
-    )
+    _refuses("a log once finished", lambda: run.log({"z": loss}, 7, VirtualTime(95)), history)
     _refuses("an artifact once finished", lambda: run.log_artifact("late", "x.txt"), run.artifacts)
-    if run.history("x") == () or detached.finished:
-        raise AssertionError("finishing a run loses its history or finishes another run")
+    if (history(), run.artifacts(), run.record, run.project) != before:
+        raise AssertionError("a finished run does not read back unchanged")
+    if detached.finished:
+        raise AssertionError("finishing a run finishes another")

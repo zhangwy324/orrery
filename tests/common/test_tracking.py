@@ -36,6 +36,29 @@ def _loss(magnitude: float) -> Value:
     return Value(magnitude=magnitude, unit=Unit.ONE, provenance=Provenance.MEASURED)
 
 
+def test_box_4_logs_its_own_values_at_the_clock_beside_measured_ones_stamped_ahead() -> None:
+    run = InMemoryTracker().init(fixtures.tiny_dense_run_record(), "p")
+    run.log({"train/loss": _loss(4.2)}, 100, VirtualTime(4000))  # mapped from proxy progress
+    mfu = Value(magnitude=0.41, unit=Unit.ONE, provenance=Provenance.MODELED)
+    run.log({"perf/mfu": mfu}, 100, VirtualTime(3900))  # the clock is behind the real job
+    assert [e.t for e in run.history("perf/mfu")] == [3900.0]
+    with pytest.raises(ValueError, match="before 'train/loss'"):
+        run.log({"train/loss": _loss(4.1)}, 101, VirtualTime(3950))
+
+
+def test_a_tracked_run_keeps_its_record_as_it_was_at_init() -> None:
+    record = fixtures.tiny_dense_run_record()
+    run = InMemoryTracker().init(record, "p")
+    assert isinstance(record.config, dict)
+    record.config["tokens"] = 1
+    assert run.record == fixtures.tiny_dense_run_record()
+
+
+def test_a_tracked_run_built_directly_still_parses_its_project() -> None:
+    with pytest.raises(ValueError, match="not a project"):
+        InMemoryTrackedRun(fixtures.tiny_dense_run_record(), " ")
+
+
 def test_box_4_logs_a_proxy_loss_curve_at_the_virtual_times_it_maps_progress_to() -> None:
     run = InMemoryTracker().init(fixtures.tiny_dense_run_record(), "attention-variants")
     # Box 3 reports (step, loss); box 4 stamps each with the target's virtual time.
@@ -62,15 +85,46 @@ def test_an_artifact_names_a_file_in_the_runs_artifacts_folder() -> None:
     assert file.as_posix() == "lab/runs/run-1/artifacts/plots/loss.png"
 
 
-@pytest.mark.parametrize("path", ["a", "a/b/c.txt", "plots/loss curve.png", ".hidden", "a..b"])
-def test_an_artifact_path_may_be_any_relative_path_inside_the_folder(path: str) -> None:
+@pytest.mark.parametrize(
+    "path", ["a", "a/b/c.txt", "plots/loss curve.png", "a..b", "run_1-final.tar.gz", "console"]
+)
+def test_an_artifact_path_may_be_a_portable_relative_path_inside_the_folder(path: str) -> None:
     check_round_trip(ArtifactRef(name="x", path=path))
 
 
 @pytest.mark.parametrize(
-    "path", ["/abs", "../up", "a/../../up", "a\\b", "C:/x", "c:x", "a//b", "./a", "a/.", "a/", " "]
+    "path",
+    ["/abs", "../up", "a/../../up", "a\\b", "C:/x", "c:x", "a//b", "./a", "a/.", "a/", " "],
 )
 def test_an_artifact_path_outside_the_folder_is_refused(path: str) -> None:
+    with pytest.raises(ValidationError):
+        ArtifactRef(name="x", path=path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".hidden",
+        "...",
+        ".. ",
+        "a/b.",
+        "a/b ",
+        "NUL",
+        "x/com1.txt",
+        "aux.log",
+        "Lpt9",
+        "loss:v2.png",
+    ],
+)
+def test_an_artifact_path_windows_would_read_otherwise_is_refused(path: str) -> None:
+    with pytest.raises(ValidationError):
+        ArtifactRef(name="x", path=path)
+
+
+@pytest.mark.parametrize(
+    "path", ["données.png", "a\tb", "a\nb", "a/b?", "a*b", "<x>", 'a"b', "a|b"]
+)
+def test_an_artifact_path_outside_portable_ascii_is_refused(path: str) -> None:
     with pytest.raises(ValidationError):
         ArtifactRef(name="x", path=path)
 
@@ -114,7 +168,7 @@ class _Wrapped:
     def finished(self) -> bool:
         return self.inner.finished
 
-    def log(self, values: Mapping[str, Value], step: int, t: VirtualTime | None = None) -> None:
+    def log(self, values: Mapping[str, Value], step: int, t: VirtualTime | None) -> None:
         self.inner.log(values, step, t)
 
     def log_artifact(self, name: str, path: str) -> None:
@@ -131,7 +185,7 @@ class _Wrapped:
 
 
 class _DropsBands(_Wrapped):
-    def log(self, values: Mapping[str, Value], step: int, t: VirtualTime | None = None) -> None:
+    def log(self, values: Mapping[str, Value], step: int, t: VirtualTime | None) -> None:
         bare = {
             k: Value(magnitude=v.magnitude, unit=v.unit, provenance=v.provenance)
             for k, v in values.items()
@@ -139,12 +193,30 @@ class _DropsBands(_Wrapped):
         self.inner.log(bare, step, t)
 
 
+class _LogsKeyByKey(_Wrapped):
+    """Records each key in turn, so a refusal part way leaves the earlier keys recorded."""
+
+    def log(self, values: Mapping[str, Value], step: int, t: VirtualTime | None) -> None:
+        for key, value in values.items():
+            self.inner.log({key: value}, step, t)
+        if not values:
+            self.inner.log(values, step, t)
+
+
+class _CoercesWholeFloatSteps(_Wrapped):
+    def log(self, values: Mapping[str, Value], step: int, t: VirtualTime | None) -> None:
+        whole: object = step
+        if isinstance(whole, float) and whole.is_integer():
+            step = int(whole)
+        self.inner.log(values, step, t)
+
+
 class _IgnoresFinish(_Wrapped):
     def finish(self) -> None:
         pass
 
 
-class _InEmitOrderAcrossKeys(_Wrapped):
+class _ReversesHistory(_Wrapped):
     def history(self, key: str) -> tuple[LoggedValue, ...]:
         return tuple(reversed(self.inner.history(key)))
 
@@ -180,8 +252,10 @@ class _ReturnsTheTrackedRun:
     [
         (_tracker_of(_DropsBands), "give back what it logged"),
         (_tracker_of(_IgnoresFinish), "does not say it is finished"),
-        (_tracker_of(_InEmitOrderAcrossKeys), "give back what it logged"),
+        (_tracker_of(_ReversesHistory), "give back what it logged"),
         (_ReturnsTheTrackedRun, "second run with the same ID"),
+        (_tracker_of(_LogsKeyByKey), "records a blank key among others"),
+        (_tracker_of(_CoercesWholeFloatSteps), "takes a float step"),
     ],
 )
 def test_conformance_catches_a_tracker_that_breaks_the_contract(
