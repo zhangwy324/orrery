@@ -4,6 +4,7 @@ from orrery.common.contracts import fixtures, standard_metrics
 from orrery.common.contracts.conformance import (
     check_metric_sink,
     check_performance_model,
+    check_registry,
     check_resolver,
     check_round_trip,
     check_runner,
@@ -50,6 +51,7 @@ from orrery.common.contracts.fake_observability import (
     InMemoryTrackedRun,
     InMemoryTracker,
 )
+from orrery.common.contracts.fake_registry import InMemoryRegistry
 from orrery.common.contracts.fake_resolver import FakeResolver
 from orrery.common.contracts.hardware import (
     AcceleratorSpec,
@@ -82,6 +84,17 @@ from orrery.common.contracts.metrics import (
     parse_labels,
 )
 from orrery.common.contracts.preset import Preset
+from orrery.common.contracts.registry import (
+    Bound,
+    GateResult,
+    Lineage,
+    ModelName,
+    ModelRegistry,
+    ModelVersion,
+    ModelVersionRef,
+    Stage,
+    StageChange,
+)
 from orrery.common.contracts.request import (
     DEFAULT_TOKENS_PER_PARAMETER,
     Conflict,
@@ -129,6 +142,7 @@ __all__ = [
     "AcceleratorSpec",
     "ArtifactRef",
     "BatchState",
+    "Bound",
     "Calibration",
     "CheckpointCost",
     "CheckpointRef",
@@ -156,6 +170,7 @@ __all__ = [
     "FakeTrainingHandle",
     "Fidelity",
     "FinishReason",
+    "GateResult",
     "HfDatasetId",
     "HfModelId",
     "HostAccelerator",
@@ -163,12 +178,14 @@ __all__ = [
     "HuggingFaceModel",
     "Hyperparameters",
     "InMemoryMetricSink",
+    "InMemoryRegistry",
     "InMemoryTrackedRun",
     "InMemoryTracker",
     "Infeasible",
     "JobRequest",
     "KnobRole",
     "LabelName",
+    "Lineage",
     "LinkSpec",
     "LoggedValue",
     "LrSchedule",
@@ -178,7 +195,11 @@ __all__ = [
     "MetricSample",
     "MetricSink",
     "MetricSpec",
+    "ModelName",
+    "ModelRegistry",
     "ModelSpec",
+    "ModelVersion",
+    "ModelVersionRef",
     "NetworkTier",
     "NodeSpec",
     "OpKind",
@@ -212,6 +233,8 @@ __all__ = [
     "ServingLayout",
     "ServingRequest",
     "SoftwareVersions",
+    "Stage",
+    "StageChange",
     "StageMemory",
     "StepCost",
     "StepReport",
@@ -226,6 +249,7 @@ __all__ = [
     "TrainingTargetRequest",
     "check_metric_sink",
     "check_performance_model",
+    "check_registry",
     "check_resolver",
     "check_round_trip",
     "check_runner",

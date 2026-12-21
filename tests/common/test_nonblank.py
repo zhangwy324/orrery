@@ -70,6 +70,10 @@ _CASES: list[tuple[Contract, str]] = [
     (fixtures.preset_training_resolution().conflicts[0], "reason"),
     (fixtures.oversized_proxy_infeasible(), "reason"),
     (fixtures.eval_request(), "suite"),
+    (fixtures.passing_gate_result(), "task"),
+    (fixtures.staged_model_version().history[0], "actor"),
+    (fixtures.staged_model_version().history[0], "reason"),
+    (fixtures.tiny_dense_model_version(), "registered_by"),
 ]
 
 # NonBlank fields _CASES cannot blank whole: label values, checked in test_metrics, and a
