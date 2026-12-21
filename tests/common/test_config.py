@@ -303,6 +303,38 @@ def test_load_config_refuses_a_character_yaml_1_1_reads_as_a_line_break(
     ]
 
 
+def _break_problem(where: str, char: str) -> str:
+    return (
+        f"{where}: {dict(_YAML11_BREAKS)[char]} would be read as a line break; remove it, or "
+        f"write the escape {dict(_ESCAPES)[char]} in a double-quoted string"
+    )
+
+
+def test_load_config_lists_every_line_break_character_in_file_order(tmp_path: Path) -> None:
+    text = 'label: "a\u2029b\x85c"  # \u2028\ncount: 1\nnote: "\x85"\n'
+    with pytest.raises(ConfigError) as caught:
+        load_config(_write(tmp_path, text), Knobs)
+    assert caught.value.problems == [
+        _break_problem("line 1, column 10", "\u2029"),
+        _break_problem("line 1, column 12", "\x85"),
+        _break_problem("line 1, column 19", "\u2028"),
+        _break_problem("line 3, column 8", "\x85"),
+    ]
+
+
+@pytest.mark.parametrize(("count", "rest"), [(10, None), (11, "and 1 more"), (13, "and 3 more")])
+def test_load_config_lists_ten_line_break_characters_and_counts_the_rest(
+    tmp_path: Path, count: int, rest: str | None
+) -> None:
+    text = "".join(f'k{i}: "\u2028"\n' for i in range(count))
+    with pytest.raises(ConfigError) as caught:
+        load_config(_write(tmp_path, text), Knobs)
+    listed = [_break_problem(f"line {i + 1}, column 6", "\u2028") for i in range(10)]
+    noun = "character" if rest == "and 1 more" else "characters"
+    counted = [f"{rest} U+0085, U+2028 or U+2029 {noun}"] if rest else []
+    assert caught.value.problems == listed + counted
+
+
 @pytest.mark.parametrize("newline", ["\r\n", "\r"])
 def test_load_config_counts_lines_and_columns_across_line_endings(
     tmp_path: Path, newline: str

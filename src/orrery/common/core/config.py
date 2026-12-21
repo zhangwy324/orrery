@@ -146,10 +146,10 @@ def load_config[S: BaseModel](path: str | Path, schema: type[S]) -> S:
     Raises ``ConfigError`` naming the file and each problem: a missing or unreadable file,
     text that is not UTF-8, a raw U+0085, U+2028 or U+2029 (YAML 1.1 line breaks, which
     PyYAML would read as breaks even inside a quoted string; write ``\\N``, ``\\L`` or
-    ``\\P`` instead), invalid YAML, a repeated or unhashable key, a document that is not a
-    mapping, data JSON cannot hold (a non-string key, an explicitly tagged date, binary or
-    set, a value that contains itself), or fields that fail the schema (each given by its
-    dotted location).
+    ``\\P`` instead; each is listed in file order, up to ten, then the rest are counted),
+    invalid YAML, a repeated or unhashable key, a document that is not a mapping, data JSON
+    cannot hold (a non-string key, an explicitly tagged date, binary or set, a value that
+    contains itself), or fields that fail the schema (each given by its dotted location).
     """
     path = Path(path)
     try:
@@ -158,8 +158,13 @@ def load_config[S: BaseModel](path: str | Path, schema: type[S]) -> S:
         raise ConfigError(path, [f"cannot read: {e.strerror or e}"]) from e
     except UnicodeDecodeError as e:
         raise ConfigError(path, [f"not UTF-8 text: {e.reason} at byte {e.start}"]) from e
-    if found := _YAML11_BREAK.search(text):
-        raise ConfigError(path, [_describe_break(text, found.start())])
+    if breaks := [found.start() for found in _YAML11_BREAK.finditer(text)]:
+        problems = [_describe_break(text, at) for at in breaks[:_MAX_BREAKS_LISTED]]
+        if (rest := len(breaks) - _MAX_BREAKS_LISTED) > 0:
+            problems.append(
+                f"and {rest} more U+0085, U+2028 or U+2029 character{'s' if rest > 1 else ''}"
+            )
+        raise ConfigError(path, problems)
     try:
         data = yaml.load(text, Loader=_UniqueKeyLoader)
     except yaml.YAMLError as e:
@@ -181,6 +186,7 @@ def load_config[S: BaseModel](path: str | Path, schema: type[S]) -> S:
 # comment, so text holding one would load changed; the escapes \N, \L and \P still work.
 _YAML11_BREAKS = {"\x85": ("NEL", "\\N"), "\u2028": ("LS", "\\L"), "\u2029": ("PS", "\\P")}
 _YAML11_BREAK = re.compile(f"[{''.join(_YAML11_BREAKS)}]")
+_MAX_BREAKS_LISTED = 10  # past this many, the rest are counted rather than listed
 
 
 def _describe_break(text: str, at: int) -> str:
