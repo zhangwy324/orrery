@@ -763,7 +763,6 @@ def test_a_promotion_round_trips(tmp_path: Path) -> None:
     [
         ("started", {"ended": VirtualTime(1)}, "running promotion has no end"),
         ("started", {"refusal": "no"}, "running promotion has no end"),
-        ("started", {"version": "ended"}, "running promotion has no end"),
         ("ended", {"ended": None}, "no earlier than it started"),
         ("ended", {"ended": VirtualTime(0)}, "no earlier than it started"),
         ("ended", {"state": PromotionState.REFUSED}, "a refusal and no version"),
@@ -788,12 +787,17 @@ def test_a_promotion_holds_together(
 ) -> None:
     started, ended = _promotion_of(tmp_path)
     base = dict(started if which == "started" else ended)
-    fields = {k: ended.version if v == "ended" else v for k, v in fields.items()}
     if match is None:
         Promotion.model_validate({**base, **fields})
         return
     with pytest.raises(ValidationError, match=match):
         Promotion.model_validate({**base, **fields})
+
+
+def test_a_running_promotion_holds_no_version(tmp_path: Path) -> None:
+    started, ended = _promotion_of(tmp_path)
+    with pytest.raises(ValidationError, match="running promotion has no end"):
+        Promotion.model_validate({**dict(started), "version": ended.version})
 
 
 def test_an_overridden_move_is_a_promotion_with_an_override(tmp_path: Path) -> None:
@@ -873,7 +877,8 @@ class _PromotesWithoutAReason(FakeLab):
 
 
 class _NeverEndsAPromotion(FakeLab):
-    """Shows every promotion running, so refuses another of a version it promoted."""
+    """Shows every promotion running, so refuses another promotion of any version it has
+    promoted, even one whose promotion has ended."""
 
     def promote(
         self,
