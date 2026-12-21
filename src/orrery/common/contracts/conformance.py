@@ -1619,7 +1619,7 @@ def _check_lab(lab: LabAPI, who: str) -> None:
         raise AssertionError("a lab does not restart a job whose node failed")
     if ended[first] is not JobState.COMPLETED:
         raise AssertionError("a lab does not complete a restarted job")
-    if any(ended[j] is not JobState.COMPLETED for j in (second, third, fourth) if j != pending[0]):
+    if any(ended[j] is not JobState.COMPLETED for j in ended if j not in (first, pending[0])):
         raise AssertionError("a lab does not complete a job nobody cancelled or failed")
     late = lab.submit(
         lab.confirm(_resolved(lab, fixtures.host_budget_training_request()), accept_defaults=True)
