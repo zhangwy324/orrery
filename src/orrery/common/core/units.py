@@ -7,7 +7,8 @@ class Dimension(StrEnum):
     """What a unit measures. Values convert only between units of the same dimension.
 
     ``COMPUTE_RATE`` counts floating-point operations; ``OP_RATE`` counts integer ones
-    (INT8 tensor peaks), so neither passes for the other.
+    (INT8 tensor peaks), so neither passes for the other. ``ACCELERATOR_TIME`` is time
+    summed over accelerators (GPU-hours), kept apart from wall time.
     """
 
     TIME = "time"
@@ -18,6 +19,7 @@ class Dimension(StrEnum):
     DATA_RATE = "data_rate"
     TOKENS = "tokens"
     TOKEN_RATE = "token_rate"
+    ACCELERATOR_TIME = "accelerator_time"
     RATIO = "ratio"
 
 
@@ -67,6 +69,8 @@ class Unit(StrEnum):
     GBIT_PER_S = "Gbit/s"
     TOKENS = "tokens"
     TOKENS_PER_S = "tokens/s"
+    GPU_S = "GPU-s"
+    GPU_H = "GPU-h"
     ONE = "1"
     PERCENT = "%"
 
@@ -121,6 +125,8 @@ _SCALE: dict[Unit, tuple[Dimension, float]] = {
     Unit.GBIT_PER_S: (Dimension.DATA_RATE, 1e9 / 8),
     Unit.TOKENS: (Dimension.TOKENS, 1.0),
     Unit.TOKENS_PER_S: (Dimension.TOKEN_RATE, 1.0),
+    Unit.GPU_S: (Dimension.ACCELERATOR_TIME, 1.0),
+    Unit.GPU_H: (Dimension.ACCELERATOR_TIME, 3600.0),
     Unit.ONE: (Dimension.RATIO, 1.0),
     Unit.PERCENT: (Dimension.RATIO, 1e-2),
 }

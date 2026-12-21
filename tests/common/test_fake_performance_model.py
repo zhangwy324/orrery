@@ -1,0 +1,352 @@
+import itertools
+from typing import Any
+
+import pytest
+
+from orrery.common import (
+    Calibration,
+    ClusterSpec,
+    FactoryModel,
+    FactoryRef,
+    FakePerformanceModel,
+    HfModelId,
+    HuggingFaceModel,
+    KnobRole,
+    ModelSpec,
+    ParallelPlan,
+    PerformanceModel,
+    Placement,
+    Precision,
+    Provenance,
+    RunEstimate,
+    ScalingKnob,
+    StepCost,
+    Unit,
+    Value,
+    check_performance_model,
+    fixtures,
+)
+
+_FAKE = FakePerformanceModel()
+
+
+def _plan(**fields: Any) -> ParallelPlan:
+    base: dict[str, Any] = {
+        "data_parallel_size": 8,
+        "micro_batch_size": 1,
+        "global_batch_size": 64,
+        "seq_length": 1024,
+    }
+    return ParallelPlan(**{**base, **fields})
+
+
+def _node() -> tuple[ClusterSpec, Placement]:
+    cluster = fixtures.one_node_cluster()
+    return cluster, cluster.placement(nodes=(0,), accelerators_per_node=8)
+
+
+def _step(model: ModelSpec | None = None, plan: ParallelPlan | None = None) -> StepCost:
+    cluster, placement = _node()
+    return _FAKE.training_step(
+        model or fixtures.tiny_dense_model(),
+        plan or _plan(),
+        cluster,
+        placement,
+        fixtures.h100_calibration(),
+    )
+
+
+def _tokens(count: float, unit: Unit = Unit.TOKENS) -> Value:
+    return Value(magnitude=count, unit=unit, provenance=Provenance.ASSUMED)
+
+
+def test_the_fake_keeps_the_performance_model_contract() -> None:
+    model: PerformanceModel = _FAKE
+    check_performance_model(model)
+
+
+def test_a_larger_model_takes_longer_per_step() -> None:
+    tiny = _step(fixtures.tiny_dense_model())
+    large = _step(fixtures.large_dense_model())
+    assert large.total.magnitude > 1000 * tiny.total.magnitude
+    assert large.compute.magnitude > tiny.compute.magnitude
+
+
+def test_moe_compute_counts_only_the_active_experts() -> None:
+    config = fixtures.moe_model().config
+    assert isinstance(config, dict)
+    all_active = HuggingFaceModel(config={**config, "num_experts_per_tok": 8})
+    assert _step(all_active).compute.magnitude > 2 * _step(fixtures.moe_model()).compute.magnitude
+
+
+def test_only_a_pipeline_has_a_bubble() -> None:
+    assert _step(plan=_plan()).bubble.magnitude == 0
+    piped = _step(
+        plan=_plan(data_parallel_size=4, pipeline_model_parallel_size=2, global_batch_size=32)
+    )
+    assert piped.bubble.magnitude > 0
+
+
+def test_more_microbatches_shrink_the_bubble() -> None:
+    few = _plan(data_parallel_size=4, pipeline_model_parallel_size=2, global_batch_size=8)
+    many = _plan(data_parallel_size=4, pipeline_model_parallel_size=2, global_batch_size=64)
+    few_step, many_step = _step(plan=few), _step(plan=many)
+    assert few_step.bubble.magnitude / few_step.compute.magnitude > (
+        many_step.bubble.magnitude / many_step.compute.magnitude
+    )
+
+
+def test_communication_is_split_by_collective_in_its_derivation() -> None:
+    step = _step(
+        plan=_plan(data_parallel_size=4, tensor_model_parallel_size=2, global_batch_size=32)
+    )
+    derivation = step.communication.derivation
+    assert derivation is not None
+    assert sorted(derivation.inputs) == ["data_parallel", "tensor_parallel"]
+    assert step.communication.magnitude == pytest.approx(
+        sum(v.magnitude for v in derivation.inputs.values())
+    )
+
+
+def test_one_accelerator_does_not_communicate() -> None:
+    cluster = fixtures.one_node_cluster()
+    step = _FAKE.training_step(
+        fixtures.tiny_dense_model(),
+        _plan(data_parallel_size=1, global_batch_size=8),
+        cluster,
+        cluster.placement(nodes=(0,), accelerators_per_node=1),
+        fixtures.h100_calibration(),
+    )
+    assert step.communication.magnitude == 0
+    assert step.communication.derivation is not None
+    assert step.communication.derivation.inputs == {}
+
+
+def test_a_faster_precision_computes_faster() -> None:
+    bf16 = _step(plan=_plan(precision=Precision.BF16))
+    fp8 = _step(plan=_plan(precision=Precision.FP8))
+    assert fp8.compute.magnitude == pytest.approx(bf16.compute.magnitude / 2)
+
+
+def test_zero_sharding_speeds_the_optimizer_step() -> None:
+    assert _step(plan=_plan(zero_stage=1)).optimizer.magnitude == pytest.approx(
+        _step(plan=_plan(zero_stage=0)).optimizer.magnitude / 8
+    )
+
+
+def test_a_factory_model_is_sized_by_its_scaling_knobs() -> None:
+    def factory(width: int) -> FactoryModel:
+        return FactoryModel(
+            factory=FactoryRef("my_models.attention:build"),
+            config={"d_model": width, "n_layers": 4, "vocab": 32000},
+            scaling_knobs=(
+                ScalingKnob(role=KnobRole.WIDTH, key="d_model"),
+                ScalingKnob(role=KnobRole.DEPTH, key="n_layers"),
+                ScalingKnob(role=KnobRole.VOCAB, key="vocab"),
+            ),
+        )
+
+    assert _step(factory(1024)).compute.magnitude > _step(factory(256)).compute.magnitude
+
+
+def _every_value(value: Value) -> list[Value]:
+    found = [value]
+    if value.derivation is not None:
+        for child in value.derivation.inputs.values():
+            found.extend(_every_value(child))
+    return found
+
+
+def test_every_number_the_fake_derives_says_it_is_fake() -> None:
+    run = fixtures.large_dense_run_estimate()
+    step = run.step
+    tops = [
+        *step.parts,
+        step.total,
+        step.mfu,
+        run.time,
+        run.accelerator_time,
+        run.flop,
+        run.throughput,
+    ]
+    for value in itertools.chain.from_iterable(_every_value(v) for v in tops):
+        if value.provenance is Provenance.MODELED:
+            assert value.derivation is not None
+            assert value.derivation.formula.startswith("fake: ")
+
+
+def test_a_run_covers_its_tokens_in_whole_steps() -> None:
+    cluster, placement = _node()
+    plan = _plan()
+    args = (fixtures.tiny_dense_model(), plan, cluster, placement, fixtures.h100_calibration())
+    run: RunEstimate = _FAKE.training_run(*args, _tokens(plan.tokens_per_step * 10 + 1))
+    assert run.steps == 11
+    assert _FAKE.training_run(*args, _tokens(1)).steps == 1
+    assert _FAKE.training_run(*args, _tokens(plan.tokens_per_step * 10)).steps == 10
+
+
+@pytest.mark.parametrize("tokens", [_tokens(0.0), _tokens(1e9, Unit.S)])
+def test_a_run_needs_a_positive_token_count(tokens: Value) -> None:
+    cluster, placement = _node()
+    with pytest.raises(ValueError, match="positive count of tokens"):
+        _FAKE.training_run(
+            fixtures.tiny_dense_model(),
+            _plan(),
+            cluster,
+            placement,
+            fixtures.h100_calibration(),
+            tokens,
+        )
+
+
+def _refusal(
+    model: ModelSpec | None = None,
+    plan: ParallelPlan | None = None,
+    placement: Placement | None = None,
+    calibration: Calibration | None = None,
+) -> None:
+    cluster, own = _node()
+    _FAKE.training_step(
+        model or fixtures.tiny_dense_model(),
+        plan or _plan(),
+        cluster,
+        placement or own,
+        calibration or fixtures.h100_calibration(),
+    )
+
+
+def test_the_fake_cannot_size_a_model_given_by_hub_id() -> None:
+    with pytest.raises(ValueError, match="hub id"):
+        _refusal(model=HuggingFaceModel(model_id=HfModelId("meta-llama/Meta-Llama-3-70B")))
+
+
+def test_the_fake_needs_the_size_keys_of_a_config() -> None:
+    with pytest.raises(ValueError, match="'hidden_size'"):
+        _refusal(model=HuggingFaceModel(config={"num_hidden_layers": 2}))
+
+
+def test_the_fake_needs_width_depth_and_vocab_knobs() -> None:
+    model = FactoryModel(
+        factory=FactoryRef("my_models.attention:build"),
+        config={"d_model": 256},
+        scaling_knobs=(ScalingKnob(role=KnobRole.WIDTH, key="d_model"),),
+    )
+    with pytest.raises(ValueError, match="needs a depth scaling knob"):
+        _refusal(model=model)
+
+
+def test_the_placement_must_hold_the_plan() -> None:
+    cluster = fixtures.one_node_cluster()
+    with pytest.raises(ValueError, match="holds 4 accelerators, the plan needs 8"):
+        _refusal(placement=cluster.placement(nodes=(0,), accelerators_per_node=4))
+
+
+def test_the_placement_must_be_on_the_cluster() -> None:
+    with pytest.raises(ValueError, match="placement is on 'multi-rack', not 'one-node'"):
+        _refusal(placement=fixtures.large_dense_placement())
+
+
+@pytest.mark.parametrize("precision", [Precision.FP4, Precision.INT8])
+def test_the_fake_needs_a_flop_peak_at_the_plan_precision(precision: Precision) -> None:
+    with pytest.raises(ValueError, match=f"no {precision} FLOP peak"):
+        _refusal(plan=_plan(precision=precision))
+
+
+def test_mfu_is_the_fixed_efficiency_scaled_by_the_compute_share() -> None:
+    for step in (_step(), fixtures.large_dense_step_cost()):
+        assert step.mfu.magnitude == pytest.approx(
+            0.5 * step.compute.magnitude / step.total.magnitude  # the fake's fixed efficiency
+        )
+
+
+def test_the_preset_runs_at_a_plausible_mfu() -> None:
+    assert 0.3 < fixtures.large_dense_step_cost().mfu.magnitude < 0.5
+
+
+@pytest.mark.parametrize(
+    ("plan", "dimensions"),
+    [
+        (_plan(data_parallel_size=1, global_batch_size=8), 0),
+        (_plan(), 1),
+        (_plan(data_parallel_size=4, tensor_model_parallel_size=2, global_batch_size=32), 2),
+    ],
+)
+def test_each_parallel_dimension_in_use_costs_a_share_of_compute(
+    plan: ParallelPlan, dimensions: int
+) -> None:
+    cluster = fixtures.one_node_cluster()
+    step = _FAKE.training_step(
+        fixtures.tiny_dense_model(),
+        plan,
+        cluster,
+        cluster.placement(nodes=(0,), accelerators_per_node=plan.world_size),
+        fixtures.h100_calibration(),
+    )
+    assert step.communication.magnitude == pytest.approx(0.05 * dimensions * step.compute.magnitude)
+
+
+def test_interleaved_pipeline_stages_halve_the_bubble() -> None:
+    plain = _plan(data_parallel_size=4, pipeline_model_parallel_size=2, global_batch_size=32)
+    interleaved = plain.model_copy(update={"virtual_pipeline_model_parallel_size": 2})
+    assert _step(plan=interleaved).bubble.magnitude == pytest.approx(
+        _step(plan=plain).bubble.magnitude / 2
+    )
+
+
+def test_zero_shards_the_optimizer_once_across_every_accelerator() -> None:
+    cluster = fixtures.one_node_cluster()
+    expert_plan = _plan(data_parallel_size=8, expert_model_parallel_size=8, zero_stage=1)
+    sharded = _FAKE.training_step(
+        fixtures.moe_model(),
+        expert_plan,
+        cluster,
+        cluster.placement(nodes=(0,), accelerators_per_node=8),
+        fixtures.h100_calibration(),
+    )
+    unsharded = _FAKE.training_step(
+        fixtures.moe_model(),
+        expert_plan.model_copy(update={"zero_stage": 0}),
+        cluster,
+        cluster.placement(nodes=(0,), accelerators_per_node=8),
+        fixtures.h100_calibration(),
+    )
+    # Without ZeRO, EP 8 already splits the experts' state 8 ways; ZeRO spreads all of it
+    # over the 8 accelerators, and no further.
+    assert sharded.optimizer.magnitude == pytest.approx(unsharded.optimizer.magnitude)
+
+
+def test_exact_arithmetic_carries_no_band() -> None:
+    derivation = fixtures.large_dense_step_cost().compute.derivation
+    assert derivation is not None
+    assert derivation.inputs["flop"].band is None
+    assert derivation.inputs["placement_peak"].band is None
+
+
+def test_the_fake_refuses_experts_it_cannot_read() -> None:
+    with pytest.raises(ValueError, match="num_local_experts"):
+        _refusal(
+            model=HuggingFaceModel(
+                config={
+                    "hidden_size": 256,
+                    "num_hidden_layers": 2,
+                    "num_attention_heads": 4,
+                    "vocab_size": 1000,
+                    "n_routed_experts": 64,
+                }
+            )
+        )
+
+
+def test_the_fake_bands_its_estimates_twenty_percent_either_way() -> None:
+    run = fixtures.large_dense_run_estimate()
+    step = run.step
+    for value in (
+        *step.parts,
+        step.total,
+        step.mfu,
+        run.time,
+        run.accelerator_time,
+        run.flop,
+        run.throughput,
+    ):
+        assert value.band == pytest.approx((0.8 * value.magnitude, 1.2 * value.magnitude))

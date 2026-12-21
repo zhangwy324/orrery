@@ -1,0 +1,141 @@
+"""What work costs at target scale: the performance model's outputs, and its interface.
+
+Every Value a cost output holds is Modeled (T9-D5). A breakdown's parts are exposed time,
+so they add up to its ``total`` (T9-D3); finer detail, such as communication split by
+collective, lives in each Value's derivation rather than in fields (T9-D4).
+"""
+
+import math
+from collections.abc import Sequence
+from typing import Protocol, Self
+
+from pydantic import Field, model_validator
+
+from orrery.common.contracts.hardware import ClusterSpec, Placement
+from orrery.common.contracts.host import Calibration
+from orrery.common.contracts.workload import ModelSpec, ParallelPlan
+from orrery.common.core import Contract, Dimension, Provenance, Unit, Value, convert
+
+SUM_TOLERANCE = 1e-9
+"""How far, relative to the total, a breakdown's parts may sum from its ``total``."""
+
+
+def check_modeled(value: Value, dimension: Dimension, what: str, *, positive: bool = False) -> None:
+    """Refuse ``value`` unless it is Modeled, measures ``dimension`` and is not negative."""
+    if value.provenance is not Provenance.MODELED:
+        raise ValueError(f"{what} must be modeled, not {value.provenance}")
+    if value.unit.dimension is not dimension:
+        raise ValueError(f"{what} must measure {dimension}, not {value.unit.value!r}")
+    if value.magnitude < 0 or (positive and value.magnitude == 0):
+        raise ValueError(f"{what} must be {'positive' if positive else 'non-negative'}")
+
+
+def check_sum(total: Value, parts: Sequence[Value], what: str) -> None:
+    """Refuse ``total`` unless it equals the sum of ``parts``, in its own unit."""
+    summed = math.fsum(convert(p.magnitude, p.unit, total.unit) for p in parts)
+    if abs(summed - total.magnitude) > SUM_TOLERANCE * abs(total.magnitude):
+        raise ValueError(
+            f"{what} total {total.magnitude:g} {total.unit.value} is not the sum of its parts, "
+            f"{summed:g}"
+        )
+
+
+def check_fraction(value: Value, what: str) -> None:
+    """Refuse ``value`` unless it is a Modeled ratio in (0, 1]."""
+    check_modeled(value, Dimension.RATIO, what, positive=True)
+    if convert(value.magnitude, value.unit, Unit.ONE) > 1:
+        raise ValueError(f"{what} must be at most 1")
+
+
+class StepCost(Contract):
+    """One optimizer step of a training job on its placement (ARCHITECTURE §5.2).
+
+    ``compute``, ``communication`` (the part not overlapped with compute), ``bubble``
+    (pipeline idle time) and ``optimizer`` are times that add up to ``total``. ``mfu`` is
+    model FLOP per second over the placement's peak at the plan's precision, in (0, 1].
+    """
+
+    compute: Value
+    communication: Value
+    bubble: Value
+    optimizer: Value
+    total: Value
+    mfu: Value
+
+    @property
+    def parts(self) -> tuple[Value, ...]:
+        """The parts that add up to ``total``, in field order."""
+        return (self.compute, self.communication, self.bubble, self.optimizer)
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        for name in ("compute", "communication", "bubble", "optimizer"):
+            check_modeled(getattr(self, name), Dimension.TIME, f"step {name}")
+        check_modeled(self.total, Dimension.TIME, "step total", positive=True)
+        check_sum(self.total, self.parts, "step")
+        check_fraction(self.mfu, "MFU")
+        return self
+
+
+class RunEstimate(Contract):
+    """A whole training run, failure-free: ``steps`` steps of ``step`` (T9-D6).
+
+    No checkpoint stalls, failures or queueing; the lab adds those as goodput. ``time`` is
+    ``steps`` times the step's total; ``accelerator_time`` is accelerator time (GPU-s or GPU-h);
+    ``flop`` is the model FLOP of the whole run; ``throughput`` is tokens per second.
+    """
+
+    step: StepCost
+    steps: int = Field(ge=1)
+    time: Value
+    accelerator_time: Value
+    flop: Value
+    throughput: Value
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        check_modeled(self.time, Dimension.TIME, "run time", positive=True)
+        check_modeled(
+            self.accelerator_time, Dimension.ACCELERATOR_TIME, "accelerator time", positive=True
+        )
+        check_modeled(self.flop, Dimension.COMPUTE, "run FLOP", positive=True)
+        check_modeled(self.throughput, Dimension.TOKEN_RATE, "throughput", positive=True)
+        steps_time = self.steps * convert(
+            self.step.total.magnitude, self.step.total.unit, self.time.unit
+        )
+        if abs(steps_time - self.time.magnitude) > SUM_TOLERANCE * self.time.magnitude:
+            raise ValueError(
+                f"run time {self.time.magnitude:g} {self.time.unit.value} is not "
+                f"{self.steps} steps of the step's total, {steps_time:g}"
+            )
+        return self
+
+
+class PerformanceModel(Protocol):
+    """What the lab asks of the performance model (T9-D1): box 2 and the fake provide it.
+
+    Every method is pure: equal inputs give equal outputs (ARCHITECTURE P6).
+    """
+
+    def training_step(
+        self,
+        model: ModelSpec,
+        plan: ParallelPlan,
+        cluster: ClusterSpec,
+        placement: Placement,
+        calibration: Calibration,
+    ) -> StepCost:
+        """The cost of one optimizer step of ``plan`` on ``placement``."""
+        ...
+
+    def training_run(
+        self,
+        model: ModelSpec,
+        plan: ParallelPlan,
+        cluster: ClusterSpec,
+        placement: Placement,
+        calibration: Calibration,
+        tokens: Value,
+    ) -> RunEstimate:
+        """A failure-free run of at least ``tokens`` training tokens."""
+        ...

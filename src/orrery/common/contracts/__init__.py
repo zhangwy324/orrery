@@ -1,7 +1,9 @@
 """Common's contracts: the types that cross box boundaries (ARCHITECTURE §6)."""
 
 from orrery.common.contracts import fixtures
-from orrery.common.contracts.conformance import check_round_trip
+from orrery.common.contracts.conformance import check_performance_model, check_round_trip
+from orrery.common.contracts.cost import PerformanceModel, RunEstimate, StepCost
+from orrery.common.contracts.fake import FakePerformanceModel
 from orrery.common.contracts.hardware import (
     AcceleratorSpec,
     ClusterSpec,
@@ -49,6 +51,7 @@ __all__ = [
     "FactoryModel",
     "FactoryRef",
     "FailureSpec",
+    "FakePerformanceModel",
     "HfModelId",
     "HostAccelerator",
     "HostProfile",
@@ -61,14 +64,18 @@ __all__ = [
     "OpKind",
     "ParallelPlan",
     "PeakCompute",
+    "PerformanceModel",
     "Placement",
     "Precision",
     "Preset",
     "Recompute",
+    "RunEstimate",
     "RunRecord",
     "ScalingKnob",
     "SoftwareVersions",
+    "StepCost",
     "StorageSpec",
+    "check_performance_model",
     "check_round_trip",
     "fixtures",
 ]

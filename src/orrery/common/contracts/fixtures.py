@@ -2,9 +2,12 @@
 
 Each function builds a fresh instance. Published model shapes name the config they copy;
 published hardware numbers cite their source, and the rest are labelled illustrative. All
-hardware numbers are Assumed Values, and so is the calibration.
+hardware numbers are Assumed Values, and so is the calibration. The cost outputs are the
+fake performance model's (``FakePerformanceModel``) on the preset, so they are Modeled.
 """
 
+from orrery.common.contracts.cost import RunEstimate, StepCost
+from orrery.common.contracts.fake import FakePerformanceModel
 from orrery.common.contracts.hardware import (
     AcceleratorSpec,
     ClusterSpec,
@@ -15,6 +18,7 @@ from orrery.common.contracts.hardware import (
     NetworkTier,
     NodeSpec,
     PeakCompute,
+    Placement,
     StorageSpec,
 )
 from orrery.common.contracts.host import (
@@ -388,4 +392,34 @@ def h100_calibration() -> Calibration:
             _curve(OpKind.ATTENTION, Precision.BF16, Unit.FLOP, _COMPUTE_BOUND),
             *(_curve(op, Precision.BF16, Unit.B, _MEMORY_BOUND) for op in memory_bound),
         ),
+    )
+
+
+def large_dense_placement() -> Placement:
+    """Every accelerator of the multi-rack cluster: the large dense preset's placement."""
+    cluster = multi_rack_cluster()
+    return cluster.placement(
+        nodes=tuple(range(cluster.node_count)),
+        accelerators_per_node=cluster.node.accelerators_per_node,
+    )
+
+
+def large_dense_step_cost() -> StepCost:
+    """One step of the large dense preset, as the fake performance model costs it."""
+    preset = large_dense_preset()
+    return FakePerformanceModel().training_step(
+        preset.model, preset.plan, preset.cluster, large_dense_placement(), h100_calibration()
+    )
+
+
+def large_dense_run_estimate() -> RunEstimate:
+    """The large dense preset's whole run (15T tokens), as the fake performance model costs it."""
+    preset = large_dense_preset()
+    return FakePerformanceModel().training_run(
+        preset.model,
+        preset.plan,
+        preset.cluster,
+        large_dense_placement(),
+        h100_calibration(),
+        preset.training_tokens,
     )
