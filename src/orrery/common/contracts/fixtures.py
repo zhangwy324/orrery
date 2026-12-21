@@ -401,10 +401,9 @@ def desktop_host_profile() -> HostProfile:
 
     ``os`` is ``platform.platform()`` there, and ``cpu_cores`` is ``os.cpu_count()``: 16
     logical CPUs, the 9700X's 8 cores at 2 threads each, all of which WSL gives the distro
-    by default. ``memory`` is what the distro sees,
-    Measured: WSL gives it about half the PC's 32 GB, and host-safety limits use that
-    figure. The GPU numbers are Assumed from the parts' specs; the version strings are
-    illustrative.
+    by default. ``memory`` is what the distro sees, Measured: WSL gives it about half the
+    PC's 32 GB, and host-safety limits use that figure. The GPU numbers are Assumed from the
+    parts' specs; the version strings are illustrative.
     """
     return HostProfile(
         cpu="AMD Ryzen 7 9700X 8-Core Processor",
