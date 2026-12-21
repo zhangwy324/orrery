@@ -46,7 +46,7 @@ from orrery.common.contracts.execution import (
 from orrery.common.contracts.fake_resolver import FakeResolver
 from orrery.common.contracts.hardware import ClusterSpec, Placement
 from orrery.common.contracts.host import Calibration
-from orrery.common.contracts.lab import ConfirmedJob, LabAPI, NodeState
+from orrery.common.contracts.lab import ConfirmedJob, LabAPI, NodeState, Promotion, PromotionState
 from orrery.common.contracts.metrics import (
     LabelName,
     MetricKind,
@@ -1458,7 +1458,10 @@ def check_lab_api(make_lab: Callable[[ClusterSpec, LabDir], LabAPI]) -> None:
     - end a training run cancelled after it saved a checkpoint with the data it read, and
       register it at that checkpoint with that data (the check advances the clock in
       doubling steps, so a Real training run must save a checkpoint before half its time);
-    - promote a version as asked, refusing an unregistered version or the stage it is in.
+    - start promoting a version now, as asked, refusing an unregistered version, the stage
+      it is in, a blank reason, an unknown promotion number and, while one runs, another
+      promotion of the version; and end it promoted, at its end, with the version moved
+      (the check advances the clock in doubling steps until it ends, T58-D7).
 
     On the one-node fixture cluster it must refuse a job asking for more nodes than that.
     Every refusal is a ``ValueError`` that changes nothing.
@@ -1711,22 +1714,68 @@ def _check_register_and_promote(
         earlier = lab.register(name, runs[real], actor, checkpoint=checkpoints[0])
         if (earlier.version, earlier.checkpoint) != (3, checkpoints[0]):
             raise AssertionError(f"{who} does not register a checkpoint it is asked to")
-    staged = lab.promote(version.ref, Stage.STAGING, actor, "ready")
-    change = staged.history[-1]
-    if (staged.stage, change.actor, change.t, change.reason, change.gates, change.overridden) != (
-        Stage.STAGING,
-        actor,
-        lab.now(),
-        "ready",
-        (),
-        False,
-    ):
-        raise AssertionError(f"{who} does not record a promotion as made")
+    staged = _promoted(lab, version.ref, Stage.STAGING, actor, "ready", who)
+    if staged.id != 1:
+        raise AssertionError(f"{who} does not number promotions from 1")
+    if staged.version is None or staged.version.stage is not Stage.STAGING:
+        raise AssertionError(f"{who} does not move a promoted version to its stage")
+    change = staged.version.history[-1]
+    if (change.gates, change.overridden) != ((), False):
+        raise AssertionError(f"{who} records gates on a stage that has none")
     _refuses(
         "a promotion to the stage a version is in",
         lambda: lab.promote(version.ref, Stage.STAGING, actor, "again"),
         lab.events,
         who=who,
     )
-    if lab.promote(version.ref, Stage.PRODUCTION, actor, "ship").stage is not Stage.PRODUCTION:
+    shipped = _promoted(lab, version.ref, Stage.PRODUCTION, actor, "ship", who)
+    if shipped.id != staged.id + 1:
+        raise AssertionError(f"{who} does not number promotions from 1")
+    if shipped.version is None or shipped.version.stage is not Stage.PRODUCTION:
         raise AssertionError(f"{who} does not promote a staged version to production")
+    _refuses(
+        "an unknown promotion to read",
+        lambda: lab.promotion(shipped.id + 1),
+        lab.events,
+        who=who,
+    )
+
+
+def _promoted(
+    lab: LabAPI, ref: ModelVersionRef, stage: Stage, actor: str, reason: str, who: str
+) -> Promotion:
+    """Promote ``ref`` to ``stage``, a stage with no gates, and run the clock until it ends."""
+    _refuses(
+        "a promotion with a blank reason",
+        lambda: lab.promote(ref, stage, actor, " "),
+        lab.events,
+        who=who,
+    )
+    started = lab.promote(ref, stage, actor, reason)
+    asked = (started.ref, started.stage, started.actor, started.reason, started.override)
+    if asked != (ref, stage, actor, reason, False) or started.started != lab.now():
+        raise AssertionError(f"{who} does not start a promotion now, as asked")
+    if lab.promotion(started.id) != started:
+        raise AssertionError(f"{who} does not read a promotion back as it started")
+    begin, step = float(lab.now()), 1.0
+    for _ in range(64):  # 1 s doubling: past any promotion's end, well before 2**64 s
+        promotion = lab.promotion(started.id)
+        if promotion.state is not PromotionState.RUNNING:
+            break
+        _refuses(
+            "a second promotion of a version while one runs",
+            lambda: lab.promote(ref, stage, actor, reason),
+            lab.events,
+            who=who,
+        )
+        lab.run_until(VirtualTime(begin + step))
+        step *= 2
+    promotion = lab.promotion(started.id)
+    if promotion.state is PromotionState.RUNNING:
+        raise AssertionError(f"{who} never ends a promotion")
+    if promotion.state is not PromotionState.PROMOTED:
+        raise AssertionError(f"{who} refuses a promotion with no gates: {promotion.refusal}")
+    fields = ("id", "ref", "stage", "actor", "reason", "override", "started")
+    if any(getattr(promotion, f) != getattr(started, f) for f in fields):
+        raise AssertionError(f"{who} does not record a promotion as made")
+    return promotion

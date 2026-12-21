@@ -15,16 +15,30 @@ from orrery.common import (
     KnobRole,
     NonBlank,
     Placement,
+    Promotion,
+    PromotionState,
     Provenance,
     ScalingKnob,
     ScriptedGate,
     Unit,
     Value,
+    VirtualTime,
     fixtures,
     standard_metrics,
 )
 
 _GATE = ScriptedGate(suite="heldout", task="loss", bound=Bound.AT_MOST, threshold=3.5, score=3.4)
+_PROMOTION = Promotion(
+    id=1,
+    ref=fixtures.staged_model_version().ref,
+    stage=fixtures.staged_model_version().stage,
+    actor="release-manager",
+    reason="ready",
+    started=VirtualTime(0),
+)
+_REFUSED = Promotion.model_validate(
+    {**dict(_PROMOTION), "state": PromotionState.REFUSED, "ended": VirtualTime(0), "refusal": "no"}
+)
 
 
 def _present[T](value: T | None) -> T:
@@ -79,6 +93,9 @@ _CASES: list[tuple[Contract, str]] = [
     (fixtures.staged_model_version().history[0], "reason"),
     (fixtures.tiny_dense_model_version(), "registered_by"),
     (fixtures.training_job_events().events[5], "reason"),
+    (_PROMOTION, "actor"),
+    (_PROMOTION, "reason"),
+    (_REFUSED, "refusal"),
     (
         _GATE,
         "suite",

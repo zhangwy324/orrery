@@ -17,9 +17,15 @@ from pydantic import Field, model_validator
 
 from orrery.common.contracts.events import JobAccounting, JobState, LabEvent
 from orrery.common.contracts.execution import CheckpointRef
-from orrery.common.contracts.registry import ModelName, ModelVersion, ModelVersionRef, Stage
+from orrery.common.contracts.registry import (
+    GateResult,
+    ModelName,
+    ModelVersion,
+    ModelVersionRef,
+    Stage,
+)
 from orrery.common.contracts.request import Infeasible, JobRequest, Origin, ResolvedJob
-from orrery.common.core import Contract, JobId, RunId, VirtualTime
+from orrery.common.core import Contract, JobId, NonBlank, RunId, VirtualTime
 
 
 def uses_defaults(resolved: ResolvedJob) -> bool:
@@ -112,6 +118,69 @@ class SnapshotRef(Contract):
 
     id: int = Field(ge=1)
     t: VirtualTime
+
+
+class PromotionState(StrEnum):
+    """Where a promotion is: its gates running, or ended with the version moved or not."""
+
+    RUNNING = "running"
+    PROMOTED = "promoted"
+    REFUSED = "refused"
+
+
+class Promotion(Contract):
+    """A move of ``ref`` to ``stage`` the lab started at ``started`` (FR-MR-2, 3; T58-D2).
+
+    It holds what was asked (``actor``, ``reason``, ``override``) and, once ended at
+    ``ended``, its gates' results and either the promoted ``version``, whose last change is
+    this move, made at the end on these gates, or the ``refusal``: a failed gate without an
+    override, or what the registry refused. While running it may hold the results of the
+    gates that have ended.
+    """
+
+    __hash__: ClassVar[None] = None  # its version holds a run record
+
+    id: int = Field(ge=1)
+    ref: ModelVersionRef
+    stage: Stage
+    actor: NonBlank
+    reason: NonBlank
+    override: bool = False
+    started: VirtualTime
+    state: PromotionState = PromotionState.RUNNING
+    ended: VirtualTime | None = None
+    gates: tuple[GateResult, ...] = ()
+    version: ModelVersion | None = None
+    refusal: NonBlank | None = None
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        if self.state is PromotionState.RUNNING:
+            if self.ended is not None or self.version is not None or self.refusal is not None:
+                raise ValueError("a running promotion has no end, version or refusal")
+            return self
+        if self.ended is None or self.ended < self.started:
+            raise ValueError("an ended promotion ends no earlier than it started")
+        if self.state is PromotionState.REFUSED:
+            if self.refusal is None or self.version is not None:
+                raise ValueError("a refused promotion has a refusal and no version")
+            return self
+        version = self.version
+        if version is None or self.refusal is not None:
+            raise ValueError("a promoted version is given, with no refusal")
+        if version.ref != self.ref or not version.history:
+            raise ValueError(f"the version given is not {self.ref} moved")
+        change = version.history[-1]
+        failed = any(not gate.passed for gate in self.gates)
+        if (change.to_stage, change.actor, change.t, change.reason, change.gates) != (
+            self.stage,
+            self.actor,
+            self.ended,
+            self.reason,
+            self.gates,
+        ) or change.overridden != (self.override and failed):
+            raise ValueError("the version's last change is not this promotion")
+        return self
 
 
 class LabAPI(Protocol):
@@ -218,14 +287,18 @@ class LabAPI(Protocol):
         reason: str,
         *,
         override: bool = False,
-    ) -> ModelVersion:
-        """Run ``stage``'s gates on ``ref``'s checkpoint and move it there now (FR-MR-2, 3).
+    ) -> Promotion:
+        """Start moving ``ref`` to ``stage`` now, running its gates on ``ref``'s checkpoint.
 
-        The move records the gate results. A failed gate blocks it, refused, unless
-        ``override``, which is then recorded; with every gate passed nothing is overridden.
-        A move to the stage ``ref`` is in is refused before any gate runs; a move refused for
-        a failed gate has run its gates, under new run IDs (T13-D31).
-        In this contract the gates run at once; box 4's release module, which runs them as
-        eval jobs on the clock (T2-D9), makes promotion asynchronous (T13-D30).
+        Gives the promotion as it is now; ``promotion`` reads it as the clock runs on. It
+        ends promoted, the move recording the gate results, unless a gate failed and there
+        is no ``override``; with every gate passed nothing is overridden (FR-MR-2, 3).
+        Refused, before any gate runs, for a version not registered, the stage it is in, a
+        blank actor or reason, and a version with a promotion running (T58-D1 to T58-D3).
+        Box 4's release module runs the gates as eval jobs on the clock (T2-D9).
         """
+        ...
+
+    def promotion(self, id: int) -> Promotion:
+        """The promotion numbered ``id``, as of now. Refused for one the lab did not start."""
         ...
