@@ -8,6 +8,7 @@ from orrery.common.core.labdir import LabDir, RunDir
 from orrery.common.core.rng import Rng
 from orrery.common.core.units import Dimension, Unit, UnitError, convert
 from orrery.common.core.value import MAX_DERIVATION_DEPTH, Derivation, Provenance, Value
+from orrery.common.core.virtualtime import VirtualTime
 
 __all__ = [
     "MAX_DERIVATION_DEPTH",
@@ -28,6 +29,7 @@ __all__ = [
     "Unit",
     "UnitError",
     "Value",
+    "VirtualTime",
     "convert",
     "load_config",
 ]

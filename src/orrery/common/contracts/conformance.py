@@ -2,22 +2,33 @@
 
 import math
 import tempfile
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic import ValidationError
 
-from orrery.common.contracts import fixtures
+from orrery.common.contracts import fixtures, standard_metrics
 from orrery.common.contracts.cost import SUM_TOLERANCE, PerformanceModel, ServingIterationCost
 from orrery.common.contracts.hardware import ClusterSpec, Placement
 from orrery.common.contracts.host import Calibration
+from orrery.common.contracts.metrics import (
+    LabelName,
+    MetricKind,
+    MetricName,
+    MetricSample,
+    MetricSink,
+    MetricSpec,
+)
 from orrery.common.contracts.workload import BatchState, ModelSpec, ParallelPlan, SequenceState
 from orrery.common.core import (
     ConfigError,
     Contract,
+    FrozenMap,
     Provenance,
     Unit,
     Value,
+    VirtualTime,
     convert,
     load_config,
 )
@@ -195,3 +206,146 @@ def check_performance_model(model: PerformanceModel) -> None:
     for what, more in (("cached", serve(8192, 1)), ("new", serve(2048, 512))):
         if more.total.to(Unit.S).magnitude < base.total.to(Unit.S).magnitude:
             raise AssertionError(f"a serving iteration with more {what} tokens is faster")
+
+
+def _sample(
+    spec: MetricSpec, t: float, magnitude: float, unit: Unit | None = None, **labels: str
+) -> MetricSample:
+    return MetricSample(
+        name=spec.name,
+        labels=FrozenMap(labels),
+        value=Value(
+            magnitude=magnitude,
+            unit=spec.unit if unit is None else unit,
+            provenance=Provenance.MODELED,
+        ),
+        t=VirtualTime(t),
+    )
+
+
+_GAUGE = MetricSpec(
+    name=MetricName("conformance_share_ratio"),
+    kind=MetricKind.GAUGE,
+    unit=Unit.ONE,
+    labels=(LabelName("a"), LabelName("b")),
+    help="A gauge to check sinks with.",
+)
+_COUNTER = MetricSpec(
+    name=MetricName("conformance_tokens_total"),
+    kind=MetricKind.COUNTER,
+    unit=Unit.TOKENS,
+    help="A counter to check sinks with.",
+)
+
+
+def _emit_valid(sink: MetricSink, sample: MetricSample, when: str = "") -> None:
+    try:
+        sink.emit(sample)
+    except ValueError as error:
+        raise AssertionError(f"a sink refuses a valid sample{when}: {error}") from error
+
+
+def check_metric_sink(make_sink: Callable[[Sequence[MetricSpec]], MetricSink]) -> None:
+    """Raise ``AssertionError`` unless the sinks ``make_sink`` builds keep the sink contract.
+
+    ``make_sink(specs)`` builds an empty sink that takes exactly the metrics ``specs``
+    declares. A sink of the standard metrics must take the fixtures' samples and give them
+    back whole: magnitude, band, provenance and derivation. A sink must give back what it
+    was given in time order, and in emit order at equal times across series; match labels
+    by exact equality on any subset of them; bound times as ``start <= t < end``; take a
+    negative gauge; and refuse, with ``ValueError`` and storing nothing (not even its time),
+    an undeclared metric, a sample in another unit (even of the same dimension), a missing
+    or extra label, a negative counter, and a sample earlier than its series' latest. A
+    query of an undeclared metric, of a label the metric lacks or of a blank label value
+    raises ``ValueError``. The fake passes it; box 5 must too (T10-D8).
+    """
+    standard = make_sink(standard_metrics.ALL)
+    for sample in (
+        fixtures.gpu_utilization_sample(),
+        fixtures.time_to_first_token_sample(),
+        fixtures.measured_time_to_first_token_sample(),
+    ):
+        check_round_trip(sample)
+        _emit_valid(standard, sample)
+        if sample not in standard.query(sample.name):
+            raise AssertionError(f"a sample of {sample.name} does not read back whole")
+
+    sink = make_sink((_GAUGE, _COUNTER))
+    if sink.query(_COUNTER.name) != ():
+        raise AssertionError("a new sink has samples")
+    first = _sample(_GAUGE, 0, 0.1, a="1", b="x")
+    at_five = _sample(_GAUGE, 5, 0.2, a="1", b="x")
+    other = _sample(_GAUGE, 2, -0.3, a="10", b="x")  # a gauge may be negative
+    tie = _sample(_GAUGE, 5, 0.5, a="10", b="x")
+    again_at_five = _sample(_GAUGE, 5, 0.4, a="1", b="x")
+    for sample in (first, at_five, other, tie, again_at_five):
+        _emit_valid(sink, sample)
+    in_order = (first, other, at_five, tie, again_at_five)
+    if sink.query(_GAUGE.name) != in_order:
+        raise AssertionError(
+            "a sink does not give samples back as given, in time order and then emit order"
+        )
+    for labels, expected in (
+        ({"a": "1"}, (first, at_five, again_at_five)),
+        ({"a": "1", "b": "x"}, (first, at_five, again_at_five)),
+        ({"a": "10"}, (other, tie)),
+        ({"b": "x"}, in_order),
+        ({"a": "3"}, ()),
+    ):
+        if sink.query(_GAUGE.name, labels) != expected:
+            raise AssertionError(f"a sink does not match the labels {labels} by equality")
+    for start, end, expected in (
+        (2, 5, (other,)),
+        (5, None, (at_five, tie, again_at_five)),
+        (None, 0, ()),
+        (None, 2, (first,)),
+    ):
+        got = sink.query(
+            _GAUGE.name,
+            start=None if start is None else VirtualTime(start),
+            end=None if end is None else VirtualTime(end),
+        )
+        if got != expected:
+            raise AssertionError(f"a sink does not bound times as {start} <= t < {end}")
+
+    undeclared = MetricSpec(
+        name=MetricName("conformance_undeclared"),
+        kind=MetricKind.GAUGE,
+        unit=Unit.ONE,
+        help="Not given to the sink.",
+    )
+    for what, sample in (
+        ("an undeclared metric", _sample(undeclared, 6, 1)),
+        ("a sample in another unit", _sample(_GAUGE, 6, 50, Unit.PERCENT, a="1", b="x")),
+        ("a sample of another dimension", _sample(_GAUGE, 6, 1, Unit.S, a="1", b="x")),
+        ("a sample missing a label", _sample(_GAUGE, 6, 0.5, a="1")),
+        ("a sample with an extra label", _sample(_GAUGE, 6, 0.5, a="1", b="x", c="y")),
+        ("a negative counter", _sample(_COUNTER, 6, -1)),
+        ("a sample earlier than its series' latest", _sample(_GAUGE, 4, 0.5, a="1", b="x")),
+    ):
+        try:
+            sink.emit(sample)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"a sink takes {what}")
+        if sink.query(_GAUGE.name) != in_order or sink.query(_COUNTER.name) != ():
+            raise AssertionError(f"a sink stores {what} it refused")
+    # The refused samples at 6 must not have moved the series' latest past 5.
+    later = _sample(_GAUGE, 5.5, 0.6, a="1", b="x")
+    counted = _sample(_COUNTER, 6, 0)
+    for sample in (later, counted):
+        _emit_valid(sink, sample, " after refusing others")
+    if sink.query(_GAUGE.name) != (*in_order, later) or sink.query(_COUNTER.name) != (counted,):
+        raise AssertionError("a sink does not keep valid samples emitted after refused ones")
+    for what, call in (
+        ("an undeclared metric", lambda: sink.query(undeclared.name)),
+        ("a label the metric lacks", lambda: sink.query(_GAUGE.name, {"c": "y"})),
+        ("a blank label value", lambda: sink.query(_GAUGE.name, {"a": ""})),
+    ):
+        try:
+            call()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"a sink answers a query of {what}")

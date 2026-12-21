@@ -4,6 +4,7 @@ Each function builds a fresh instance. Published model shapes name the config th
 published hardware numbers cite their source, and the rest are labelled illustrative. All
 hardware numbers are Assumed Values, and so is the calibration. The cost outputs are the
 fake performance model's (``FakePerformanceModel``) on the preset, so they are Modeled.
+The metric samples are illustrative, one of each provenance a serving metric carries.
 """
 
 from orrery.common.contracts.cost import (
@@ -35,7 +36,9 @@ from orrery.common.contracts.host import (
     HostProfile,
     OpKind,
 )
+from orrery.common.contracts.metrics import MetricSample
 from orrery.common.contracts.preset import Preset
+from orrery.common.contracts.standard_metrics import GPU_UTILIZATION, TIME_TO_FIRST_TOKEN
 from orrery.common.contracts.workload import (
     BatchState,
     HuggingFaceModel,
@@ -44,7 +47,7 @@ from orrery.common.contracts.workload import (
     SequenceState,
     ServingLayout,
 )
-from orrery.common.core import Derivation, Provenance, Unit, Value
+from orrery.common.core import Derivation, FrozenMap, Provenance, Unit, Value, VirtualTime
 
 
 def tiny_dense_model() -> HuggingFaceModel:
@@ -471,4 +474,45 @@ def large_dense_serving_iteration_cost() -> ServingIterationCost:
         large_dense_serving_layout(),
         preset.cluster,
         h100_calibration(),
+    )
+
+
+def gpu_utilization_sample() -> MetricSample:
+    """GPU 3 of node 12 of the multi-rack cluster, 87% busy an hour in: Modeled, illustrative."""
+    return MetricSample(
+        name=GPU_UTILIZATION.name,
+        labels=FrozenMap({"cluster": multi_rack_cluster().name, "node": "12", "gpu": "3"}),
+        value=Value(
+            magnitude=87.0,
+            unit=Unit.PERCENT,
+            provenance=Provenance.MODELED,
+            derivation=Derivation(formula="illustrative", source=_ILLUSTRATIVE),
+        ),
+        t=VirtualTime(3600.0),
+    )
+
+
+def time_to_first_token_sample() -> MetricSample:
+    """A simulated request's time to first token on a deployment: Modeled, illustrative."""
+    return MetricSample(
+        name=TIME_TO_FIRST_TOKEN.name,
+        labels=FrozenMap({"deployment": "chat-deploy", "model_name": "chat-model:v4"}),
+        value=Value(
+            magnitude=0.42,
+            unit=Unit.S,
+            provenance=Provenance.MODELED,
+            band=(0.35, 0.5),
+            derivation=Derivation(formula="queueing + prefill", source=_ILLUSTRATIVE),
+        ),
+        t=VirtualTime(7200.5),
+    )
+
+
+def measured_time_to_first_token_sample() -> MetricSample:
+    """A request the real proxy engine answered: Measured at proxy scale, illustrative."""
+    return MetricSample(
+        name=TIME_TO_FIRST_TOKEN.name,
+        labels=FrozenMap({"deployment": "chat-deploy", "model_name": "chat-model:v4"}),
+        value=Value(magnitude=0.031, unit=Unit.S, provenance=Provenance.MEASURED),
+        t=VirtualTime(7200.5),
     )

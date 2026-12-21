@@ -44,6 +44,9 @@ _ALL: list[Callable[[], Contract]] = [
     fixtures.decode_batch_state,
     fixtures.large_dense_serving_iteration_cost,
     fixtures.large_dense_preset,
+    fixtures.gpu_utilization_sample,
+    fixtures.time_to_first_token_sample,
+    fixtures.measured_time_to_first_token_sample,
 ]
 
 
