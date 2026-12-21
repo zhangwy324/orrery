@@ -3,6 +3,7 @@ from pydantic import ValidationError
 
 from orrery.common import (
     Calibration,
+    Dimension,
     EfficiencyCurve,
     EfficiencyPoint,
     HostAccelerator,
@@ -31,12 +32,25 @@ def _gpu(**fields: object) -> HostAccelerator:
     return HostAccelerator(**{**base, **fields})  # pyright: ignore[reportArgumentType]
 
 
-def _point(flop: float, efficiency: float = 0.5) -> EfficiencyPoint:
-    return EfficiencyPoint(flop=flop, efficiency=efficiency)
+def _point(size: float, efficiency: float = 0.5) -> EfficiencyPoint:
+    return EfficiencyPoint(size=size, efficiency=efficiency)
+
+
+def _unit(op: OpKind) -> Unit:
+    return Unit.FLOP if op in (OpKind.GEMM, OpKind.ATTENTION) else Unit.B
 
 
 def _curve(op: OpKind = OpKind.GEMM, precision: Precision = Precision.BF16) -> EfficiencyCurve:
-    return EfficiencyCurve(op=op, precision=precision, points=(_point(1e6),))
+    return EfficiencyCurve(op=op, precision=precision, size_unit=_unit(op), points=(_point(1e6),))
+
+
+def _calibration(**fields: object) -> Calibration:
+    base: dict[str, object] = {
+        "accelerator": "gpu",
+        "provenance": Provenance.MEASURED,
+        "source": "bench",
+    }
+    return Calibration(**{**base, **fields})  # pyright: ignore[reportArgumentType]
 
 
 def test_a_cpu_only_host_has_no_accelerator() -> None:
@@ -104,7 +118,7 @@ def test_host_memory_must_be_data() -> None:
 
 
 @pytest.mark.parametrize(
-    ("flop", "efficiency", "problem"),
+    ("size", "efficiency", "problem"),
     [
         (0, 0.5, "greater than 0"),
         (float("inf"), 0.5, "finite"),
@@ -113,37 +127,69 @@ def test_host_memory_must_be_data() -> None:
     ],
 )
 def test_an_efficiency_point_is_a_positive_size_and_a_fraction_of_peak(
-    flop: float, efficiency: float, problem: str
+    size: float, efficiency: float, problem: str
 ) -> None:
     with pytest.raises(ValidationError, match=problem):
-        EfficiencyPoint(flop=flop, efficiency=efficiency)
+        EfficiencyPoint(size=size, efficiency=efficiency)
 
 
 def test_an_op_may_run_at_full_peak() -> None:
-    assert EfficiencyPoint(flop=1e12, efficiency=1.0).efficiency == 1.0
+    assert EfficiencyPoint(size=1e12, efficiency=1.0).efficiency == 1.0
 
 
 def test_a_curve_has_at_least_one_point() -> None:
     with pytest.raises(ValidationError, match="points"):
-        EfficiencyCurve(op=OpKind.GEMM, precision=Precision.BF16, points=())
+        EfficiencyCurve(op=OpKind.GEMM, precision=Precision.BF16, size_unit=Unit.FLOP, points=())
 
 
 @pytest.mark.parametrize("sizes", [(1e6, 1e6), (1e9, 1e6)])
 def test_curve_sizes_strictly_increase(sizes: tuple[float, float]) -> None:
     with pytest.raises(ValidationError, match="strictly increasing"):
         EfficiencyCurve(
-            op=OpKind.GEMM, precision=Precision.BF16, points=tuple(_point(s) for s in sizes)
+            op=OpKind.GEMM,
+            precision=Precision.BF16,
+            size_unit=Unit.FLOP,
+            points=tuple(_point(s) for s in sizes),
+        )
+
+
+@pytest.mark.parametrize(
+    ("op", "dimension"),
+    [
+        (OpKind.GEMM, Dimension.COMPUTE),
+        (OpKind.ATTENTION, Dimension.COMPUTE),
+        (OpKind.ELEMENTWISE, Dimension.DATA),
+        (OpKind.NORM, Dimension.DATA),
+        (OpKind.REDUCTION, Dimension.DATA),
+        (OpKind.MEMCPY, Dimension.DATA),
+    ],
+)
+def test_compute_bound_ops_are_sized_in_flop_and_memory_bound_ones_in_bytes(
+    op: OpKind, dimension: Dimension
+) -> None:
+    assert op.size_dimension is dimension
+    right = Unit.GFLOP if dimension is Dimension.COMPUTE else Unit.MIB
+    wrong = Unit.B if dimension is Dimension.COMPUTE else Unit.FLOP
+    curve = EfficiencyCurve(op=op, precision=Precision.BF16, size_unit=right, points=(_point(1),))
+    check_round_trip(curve)
+    with pytest.raises(ValidationError, match=f"a {op} curve is sized in {dimension}"):
+        EfficiencyCurve(op=op, precision=Precision.BF16, size_unit=wrong, points=(_point(1),))
+
+
+def test_a_curve_size_unit_must_be_a_size() -> None:
+    with pytest.raises(ValidationError, match="not time"):
+        EfficiencyCurve(
+            op=OpKind.GEMM, precision=Precision.BF16, size_unit=Unit.S, points=(_point(1),)
         )
 
 
 def test_a_calibration_gives_one_curve_per_op_and_precision() -> None:
-    calibration = Calibration(
-        accelerator="gpu",
-        source="bench",
+    calibration = _calibration(
         curves=(
             EfficiencyCurve(
                 op=OpKind.GEMM,
                 precision=Precision.BF16,
+                size_unit=Unit.FLOP,
                 points=(_point(1e6, 0.05), _point(1e9, 0.45), _point(1e12, 0.8)),
             ),
             _curve(OpKind.ELEMENTWISE),
@@ -156,25 +202,39 @@ def test_a_calibration_gives_one_curve_per_op_and_precision() -> None:
     assert calibration.curve(OpKind.ATTENTION, Precision.BF16) is None
     check_round_trip(calibration)
     with pytest.raises(ValidationError, match="more than one curve"):
-        Calibration(
-            accelerator="gpu",
-            provenance=Provenance.MEASURED,
-            source="bench",
-            curves=(_curve(), _curve()),
-        )
+        _calibration(curves=(_curve(), _curve()))
 
 
-@pytest.mark.parametrize(
-    "provenance", [Provenance.ASSUMED, Provenance.MODELED, Provenance.EXTRAPOLATED]
-)
-def test_a_calibration_is_measured(provenance: Provenance) -> None:
-    assert Calibration(accelerator="gpu", source="bench").provenance is Provenance.MEASURED
+@pytest.mark.parametrize("provenance", [Provenance.MEASURED, Provenance.ASSUMED])
+def test_a_calibration_is_measured_on_the_host_or_assumed_from_a_catalogue(
+    provenance: Provenance,
+) -> None:
+    calibration = _calibration(provenance=provenance)
+    assert calibration.provenance is provenance
+    check_round_trip(calibration)
+
+
+@pytest.mark.parametrize("provenance", [Provenance.MODELED, Provenance.EXTRAPOLATED])
+def test_a_calibration_is_never_modeled_or_extrapolated(provenance: Provenance) -> None:
     with pytest.raises(ValidationError, match="provenance"):
-        Calibration(accelerator="gpu", provenance=provenance, source="bench")  # pyright: ignore[reportArgumentType]
+        _calibration(provenance=provenance)
+
+
+def test_a_calibration_states_its_provenance() -> None:
+    with pytest.raises(ValidationError, match="provenance"):
+        Calibration(accelerator="gpu", source="bench")  # pyright: ignore[reportCallIssue]
+
+
+def test_the_calibration_fixture_is_assumed_for_the_fixture_accelerator() -> None:
+    calibration = fixtures.h100_calibration()
+    assert calibration.provenance is Provenance.ASSUMED
+    assert calibration.accelerator == fixtures.h100_accelerator().name
+    for op in OpKind:
+        assert calibration.curve(op, Precision.BF16) is not None
+    assert calibration.curve(OpKind.GEMM, Precision.FP8) is not None
 
 
 @pytest.mark.parametrize("field", ["accelerator", "source"])
 def test_a_calibration_names_its_accelerator_and_source(field: str) -> None:
-    fields = {"accelerator": "gpu", "source": "bench", field: ""}
     with pytest.raises(ValidationError, match=field):
-        Calibration(**fields)  # pyright: ignore[reportArgumentType]
+        _calibration(**{field: ""})

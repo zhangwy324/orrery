@@ -34,6 +34,7 @@ _ALL: list[Callable[[], Contract]] = [
     fixtures.h100_accelerator,
     fixtures.dgx_h100_node,
     fixtures.desktop_host_profile,
+    fixtures.h100_calibration,
     fixtures.large_dense_preset,
 ]
 

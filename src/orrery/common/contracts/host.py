@@ -8,7 +8,7 @@ from pydantic import Field, model_validator
 
 from orrery.common.contracts.hardware import PeakCompute, check_measure, check_unique_precisions
 from orrery.common.contracts.workload import Precision
-from orrery.common.core import Contract, Dimension, NonBlank, Provenance, Value
+from orrery.common.core import Contract, Dimension, NonBlank, Provenance, Unit, Value
 
 
 class HostAccelerator(Contract):
@@ -59,7 +59,12 @@ class HostProfile(Contract):
 
 
 class OpKind(StrEnum):
-    """A kind of op the performance model costs with its own efficiency curve."""
+    """A kind of op the performance model costs with its own efficiency curve.
+
+    Compute-bound kinds (gemm, attention) are sized in FLOP and run at a fraction of peak
+    compute; memory-bound ones (elementwise, norm, reduction, memcpy) are sized in bytes
+    moved and run at a fraction of memory bandwidth (T27-D2).
+    """
 
     GEMM = "gemm"
     ATTENTION = "attention"
@@ -68,40 +73,62 @@ class OpKind(StrEnum):
     REDUCTION = "reduction"
     MEMCPY = "memcpy"
 
+    @property
+    def size_dimension(self) -> Dimension:
+        """What this kind's sizes measure: ``COMPUTE`` (FLOP) or ``DATA`` (bytes moved)."""
+        if self in (OpKind.GEMM, OpKind.ATTENTION):
+            return Dimension.COMPUTE
+        return Dimension.DATA
+
 
 class EfficiencyPoint(Contract):
-    """One sample: an op of ``flop`` floating-point operations ran at ``efficiency`` times peak."""
+    """One sample: an op of ``size`` (in its curve's ``size_unit``) ran at ``efficiency``.
 
-    flop: float = Field(gt=0, allow_inf_nan=False)
+    Efficiency is the fraction of peak compute for a compute-bound op, and of memory
+    bandwidth for a memory-bound one (``OpKind.size_dimension``).
+    """
+
+    size: float = Field(gt=0, allow_inf_nan=False)
     efficiency: float = Field(gt=0, le=1)
 
 
 class EfficiencyCurve(Contract):
     """Efficiency against op size for one op kind and precision; sizes strictly increase.
 
-    How to read between points is the performance model's choice (T8-D8).
+    ``size_unit`` is the unit of every point's size and must measure the op kind's size
+    dimension: FLOP for a compute-bound kind, bytes for a memory-bound one (T27-D2). How to
+    read between points is the performance model's choice (T8-D8).
     """
 
     op: OpKind
     precision: Precision
+    size_unit: Unit
     points: tuple[EfficiencyPoint, ...] = Field(min_length=1)
 
     @model_validator(mode="after")
-    def _increasing(self) -> Self:
-        sizes = [p.flop for p in self.points]
+    def _consistent(self) -> Self:
+        wanted = self.op.size_dimension
+        if self.size_unit.dimension is not wanted:
+            raise ValueError(
+                f"a {self.op} curve is sized in {wanted}, not {self.size_unit.dimension} "
+                f"({self.size_unit.value!r})"
+            )
+        sizes = [p.size for p in self.points]
         if any(a >= b for a, b in itertools.pairwise(sizes)):
             raise ValueError("efficiency points must have strictly increasing sizes")
         return self
 
 
 class Calibration(Contract):
-    """Per-op efficiency curves for one accelerator (PRD §6.2), measured, with their source.
+    """Per-op efficiency curves for one accelerator (PRD §6.2), with their source.
 
-    Each (op, precision) has at most one curve (T8-D8).
+    Measured when calibration runs on the host produced it; Assumed when it is a catalogue
+    curve taken from published benchmarks (T27-D1). The label is required. Each
+    (op, precision) has at most one curve (T8-D8).
     """
 
     accelerator: NonBlank
-    provenance: Literal[Provenance.MEASURED] = Provenance.MEASURED
+    provenance: Literal[Provenance.MEASURED, Provenance.ASSUMED]
     source: NonBlank
     curves: tuple[EfficiencyCurve, ...] = ()
 
