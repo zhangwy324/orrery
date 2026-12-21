@@ -77,18 +77,19 @@ def test_changed_lines_skips_deleted_and_non_python_files() -> None:
 
 
 def test_changed_lines_never_reads_hunk_content_as_headers() -> None:
-    # Added lines whose text is "++ b/src/other.py" and "@@ -9 +9 @@".
-    diff = "+++ b/src/a.py\n@@ -1 +1,3 @@\n-x\n+++ b/src/other.py\n+@@ -9 +9 @@\n+y\n"
-    assert mc.changed_lines(diff) == {"src/a.py": frozenset({1, 2, 3})}
+    # The first hunk adds a line whose text is "++ b/src/other.py"; the second hunk is still a.py's.
+    diff = "+++ b/src/a.py\n@@ -1 +1,2 @@\n-x\n+++ b/src/other.py\n+y\n@@ -9 +10 @@\n-p\n+q\n"
+    assert mc.changed_lines(diff) == {"src/a.py": frozenset({1, 2, 10})}
 
 
 def test_changed_lines_skips_no_newline_markers() -> None:
+    # The marker is not one of the hunk's lines, so "+++ b/src/b.py" after it is still content.
     diff = (
-        "+++ b/src/a.py\n@@ -1 +1 @@\n-x\n\\ No newline at end of file\n+++ b/src/b.py\n"
-        "\\ No newline at end of file\n"
-        "+++ b/src/c.py\n@@ -4 +4 @@\n-x\n+y\n"
+        "+++ b/src/a.py\n"
+        "@@ -1 +1 @@\n-x\n\\ No newline at end of file\n+++ b/src/b.py\n"
+        "@@ -4 +4 @@\n-p\n+q\n"
     )
-    assert mc.changed_lines(diff) == {"src/a.py": frozenset({1}), "src/c.py": frozenset({4})}
+    assert mc.changed_lines(diff) == {"src/a.py": frozenset({1, 4})}
 
 
 def test_changed_lines_from_a_real_git_diff(tmp_path: Path) -> None:
