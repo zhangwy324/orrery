@@ -1456,7 +1456,8 @@ def check_lab_api(make_lab: Callable[[ClusterSpec, LabDir], LabAPI]) -> None:
     - register a completed run with its proxy's model, its end's checkpoint and data, and
       its record; with a parent; and at an earlier checkpoint it saved, if it saved one;
     - end a training run cancelled after it saved a checkpoint with the data it read, and
-      register it at that checkpoint with that data;
+      register it at that checkpoint with that data (the check advances the clock in
+      doubling steps, so a Real training run must save a checkpoint before half its time);
     - promote a version as asked, refusing an unregistered version or the stage it is in.
 
     On the one-node fixture cluster it must refuse a job asking for more nodes than that.
@@ -1636,7 +1637,7 @@ def _check_register_stopped(lab: LabAPI, who: str) -> None:
         )
         lab.run_until(VirtualTime(start + step))
         step *= 2
-    else:
+    if not saved():
         raise AssertionError(f"{who} does not run a training run to its first checkpoint")
     if not queued():
         raise AssertionError(f"{who} ends a training run as it saves its first checkpoint")
