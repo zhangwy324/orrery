@@ -11,6 +11,7 @@ from orrery.common import (
     ClusterSpec,
     Contract,
     FakePerformanceModel,
+    FrozenMap,
     MemoryReport,
     ModelSpec,
     ParallelPlan,
@@ -92,16 +93,25 @@ def test_a_contract_that_loads_differently_through_load_config_fails() -> None:
     assert _comparisons == 2
 
 
-@pytest.mark.parametrize(
-    "contract",
-    [
-        _Ok(name="x", scale=math.inf),  # reads back from JSON (T7-D14), not a YAML 1.2 number
-        _Ok(name="a\x85b"),  # PyYAML would read U+0085 (NEL) as a line break
-    ],
-)
-def test_a_contract_that_does_not_load_through_load_config_fails(contract: _Ok) -> None:
+def test_a_contract_that_does_not_load_through_load_config_fails() -> None:
+    # Infinity reads back from JSON (T7-D14) but is not a YAML 1.2 number.
     with pytest.raises(AssertionError, match="does not load through load_config"):
-        check_round_trip(contract)
+        check_round_trip(_Ok(name="x", scale=math.inf))
+
+
+class _Labelled(Contract):
+    name: str
+    labels: FrozenMap[str]
+    inner: _Ok
+
+
+@pytest.mark.parametrize("char", ["\x85", "\u2028", "\u2029"])
+def test_a_contract_holding_a_yaml_1_1_line_break_round_trips(char: str) -> None:
+    # PyYAML reads NEL, LS and PS as line breaks, so they must be written escaped.
+    text = f"a{char}b"
+    check_round_trip(
+        _Labelled(name=text, labels=FrozenMap({text: text}), inner=_Ok(name=text, sizes=(1,)))
+    )
 
 
 def _modeled(value: Value, magnitude: float) -> Value:

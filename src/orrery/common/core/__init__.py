@@ -1,7 +1,7 @@
 """Common's core: the vocabulary every contract is built from."""
 
 from orrery.common.core.config import ConfigError, load_config
-from orrery.common.core.contract import Contract, NonBlank
+from orrery.common.core.contract import Contract, NonBlank, escape_json_line_breaks
 from orrery.common.core.frozenmap import FrozenMap
 from orrery.common.core.ids import IdMinter, IdsIssued, JobId, RunId
 from orrery.common.core.labdir import LabDir, RunDir
@@ -31,5 +31,6 @@ __all__ = [
     "Value",
     "VirtualTime",
     "convert",
+    "escape_json_line_breaks",
     "load_config",
 ]
