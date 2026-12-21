@@ -161,7 +161,9 @@ def test_a_decode_is_memory_bound_and_a_long_prefill_math_bound() -> None:
 def test_a_decode_reads_every_weight_and_the_kv_cache(
     kv_precision: Precision, kv_bytes: int
 ) -> None:
-    layout = ServingLayout(tensor_parallel_size=8, kv_cache_precision=kv_precision)
+    layout = fixtures.large_dense_serving_layout().model_copy(
+        update={"kv_cache_precision": kv_precision}
+    )
     cost = _serve(cached=2048, sequences=64, layout=layout)
     params = 70_552_387_584  # the large dense preset's parameters
     kv = 2 * 80 * 1024 * (2048 + 1) * 64 * kv_bytes  # K and V, 80 layers, 8 KV heads of 128

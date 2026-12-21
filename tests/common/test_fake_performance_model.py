@@ -359,7 +359,8 @@ def test_a_run_reports_its_tokens_over_its_time_as_throughput() -> None:
     plan = _plan()
     args = (fixtures.tiny_dense_model(), plan, cluster, placement, fixtures.h100_calibration())
     run = _FAKE.training_run(*args, _tokens(plan.tokens_per_step * 10))
-    tokens = run.steps * plan.tokens_per_step
+    assert run.steps == 10
+    tokens = 10 * plan.tokens_per_step
     assert run.throughput.magnitude == pytest.approx(tokens / run.time.to(Unit.S).magnitude)
 
 
@@ -371,9 +372,12 @@ def _weights(model: ModelSpec) -> float:
 
 def test_a_single_stage_holds_every_parameter_embedding_and_head_included() -> None:
     # 4 layers of 4 * 256^2 attention and 3 * 256 * 1024 MLP weights, and a 32,000 x 256
-    # embedding and output head, 2 bytes each.
+    # embedding and an untied output head of the same size, 2 bytes each.
+    config = fixtures.tiny_dense_model().config
+    assert isinstance(config, dict)
+    untied = HuggingFaceModel(config={**config, "tie_word_embeddings": False})
     parameters = 4 * (4 * 256**2 + 3 * 256 * 1024) + 2 * 32000 * 256
-    assert _weights(fixtures.tiny_dense_model()) == 2 * parameters
+    assert _weights(untied) == pytest.approx(2 * parameters, rel=1e-12)
 
 
 def test_activations_are_bytes_per_token_per_hidden_unit_per_layer() -> None:

@@ -189,8 +189,10 @@ def test_weights_and_kv_cache_take_their_precisions_bytes(
 ) -> None:
     # Llama 3 70B over 8 accelerators: 70.6B weights, and 2 * 80 * 1,024 KV elements a token.
     memory = _held(weight_precision=precision, kv_cache_precision=precision)
-    assert memory.weights.to(Unit.B).magnitude == 70_552_387_584 * bytes_ / 8
-    assert memory.kv_cache_per_token.to(Unit.B).magnitude == 2 * 80 * 1024 * bytes_ / 8
+    weights = memory.weights.to(Unit.B).magnitude
+    assert weights == pytest.approx(70_552_387_584 * bytes_ / 8, rel=1e-12)
+    per_token = memory.kv_cache_per_token.to(Unit.B).magnitude
+    assert per_token == pytest.approx(2 * 80 * 1024 * bytes_ / 8, rel=1e-12)
 
 
 def test_a_mixture_of_two_experts_may_be_split_by_expert_parallelism() -> None:

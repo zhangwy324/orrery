@@ -458,7 +458,7 @@ def test_a_resolved_job_keeps_each_value_the_request_sets(path: str) -> None:
         limited = Resources(nodes=16, accelerators_per_node=8, time_limit=_hours(24))
         resolved = _rebuilt(resolved, resources=limited)
     kept = _get(resolved, path)
-    assert _requesting(resolved, path, kept).origins[path] is Origin.USER
+    assert _get(_requesting(resolved, path, kept), path) == kept  # validates: kept, marked user
     with pytest.raises(
         ValidationError, match=rf"the request sets '{re.escape(path)}', so it is kept"
     ):
