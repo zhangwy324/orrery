@@ -5,8 +5,9 @@ published hardware numbers cite their source, and the rest are labelled illustra
 hardware numbers are Assumed Values, and so is the calibration. The cost outputs are the
 fake performance model's (``FakePerformanceModel``) on the preset, so they are Modeled.
 The metric samples are illustrative, one of each provenance a serving metric carries.
-The real jobs and the eval result are illustrative; the datasets' ids and licences are as
-published on the Hugging Face Hub (FineWeb-Edu ODC-By 1.0, WikiText CC BY-SA 3.0).
+The real jobs, the eval result and the model versions are illustrative; the datasets' ids
+and licences are as published on the Hugging Face Hub (FineWeb-Edu ODC-By 1.0, WikiText
+CC BY-SA 3.0).
 """
 
 import math
@@ -54,6 +55,15 @@ from orrery.common.contracts.host import (
 )
 from orrery.common.contracts.metrics import MetricSample
 from orrery.common.contracts.preset import Preset
+from orrery.common.contracts.registry import (
+    Bound,
+    GateResult,
+    Lineage,
+    ModelName,
+    ModelVersion,
+    Stage,
+    StageChange,
+)
 from orrery.common.contracts.request import (
     DEFAULT_TOKENS_PER_PARAMETER,
     Conflict,
@@ -1232,4 +1242,65 @@ def resolutions() -> tuple[tuple[JobRequest, ResolvedJob | Infeasible], ...]:
         (modeled_training_request(), modeled_training_resolution()),
         (eval_request(), eval_resolution()),
         (serving_job_request(), serving_resolution()),
+    )
+
+
+# The model registry (FR-MR-1): the tiny dense training run, run 1, registered as
+# ``chat-model:v1`` and gated on its eval, run 3. Actors, times and thresholds are illustrative.
+
+CHAT_MODEL = ModelName("chat-model")
+
+
+def tiny_dense_lineage() -> Lineage:
+    """Run 1's lineage: the tiny dense model, FineWeb-Edu, its run record, and no parent."""
+    return Lineage(
+        model=tiny_dense_model(),
+        data=(fineweb_edu_data_record(),),
+        record=tiny_dense_run_record(),
+    )
+
+
+def tiny_dense_model_version() -> ModelVersion:
+    """``chat-model:v1``: run 1's last checkpoint, registered as a candidate at one hour."""
+    trained = tiny_dense_training_job()
+    return ModelVersion(
+        name=CHAT_MODEL,
+        version=1,
+        checkpoint=CheckpointRef(run_id=trained.run_id, step=trained.steps),
+        lineage=tiny_dense_lineage(),
+        registered_by="release-manager",
+        registered_at=VirtualTime(3600),
+    )
+
+
+def passing_gate_result() -> GateResult:
+    """A held-out loss of at most 3.5: the eval's 3.4 passes."""
+    return GateResult(
+        result=tiny_dense_eval_result(), task="heldout/loss", bound=Bound.AT_MOST, threshold=3.5
+    )
+
+
+def failing_gate_result() -> GateResult:
+    """A held-out loss of at most 3.0: the eval's 3.4 fails."""
+    return GateResult(
+        result=tiny_dense_eval_result(), task="heldout/loss", bound=Bound.AT_MOST, threshold=3.0
+    )
+
+
+def staged_model_version() -> ModelVersion:
+    """``chat-model:v1`` promoted to staging at two hours, on its passing gate."""
+    return ModelVersion.model_validate(
+        {
+            **dict(tiny_dense_model_version()),
+            "history": (
+                StageChange(
+                    from_stage=Stage.CANDIDATE,
+                    to_stage=Stage.STAGING,
+                    actor="release-manager",
+                    t=VirtualTime(7200),
+                    reason="held-out loss within the staging gate",
+                    gates=(passing_gate_result(),),
+                ),
+            ),
+        }
     )

@@ -36,6 +36,15 @@ from orrery.common.contracts.metrics import (
     MetricSink,
     MetricSpec,
 )
+from orrery.common.contracts.registry import (
+    Lineage,
+    ModelName,
+    ModelRegistry,
+    ModelVersion,
+    ModelVersionRef,
+    Stage,
+    StageChange,
+)
 from orrery.common.contracts.request import (
     DEFAULT_TOKENS_PER_PARAMETER,
     RATIO_TOLERANCE,
@@ -1018,3 +1027,172 @@ def check_resolver(resolver: Resolver) -> None:
                     f"the resolution of {request!r} does not take its {field} from the "
                     "checkpoint's run"
                 )
+
+
+def check_registry(make_registry: Callable[[], ModelRegistry]) -> None:
+    """Raise ``AssertionError`` unless the registries ``make_registry`` builds keep the contract.
+
+    ``make_registry()`` builds an empty registry. It must number each name's versions from 1
+    in the order registered, apart from other names; register each as a candidate with its
+    checkpoint, lineage, actor and time; give back what it registered (``get``, ``versions``,
+    ``names``) as copies a caller cannot change it through; and move a version between any
+    two stages, recording each change whole, gates included, and an override of a failed
+    gate. It must refuse, with ``ValueError`` and recording nothing: a checkpoint of another
+    run than the lineage's record, an unregistered parent, a blank actor, a version not
+    registered, a move to the version's own stage, a blank reason, a time before the
+    version's latest change, a failed gate without an override, an override with no
+    failed gate, and a gate on another checkpoint; ``get`` of a version not registered
+    raises ``KeyError``. ``InMemoryRegistry`` passes it; box 5 must too.
+    """
+    who = "a registry"
+    registry = make_registry()
+    expected = fixtures.tiny_dense_model_version()
+    lineage, checkpoint = expected.lineage, expected.checkpoint
+    name, t = fixtures.CHAT_MODEL, expected.registered_at
+    if registry.names() != () or registry.versions(name) != ():
+        raise AssertionError("a new registry holds versions")
+    first = registry.register(name, checkpoint, lineage, "release-manager", t)
+    if first != expected or first.stage is not Stage.CANDIDATE:
+        raise AssertionError("a registry does not register a version as given, a candidate")
+    check_round_trip(first)
+    v1 = first.ref
+    parented = Lineage.model_validate({**dict(lineage), "parent": v1})
+    second = registry.register(name, checkpoint, parented, "researcher", VirtualTime(4000))
+    other_name = ModelName("assistant-model")  # sorts first, registered second
+    other = registry.register(other_name, checkpoint, lineage, "researcher", VirtualTime(4100))
+    if (second.version, other.version) != (2, 1):
+        raise AssertionError("a registry does not number each name's versions from 1")
+    if registry.names() != (other_name, name):
+        raise AssertionError("a registry does not give back its names, sorted")
+    if registry.versions(name) != (first, second) or registry.get(second.ref) != second:
+        raise AssertionError("a registry does not give back the versions it registered")
+    # Copies: a caller changing a version's config payload changes nothing in the registry.
+    for given in (first, registry.get(v1), registry.versions(name)[0]):
+        config = given.lineage.record.config
+        if isinstance(config, dict):
+            config["tokens"] = 1
+        if registry.get(v1) != expected:
+            raise AssertionError("a registry can be changed through a version it gave back")
+
+    def everything() -> object:
+        return (registry.names(), *(registry.versions(n) for n in (name, other_name)))
+
+    run2 = CheckpointRef(run_id=RunId("run-2"), step=10)
+    unregistered = ModelVersionRef(name=name, version=9)
+    orphan = Lineage.model_validate(
+        {**dict(lineage), "parent": ModelVersionRef(name=ModelName("base-model"), version=1)}
+    )
+    staged = fixtures.staged_model_version().history[0]
+    gate, failed = fixtures.passing_gate_result(), fixtures.failing_gate_result()
+    elsewhere = gate.model_validate(
+        {
+            **dict(gate),
+            "result": gate.result.model_validate({**dict(gate.result), "checkpoint": run2}),
+        }
+    )
+    refusals: list[tuple[str, Callable[[], object]]] = [
+        (
+            "a checkpoint of another run than its lineage",
+            lambda: registry.register(name, run2, lineage, "a", t),
+        ),
+        ("an unregistered parent", lambda: registry.register(name, checkpoint, orphan, "a", t)),
+        ("a blank actor", lambda: registry.register(name, checkpoint, lineage, " ", t)),
+        (
+            "a move of a version not registered",
+            lambda: registry.set_stage(unregistered, Stage.STAGING, "a", t, "why"),
+        ),
+        (
+            "a move to the version's own stage",
+            lambda: registry.set_stage(v1, Stage.CANDIDATE, "a", t, "why"),
+        ),
+        ("a blank reason", lambda: registry.set_stage(v1, Stage.STAGING, "a", t, " ")),
+        (
+            "a move before the version was registered",
+            lambda: registry.set_stage(v1, Stage.STAGING, "a", VirtualTime(3599), "why"),
+        ),
+        (
+            "a failed gate without an override",
+            lambda: registry.set_stage(v1, Stage.STAGING, "a", t, "why", (gate, failed)),
+        ),
+        (
+            "an override with no failed gate",
+            lambda: registry.set_stage(v1, Stage.STAGING, "a", t, "why", (gate,), True),
+        ),
+        (
+            "a gate on another checkpoint",
+            lambda: registry.set_stage(v1, Stage.STAGING, "a", t, "why", (elsewhere,)),
+        ),
+    ]
+    for what, call in refusals:
+        _refuses(what, call, everything, who=who)
+    try:
+        registry.get(unregistered)
+    except KeyError:
+        pass
+    else:
+        raise AssertionError("a registry gets a version not registered")
+
+    moved = registry.set_stage(
+        v1, Stage.STAGING, staged.actor, staged.t, staged.reason, staged.gates
+    )
+    if moved != fixtures.staged_model_version() or registry.get(v1) != moved:
+        raise AssertionError("a registry does not record a stage change whole")
+    later = VirtualTime(9000)
+    _refuses(
+        "a move before the version's latest change",
+        lambda: registry.set_stage(v1, Stage.PRODUCTION, "a", VirtualTime(7199), "why"),
+        everything,
+        who=who,
+    )
+    overridden = registry.set_stage(
+        v1, Stage.PRODUCTION, "release-manager", later, "known regression", (failed,), True
+    )
+    archived = registry.set_stage(v1, Stage.ARCHIVED, "release-manager", later, "superseded")
+    back = registry.set_stage(v1, Stage.CANDIDATE, "researcher", later, "re-evaluate")
+    expected_history = (
+        staged,
+        StageChange(
+            from_stage=Stage.STAGING,
+            to_stage=Stage.PRODUCTION,
+            actor="release-manager",
+            t=later,
+            reason="known regression",
+            gates=(failed,),
+            overridden=True,
+        ),
+        StageChange(
+            from_stage=Stage.PRODUCTION,
+            to_stage=Stage.ARCHIVED,
+            actor="release-manager",
+            t=later,
+            reason="superseded",
+        ),
+        StageChange(
+            from_stage=Stage.ARCHIVED,
+            to_stage=Stage.CANDIDATE,
+            actor="researcher",
+            t=later,
+            reason="re-evaluate",
+        ),
+    )
+    if (overridden.stage, archived.stage, back.stage) != (
+        Stage.PRODUCTION,
+        Stage.ARCHIVED,
+        Stage.CANDIDATE,
+    ) or back.history != expected_history:
+        raise AssertionError("a registry does not record every stage change in order")
+    # Several versions of a name may share a stage (T13-D3).
+    _takes(
+        "a second version in production",
+        lambda: registry.set_stage(second.ref, Stage.PRODUCTION, "a", later, "why"),
+        who=who,
+    )
+    _takes(
+        "the first back in production",
+        lambda: registry.set_stage(v1, Stage.PRODUCTION, "a", later, "why"),
+        who=who,
+    )
+    final = registry.get(v1)
+    if not isinstance(final, ModelVersion):  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise AssertionError("a registry does not give back a ModelVersion")
+    check_round_trip(final)
