@@ -251,7 +251,7 @@ class ServingMemory(Contract):
         check_modeled(self.kv_tokens, Dimension.TOKENS, "KV tokens")
         tokens = convert(self.kv_tokens.magnitude, self.kv_tokens.unit, Unit.TOKENS)
         if tokens != math.floor(tokens):
-            raise ValueError(f"KV tokens must be a whole count, not {tokens:g}")
+            raise ValueError(f"KV tokens must be a whole count, not {tokens!r}")
         held = convert(self.weights.magnitude, self.weights.unit, Unit.B) + tokens * convert(
             self.kv_cache_per_token.magnitude, self.kv_cache_per_token.unit, Unit.B
         )
@@ -311,7 +311,11 @@ class PerformanceModel(Protocol):
         cluster: ClusterSpec,
         calibration: Calibration,
     ) -> ServingIterationCost:
-        """One serving iteration of ``batch`` on a replica of ``model`` laid out as ``layout``."""
+        """One serving iteration of ``batch`` on a replica of ``model`` laid out as ``layout``.
+
+        It does not check that the batch's tokens fit the KV cache: the caller keeps them
+        within ``serving_memory``'s ``kv_tokens``.
+        """
         ...
 
     def serving_memory(
