@@ -3,7 +3,7 @@
 from orrery.common.contracts import fixtures
 from orrery.common.contracts.conformance import check_performance_model, check_round_trip
 from orrery.common.contracts.cost import PerformanceModel, RunEstimate, StepCost
-from orrery.common.contracts.fake import FakePerformanceModel
+from orrery.common.contracts.fake import FAKE_EFFICIENCY, FakePerformanceModel
 from orrery.common.contracts.hardware import (
     AcceleratorSpec,
     ClusterSpec,
@@ -41,6 +41,7 @@ from orrery.common.contracts.workload import (
 )
 
 __all__ = [
+    "FAKE_EFFICIENCY",
     "AcceleratorSpec",
     "Calibration",
     "ClusterSpec",

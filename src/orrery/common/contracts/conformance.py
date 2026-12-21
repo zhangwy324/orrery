@@ -5,6 +5,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from orrery.common.contracts import fixtures
 from orrery.common.contracts.cost import PerformanceModel
 from orrery.common.contracts.hardware import ClusterSpec, Placement
@@ -24,13 +26,17 @@ from orrery.common.core import (
 def check_round_trip(contract: Contract) -> None:
     """Raise ``AssertionError`` unless ``contract`` survives being stored and read back.
 
-    It must read back equal from its JSON, write the same bytes again, and load equal
+    It must read back from its JSON (one built without validation, by ``model_construct``,
+    may hold what its type refuses), equal, write the same bytes again, and load equal
     through ``load_config`` (JSON text is YAML 1.2). Plain functions, so a box's tests can
     call them without a test framework of Common's choosing.
     """
     schema = type(contract)
     text = contract.model_dump_json()
-    back = schema.model_validate_json(text)
+    try:
+        back = schema.model_validate_json(text)
+    except ValidationError as e:
+        raise AssertionError(f"{schema.__name__} does not read back from its JSON: {e}") from e
     if back != contract:
         raise AssertionError(f"{schema.__name__} does not read back equal from its JSON")
     if back.model_dump_json() != text:
@@ -93,7 +99,7 @@ def _training_cases() -> list[_TrainingCase]:
             one_node,
             one_node.placement(nodes=(0,), accelerators_per_node=8),
             calibration,
-            1e9,
+            65536 * 15000,  # an exact number of steps
         ),
     ]
 

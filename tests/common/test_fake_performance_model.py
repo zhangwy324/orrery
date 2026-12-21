@@ -4,6 +4,7 @@ from typing import Any
 import pytest
 
 from orrery.common import (
+    FAKE_EFFICIENCY,
     Calibration,
     ClusterSpec,
     FactoryModel,
@@ -173,7 +174,6 @@ def test_every_number_the_fake_derives_says_it_is_fake() -> None:
         if value.provenance is Provenance.MODELED:
             assert value.derivation is not None
             assert value.derivation.formula.startswith("fake: ")
-            assert value.band is not None
 
 
 def test_a_run_covers_its_tokens_in_whole_steps() -> None:
@@ -251,3 +251,88 @@ def test_the_placement_must_be_on_the_cluster() -> None:
 def test_the_fake_needs_a_flop_peak_at_the_plan_precision(precision: Precision) -> None:
     with pytest.raises(ValueError, match=f"no {precision} FLOP peak"):
         _refusal(plan=_plan(precision=precision))
+
+
+def test_mfu_is_the_fixed_efficiency_scaled_by_the_compute_share() -> None:
+    for step in (_step(), fixtures.large_dense_step_cost()):
+        assert step.mfu.magnitude == pytest.approx(
+            FAKE_EFFICIENCY * step.compute.magnitude / step.total.magnitude
+        )
+
+
+def test_the_preset_runs_at_a_plausible_mfu() -> None:
+    assert 0.3 < fixtures.large_dense_step_cost().mfu.magnitude < 0.5
+
+
+@pytest.mark.parametrize(
+    ("plan", "dimensions"),
+    [
+        (_plan(data_parallel_size=1, global_batch_size=8), 0),
+        (_plan(), 1),
+        (_plan(data_parallel_size=4, tensor_model_parallel_size=2, global_batch_size=32), 2),
+    ],
+)
+def test_each_parallel_dimension_in_use_costs_a_share_of_compute(
+    plan: ParallelPlan, dimensions: int
+) -> None:
+    cluster = fixtures.one_node_cluster()
+    step = _FAKE.training_step(
+        fixtures.tiny_dense_model(),
+        plan,
+        cluster,
+        cluster.placement(nodes=(0,), accelerators_per_node=plan.world_size),
+        fixtures.h100_calibration(),
+    )
+    assert step.communication.magnitude == pytest.approx(0.05 * dimensions * step.compute.magnitude)
+
+
+def test_interleaved_pipeline_stages_halve_the_bubble() -> None:
+    plain = _plan(data_parallel_size=4, pipeline_model_parallel_size=2, global_batch_size=32)
+    interleaved = plain.model_copy(update={"virtual_pipeline_model_parallel_size": 2})
+    assert _step(plan=interleaved).bubble.magnitude == pytest.approx(
+        _step(plan=plain).bubble.magnitude / 2
+    )
+
+
+def test_zero_shards_the_optimizer_once_across_every_accelerator() -> None:
+    cluster = fixtures.one_node_cluster()
+    expert_plan = _plan(data_parallel_size=8, expert_model_parallel_size=8, zero_stage=1)
+    sharded = _FAKE.training_step(
+        fixtures.moe_model(),
+        expert_plan,
+        cluster,
+        cluster.placement(nodes=(0,), accelerators_per_node=8),
+        fixtures.h100_calibration(),
+    )
+    unsharded = _FAKE.training_step(
+        fixtures.moe_model(),
+        expert_plan.model_copy(update={"zero_stage": 0}),
+        cluster,
+        cluster.placement(nodes=(0,), accelerators_per_node=8),
+        fixtures.h100_calibration(),
+    )
+    # Without ZeRO, EP 8 already splits the experts' state 8 ways; ZeRO spreads all of it
+    # over the 8 accelerators, and no further.
+    assert sharded.optimizer.magnitude == pytest.approx(unsharded.optimizer.magnitude)
+
+
+def test_exact_arithmetic_carries_no_band() -> None:
+    derivation = fixtures.large_dense_step_cost().compute.derivation
+    assert derivation is not None
+    assert derivation.inputs["flop"].band is None
+    assert derivation.inputs["placement_peak"].band is None
+
+
+def test_the_fake_refuses_experts_it_cannot_read() -> None:
+    with pytest.raises(ValueError, match="num_local_experts"):
+        _refusal(
+            model=HuggingFaceModel(
+                config={
+                    "hidden_size": 256,
+                    "num_hidden_layers": 2,
+                    "num_attention_heads": 4,
+                    "vocab_size": 1000,
+                    "n_routed_experts": 64,
+                }
+            )
+        )

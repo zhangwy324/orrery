@@ -397,7 +397,11 @@ def h100_calibration() -> Calibration:
 
 def large_dense_placement() -> Placement:
     """Every accelerator of the multi-rack cluster: the large dense preset's placement."""
-    return multi_rack_cluster().placement(nodes=tuple(range(16)), accelerators_per_node=8)
+    cluster = multi_rack_cluster()
+    return cluster.placement(
+        nodes=tuple(range(cluster.node_count)),
+        accelerators_per_node=cluster.node.accelerators_per_node,
+    )
 
 
 def large_dense_step_cost() -> StepCost:

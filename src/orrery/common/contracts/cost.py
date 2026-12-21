@@ -81,7 +81,7 @@ class RunEstimate(Contract):
     """A whole training run, failure-free: ``steps`` steps of ``step`` (T9-D6).
 
     No checkpoint stalls, failures or queueing; the lab adds those as goodput. ``time`` is
-    ``steps`` times the step's total; ``accelerator_time`` is in accelerator-hours;
+    ``steps`` times the step's total; ``accelerator_time`` is accelerator time (GPU-s or GPU-h);
     ``flop`` is the model FLOP of the whole run; ``throughput`` is tokens per second.
     """
 

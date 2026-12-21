@@ -64,6 +64,11 @@ def _size(model: ModelSpec) -> _Shape:
         if not isinstance(model.config, dict):
             raise ValueError("the fake performance model cannot size a model given by hub id")
         c = model.config
+        if "num_local_experts" not in c and any("expert" in key for key in c):
+            raise ValueError(
+                "the fake performance model sizes mixture-of-experts configs only by "
+                "num_local_experts and num_experts_per_tok"
+            )
         width = _int(c, "hidden_size")
         heads = _int(c, "num_attention_heads")
         return _shape(
@@ -99,12 +104,22 @@ def _step_flop(shape: _Shape, plan: ParallelPlan) -> float:
     return 6 * shape.active_parameters * plan.tokens_per_step
 
 
-def _modeled(magnitude: float, unit: Unit, formula: str, **inputs: Value) -> Value:
+def _modeled(
+    magnitude: float, unit: Unit, formula: str, *, exact: bool = False, **inputs: Value
+) -> Value:
+    """A Modeled Value banded by ``FAKE_BAND``, or with no band if ``exact`` arithmetic."""
+    return _modeled_from(magnitude, unit, formula, inputs, exact=exact)
+
+
+def _modeled_from(
+    magnitude: float, unit: Unit, formula: str, inputs: dict[str, Value], *, exact: bool = False
+) -> Value:
+    band = None if exact else ((1 - FAKE_BAND) * magnitude, (1 + FAKE_BAND) * magnitude)
     return Value(
         magnitude=magnitude,
         unit=unit,
         provenance=Provenance.MODELED,
-        band=((1 - FAKE_BAND) * magnitude, (1 + FAKE_BAND) * magnitude),
+        band=band,
         derivation=Derivation(formula=f"fake: {formula}", inputs=FrozenMap(inputs), source=_SOURCE),
     )
 
@@ -140,11 +155,12 @@ class FakePerformanceModel:
             raise ValueError(f"the fake has no {plan.precision} FLOP peak for {accelerator.name}")
         world = plan.world_size
         step_flop = _step_flop(shape, plan)
-        flop = _modeled(step_flop, Unit.FLOP, "6 * active_parameters * tokens_per_step")
+        flop = _modeled(step_flop, Unit.FLOP, "6 * active_parameters * tokens_per_step", exact=True)
         placement_peak = _modeled(
             world * convert(peak.magnitude, peak.unit, Unit.FLOP_PER_S),
             Unit.FLOP_PER_S,
             "world_size * peak",
+            exact=True,
             peak=peak,
         )
         compute_s = step_flop / (FAKE_EFFICIENCY * placement_peak.magnitude)
@@ -172,11 +188,11 @@ class FakePerformanceModel:
             for name, size in sizes.items()
             if size > 1
         }
-        communication = _modeled(
+        communication = _modeled_from(
             math.fsum(v.magnitude for v in collectives.values()),
             Unit.S,
             " + ".join(collectives) or "no parallel dimension in use",
-            **collectives,
+            collectives,
         )
         pp = plan.pipeline_model_parallel_size
         microbatches = plan.gradient_accumulation_steps * plan.virtual_pipeline_model_parallel_size
@@ -188,9 +204,12 @@ class FakePerformanceModel:
             compute=compute,
             communication=communication,
         )
-        shard = plan.tensor_model_parallel_size * pp * plan.expert_model_parallel_size
+        # ZeRO shards the optimizer over the data-parallel ranks (with CP, as Megatron's
+        # distributed optimizer does), so every accelerator holds 1 / world_size of it.
         if plan.zero_stage >= 1:
-            shard *= plan.data_parallel_size
+            shard = world
+        else:
+            shard = plan.tensor_model_parallel_size * pp * plan.expert_model_parallel_size
         bandwidth = accelerator.memory_bandwidth
         optimizer = _modeled(
             _OPTIMIZER_BYTES_PER_PARAM

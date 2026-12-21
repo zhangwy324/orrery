@@ -106,7 +106,8 @@ def _modeled(value: Value, magnitude: float) -> Value:
 class _Shifting(FakePerformanceModel):
     """Every other step it reports a different MFU."""
 
-    calls = 0
+    def __init__(self) -> None:
+        self.calls = 0
 
     def training_step(
         self,
@@ -117,7 +118,7 @@ class _Shifting(FakePerformanceModel):
         calibration: Calibration,
     ) -> StepCost:
         step = super().training_step(model, plan, cluster, placement, calibration)
-        type(self).calls += 1
+        self.calls += 1
         if self.calls % 2:
             return step
         return step.model_copy(update={"mfu": _modeled(step.mfu, 0.01)})
@@ -167,6 +168,43 @@ class _CheapHours(_RunEdit):
         return run.model_copy(update={"accelerator_time": hours})
 
 
+class _Unsettled(_RunEdit):
+    """Every other run reports a different throughput."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def edit(self, run: RunEstimate) -> RunEstimate:
+        self.calls += 1
+        if self.calls % 2:
+            return run
+        throughput = _modeled(run.throughput, run.throughput.magnitude / 2)
+        return run.model_copy(update={"throughput": throughput})
+
+
+class _Measured(FakePerformanceModel):
+    """Its steps are labelled Measured, built without validation."""
+
+    def training_step(
+        self,
+        model: ModelSpec,
+        plan: ParallelPlan,
+        cluster: ClusterSpec,
+        placement: Placement,
+        calibration: Calibration,
+    ) -> StepCost:
+        step = super().training_step(model, plan, cluster, placement, calibration)
+        measured = step.total.model_copy(update={"provenance": Provenance.MEASURED})
+        return StepCost.model_construct(
+            compute=step.compute,
+            communication=step.communication,
+            bubble=step.bubble,
+            optimizer=step.optimizer,
+            total=measured,
+            mfu=step.mfu,
+        )
+
+
 class _Flat(FakePerformanceModel):
     """Every run is one step, however many tokens."""
 
@@ -187,6 +225,8 @@ class _Flat(FakePerformanceModel):
     ("model", "problem"),
     [
         (_Shifting(), "different costs for equal inputs"),
+        (_Unsettled(), "different estimates for equal inputs"),
+        (_Measured(), "StepCost does not read back from its JSON"),
         (_OwnStep(), "does not build on training_step"),
         (_ExtraStep(), "steps of"),
         (_CheapHours(), "not its time times"),
@@ -202,3 +242,11 @@ def test_a_performance_model_that_breaks_its_contract_fails_conformance(
 
 def test_the_fake_performance_model_passes_conformance() -> None:
     check_performance_model(FakePerformanceModel())
+
+
+def test_a_contract_built_without_validation_that_its_type_refuses_fails() -> None:
+    outside = Value.model_construct(
+        magnitude=1.0, unit=Unit.S, provenance=Provenance.MODELED, band=(2.0, 3.0)
+    )
+    with pytest.raises(AssertionError, match="Value does not read back from its JSON"):
+        check_round_trip(outside)
