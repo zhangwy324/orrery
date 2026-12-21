@@ -876,16 +876,7 @@ class _NeverEndsAPromotion(FakeLab):
 
 
 class _StartsASecondPromotion(FakeLab):
-    """Promotions take time; a second of a version while one runs gives back the first."""
-
-    def __init__(self, cluster: ClusterSpec, lab: LabDir, **kwargs: object) -> None:
-        super().__init__(
-            cluster,
-            lab,
-            runner=FakeRunner(lab),
-            tracker=InMemoryTracker(),
-            script=LabScript(promotion_time=600),
-        )
+    """A second promotion of a version while one runs gives back the first."""
 
     def promote(
         self,
@@ -902,6 +893,54 @@ class _StartsASecondPromotion(FakeLab):
             if "is running" not in str(error):
                 raise
             return self.promotion(1)
+
+
+class _ShiftsAnEndedPromotionsStart(FakeLab):
+    def promotion(self, id: int) -> Promotion:
+        promotion = super().promotion(id)
+        if promotion.state is PromotionState.RUNNING:
+            return promotion
+        return Promotion.model_validate({**dict(promotion), "started": VirtualTime(0)})
+
+
+class _NumbersPromotionsFromTwo(FakeLab):
+    def promote(
+        self,
+        ref: ModelVersionRef,
+        stage: Stage,
+        actor: str,
+        reason: str,
+        *,
+        override: bool = False,
+    ) -> Promotion:
+        promotion = super().promote(ref, stage, actor, reason, override=override)
+        return self.promotion(promotion.id + 1)
+
+    def promotion(self, id: int) -> Promotion:
+        promotion = super().promotion(id - 1)
+        return Promotion.model_validate({**dict(promotion), "id": id})
+
+
+class _ReadsAnyPromotion(FakeLab):
+    def promotion(self, id: int) -> Promotion:
+        try:
+            return super().promotion(id)
+        except ValueError:
+            return super().promotion(1)
+
+
+class _TakesABlankReason(FakeLab):
+    def promote(
+        self,
+        ref: ModelVersionRef,
+        stage: Stage,
+        actor: str,
+        reason: str,
+        *,
+        override: bool = False,
+    ) -> Promotion:
+        given = reason if reason.strip() else "unexplained"
+        return super().promote(ref, stage, actor, given, override=override)
 
 
 class _RegistersAnyCheckpoint(FakeLab):
@@ -954,7 +993,9 @@ class _RegistersOnlyCompletedRuns(FakeLab):
         (_RegistersOnlyCompletedRuns, "refuses to register a stopped run"),
         (_PromotesWithoutAReason, "start a promotion now, as asked"),
         (_NeverEndsAPromotion, "never ends a promotion"),
-        (_StartsASecondPromotion, "takes a second promotion of a version while one runs"),
+        (_NumbersPromotionsFromTwo, "number promotions from 1"),
+        (_ReadsAnyPromotion, "takes an unknown promotion to read"),
+        (_TakesABlankReason, "takes a promotion with a blank reason"),
         (_RegistersAnyCheckpoint, "a checkpoint its run did not save"),
     ],
 )
@@ -963,6 +1004,36 @@ def test_conformance_catches_a_lab_that_registers_or_promotes_wrongly(
 ) -> None:
     with pytest.raises(AssertionError, match=match):
         check_lab_api(_made(kind))
+
+
+_TIMED = LabScript(promotion_time=600)
+
+
+@pytest.mark.parametrize(
+    ("kind", "script", "match"),
+    [
+        (_StartsASecondPromotion, _TIMED, "takes a second promotion of a version while one runs"),
+        (_ShiftsAnEndedPromotionsStart, _TIMED, "record a promotion as made"),
+        (
+            FakeLab,
+            LabScript(gates=FrozenMap({"staging": (_loss_gate(3.4),)})),
+            "records gates on a stage that has none",
+        ),
+        (
+            FakeLab,
+            LabScript(gates=FrozenMap({"staging": (_loss_gate(3.6),)})),
+            "refuses a promotion with no gates",
+        ),
+    ],
+)
+def test_conformance_catches_a_lab_whose_promotions_go_wrong(
+    kind: type[FakeLab], script: LabScript, match: str
+) -> None:
+    def make(cluster: ClusterSpec, lab: LabDir) -> LabAPI:
+        return kind(cluster, lab, runner=FakeRunner(lab), tracker=InMemoryTracker(), script=script)
+
+    with pytest.raises(AssertionError, match=match):
+        check_lab_api(make)
 
 
 def test_a_modeled_run_cannot_be_registered_for_want_of_a_model(tmp_path: Path) -> None:

@@ -1715,13 +1715,6 @@ def _check_register_and_promote(
         if (earlier.version, earlier.checkpoint) != (3, checkpoints[0]):
             raise AssertionError(f"{who} does not register a checkpoint it is asked to")
     staged = _promoted(lab, version.ref, Stage.STAGING, actor, "ready", who)
-    if staged.id != 1:
-        raise AssertionError(f"{who} does not number promotions from 1")
-    if staged.version is None or staged.version.stage is not Stage.STAGING:
-        raise AssertionError(f"{who} does not move a promoted version to its stage")
-    change = staged.version.history[-1]
-    if (change.gates, change.overridden) != ((), False):
-        raise AssertionError(f"{who} records gates on a stage that has none")
     _refuses(
         "a promotion to the stage a version is in",
         lambda: lab.promote(version.ref, Stage.STAGING, actor, "again"),
@@ -1729,10 +1722,8 @@ def _check_register_and_promote(
         who=who,
     )
     shipped = _promoted(lab, version.ref, Stage.PRODUCTION, actor, "ship", who)
-    if shipped.id != staged.id + 1:
+    if (staged.id, shipped.id) != (1, 2):
         raise AssertionError(f"{who} does not number promotions from 1")
-    if shipped.version is None or shipped.version.stage is not Stage.PRODUCTION:
-        raise AssertionError(f"{who} does not promote a staged version to production")
     _refuses(
         "an unknown promotion to read",
         lambda: lab.promotion(shipped.id + 1),
@@ -1778,4 +1769,7 @@ def _promoted(
     fields = ("id", "ref", "stage", "actor", "reason", "override", "started")
     if any(getattr(promotion, f) != getattr(started, f) for f in fields):
         raise AssertionError(f"{who} does not record a promotion as made")
+    # Its version's last change is this move, at its end, on its gates (Promotion's rule).
+    if promotion.gates:
+        raise AssertionError(f"{who} records gates on a stage that has none")
     return promotion
