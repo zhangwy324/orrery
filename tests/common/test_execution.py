@@ -389,7 +389,7 @@ def test_a_request_result_keeps_its_counts_and_timings_consistent() -> None:
         _request_result(ttft=_seconds(0.0))
     with pytest.raises(ValidationError, match=r"tpot is -1\.0 ms, not positive"):
         _request_result(tpot=_seconds(-1.0))
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match="greater than or equal to 1"):
         _request_result(output_tokens=0, tpot=None, text="")  # a stop token counts
     stopped = _request_result(finish_reason=FinishReason.STOP)  # stop at max_tokens
     assert stopped.output_tokens == 2
