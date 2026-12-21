@@ -283,6 +283,17 @@ def test_a_proxy_never_passes_its_time_budget() -> None:
         _rebuilt(resolved, request=request, time_budget=_hours(0.1))
 
 
+def test_a_proxy_may_take_exactly_its_time_budget() -> None:
+    resolved = fixtures.conflicting_budget_training_resolution()
+    estimate = resolved.proxy_estimate
+    assert estimate is not None
+    budget = Value(
+        magnitude=estimate.run.time.to(Unit.S).magnitude, unit=Unit.S, provenance=Provenance.ASSUMED
+    )
+    request = _with_proxy_request(resolved, time_budget=budget)
+    assert _rebuilt(resolved, request=request, time_budget=budget).time_budget == budget
+
+
 def test_a_proxy_estimate_runs_the_proxy_jobs_steps() -> None:
     resolved = fixtures.proxied_training_resolution()
     proxy = _proxy_of(resolved)
@@ -334,6 +345,12 @@ def test_a_resolved_job_trains_the_target_on_the_ratio_the_request_sets() -> Non
     )
     user = _marks(resolved, target__training_tokens=Origin.USER)
     _rebuilt(resolved, request=request, origins=user)  # the fixture trains it on 20
+    near = TrainingTargetRequest.model_validate({**target, "tokens_per_parameter": 20.1})
+    _rebuilt(  # within the 1% tolerance
+        resolved,
+        request=TrainingJobRequest.model_validate({**dict(request), "target": near}),
+        origins=user,
+    )
     with pytest.raises(ValidationError, match="its tokens are user"):
         _rebuilt(resolved, request=request)
     off = TrainingTargetRequest.model_validate({**target, "tokens_per_parameter": 25.0})
@@ -364,6 +381,7 @@ def test_a_resolved_job_trains_the_proxy_on_the_ratio_the_request_sets() -> None
         )
 
     given(20.0)
+    given(20.1)  # within the 1% tolerance
     with pytest.raises(ValidationError, match="its steps are user"):
         given(20.0, steps=Origin.DEFAULT)
     with pytest.raises(ValidationError, match="30 proxy tokens per parameter"):

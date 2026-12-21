@@ -171,6 +171,14 @@ def test_full_recomputation_trades_activations_away() -> None:
     assert kept[2] == pytest.approx(kept[0] * 2 / 34)
 
 
+def test_full_recomputation_keeps_each_layer_input_whole_on_every_rank_without_sp() -> None:
+    def kept(sp: bool) -> float:
+        plan = _plan(recompute_granularity=Recompute.FULL, sequence_parallel=sp)
+        return _memory(plan).stages[0].activations.magnitude
+
+    assert kept(False) == pytest.approx(8 * kept(True))  # the preset's 8 TP ranks
+
+
 def test_sequence_parallelism_splits_every_activation_over_tensor_parallel_ranks() -> None:
     split = _memory(_plan(sequence_parallel=True)).stages[0].activations.magnitude
     unsplit = _memory(_plan(sequence_parallel=False)).stages[0].activations.magnitude

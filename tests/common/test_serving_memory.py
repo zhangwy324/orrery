@@ -165,6 +165,21 @@ def test_weights_beyond_the_usable_memory_are_refused() -> None:
         _held(deeper, **one_fp8)
 
 
+def test_weights_that_fill_the_usable_memory_exactly_fit_with_no_room_for_tokens() -> None:
+    tiny = fixtures.tiny_dense_model()
+    cluster = fixtures.one_node_cluster()
+    weights = _FAKE.serving_memory(tiny, ServingLayout(), cluster).weights.to(Unit.B)
+    node = cluster.node
+    memory = Value(magnitude=weights.magnitude / 0.95, unit=Unit.B, provenance=Provenance.ASSUMED)
+    accelerator = node.accelerator.model_copy(update={"memory": memory})
+    exact = cluster.model_copy(
+        update={"node": node.model_copy(update={"accelerator": accelerator})}
+    )
+    held = _FAKE.serving_memory(tiny, ServingLayout(), exact)
+    assert held.capacity.to(Unit.B).magnitude == weights.magnitude  # 95% of the memory
+    assert _tokens(held) == 0
+
+
 def test_layouts_that_cannot_run_are_refused() -> None:
     with pytest.raises(ValueError, match="needs 1024 accelerators, the cluster has 128"):
         _held(pipeline_parallel_size=128)
