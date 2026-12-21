@@ -223,6 +223,23 @@ class _ReversesHistory(_Wrapped):
         return tuple(reversed(self.inner.history(key)))
 
 
+class _ForgetsItsProject(_Wrapped):
+    @property
+    def project(self) -> str:
+        return "default"
+
+
+class _KeepsAnotherRecord(_Wrapped):
+    @property
+    def record(self) -> RunRecord:
+        return self.inner.record.model_copy(update={"seed": self.inner.record.seed + 1})
+
+
+class _StartsWithAnArtifact(_Wrapped):
+    def artifacts(self) -> tuple[ArtifactRef, ...]:
+        return self.inner.artifacts() or (ArtifactRef(name="config", path="config.yaml"),)
+
+
 def _tracker_of(wrap: Callable[[InMemoryTrackedRun], TrackedRun]) -> Callable[[], Tracker]:
     class _Tracker:
         def __init__(self) -> None:
@@ -253,6 +270,9 @@ class _ReturnsTheTrackedRun:
     ("make_tracker", "match"),
     [
         (_tracker_of(_DropsBands), "give back what it logged"),
+        (_tracker_of(_ForgetsItsProject), "does not keep its record and project"),
+        (_tracker_of(_KeepsAnotherRecord), "does not keep its record and project"),
+        (_tracker_of(_StartsWithAnArtifact), "a new run has history"),
         (_tracker_of(_IgnoresFinish), "does not say it is finished"),
         (_tracker_of(_ReversesHistory), "give back what it logged"),
         (_ReturnsTheTrackedRun, "second run with the same ID"),
