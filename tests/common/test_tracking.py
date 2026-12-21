@@ -60,7 +60,7 @@ def test_a_tracked_run_keeps_its_record_and_the_record_cannot_be_changed() -> No
     config: Any = record.config
     with pytest.raises(TypeError):
         config["tokens"] = 1
-    assert run.record == fixtures.tiny_dense_run_record()
+    assert run.record is record
 
 
 def test_a_tracked_run_built_directly_still_parses_its_project() -> None:

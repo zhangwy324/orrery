@@ -85,7 +85,8 @@ class Contract(BaseModel, metaclass=_ContractMeta):
     bytes (NFR-1); a ``FrozenMap`` rather than a ``dict``. A field typed ``list``, ``set``,
     ``frozenset``, ``dict``, any other mapping, an iterator, any other iterable but a tuple,
     ``str``, ``bytes`` or ``FrozenMap``, a pydantic model that is not a Contract, or
-    ``JsonValue`` raises ``TypeError`` at import. So every contract hashes.
+    ``JsonValue`` raises ``TypeError`` at import. A contract whose fields pass this check
+    hashes (a field typed ``Any`` or ``object`` is not checked).
 
     A JSON payload, such as a model's config, is a ``FrozenJson`` field (T32-D2).
 

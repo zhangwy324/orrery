@@ -76,8 +76,10 @@ class _FrozenJsonSchema:
 FrozenJson = Annotated[_Frozen, _FrozenJsonSchema]
 """A JSON payload, such as a model's config, that cannot change and hashes.
 
-Arrays are tuples and objects are ``FrozenMap``s, so object keys are kept sorted: equal
-payloads serialize to the same bytes whatever order their keys were given in (T32-D1).
+Arrays are tuples and objects are ``FrozenMap``s, so object keys are kept sorted: payloads
+with the same values serialize to the same bytes whatever order their keys were given in
+(T32-D1). Equality and hashing are Python's, so ``True``, ``1`` and ``1.0`` compare (and
+hash) equal though they serialize apart, and a NaN is not equal to itself.
 As a ``Contract`` field it takes plain JSON data in Python (``dict``, ``list``, ``str``,
 ``int``, ``float``, ``bool``, ``None``, nested) or its frozen form, and parses it into the
 frozen form (T32-D2); pyright, seeing only the frozen form, wants ``freeze_json`` around

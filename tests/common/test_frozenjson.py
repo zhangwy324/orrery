@@ -1,6 +1,6 @@
 import math
 from enum import StrEnum
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
@@ -157,3 +157,19 @@ def test_a_hugging_face_config_is_stored_with_its_keys_sorted() -> None:
     model = HuggingFaceModel(config=freeze_json({"vocab_size": 8, "hidden_size": 4}))
     assert isinstance(model.config, FrozenMap)
     assert list(model.config) == ["hidden_size", "vocab_size"]
+
+
+def test_a_frozen_map_with_a_non_string_key_is_refused() -> None:
+    bad: object = FrozenMap(cast("dict[str, str]", {1: "x"}))  # possible at runtime
+    with pytest.raises(ValueError, match=r"\(top level\)\.b: key 1 is not a string"):
+        freeze_json({"a": 1, "b": bad})
+    with pytest.raises(ValueError, match="key 1 is not a string"):
+        freeze_json(bad)
+
+
+def test_a_payload_dumps_to_plain_dicts_and_lists_in_python_mode() -> None:
+    dumped: Any = _Payload(data=freeze_json({"a": [1, {"b": 2}]})).model_dump()
+    assert dumped == {"data": {"a": [1, {"b": 2}]}}
+    assert type(dumped["data"]) is dict
+    assert type(dumped["data"]["a"]) is list
+    assert type(dumped["data"]["a"][1]) is dict
