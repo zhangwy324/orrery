@@ -8,6 +8,7 @@ from orrery.common import (
     ArtifactRef,
     Calibration,
     Contract,
+    DatasetSource,
     Derivation,
     FrozenMap,
     KnobRole,
@@ -55,10 +56,18 @@ _CASES: list[tuple[Contract, str]] = [
     (standard_metrics.JOB_PROGRESS, "help"),
     (ArtifactRef(name="loss-curve", path="plots/loss.png"), "name"),
     (ArtifactRef(name="loss-curve", path="plots/loss.png"), "path"),
+    (fixtures.fineweb_edu_source(), "subset"),
+    (fixtures.fineweb_edu_source(), "split"),
+    (
+        DatasetSource.model_validate({**dict(fixtures.fineweb_edu_source()), "revision": "main"}),
+        "revision",
+    ),
+    (fixtures.fineweb_edu_data_record(), "licence"),
 ]
 
-# NonBlank fields _CASES cannot blank whole: label values, checked in test_metrics.
-_NON_BLANK_INSIDE = {("MetricSample", "labels")}
+# NonBlank fields _CASES cannot blank whole: label values, checked in test_metrics, and a
+# data record's filters, checked in test_execution.
+_NON_BLANK_INSIDE = {("MetricSample", "labels"), ("DataRecord", "filters")}
 
 # Fields holding a plain str: the run record's software versions.
 _NOT_NAMES = {

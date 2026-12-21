@@ -11,6 +11,14 @@ from pydantic import ValidationError
 
 from orrery.common.contracts import fixtures, standard_metrics
 from orrery.common.contracts.cost import SUM_TOLERANCE, PerformanceModel, ServingIterationCost
+from orrery.common.contracts.execution import (
+    CheckpointRef,
+    DataRecord,
+    Runner,
+    StepReport,
+    TrainingHandle,
+    TrainingJob,
+)
 from orrery.common.contracts.hardware import ClusterSpec, Placement
 from orrery.common.contracts.host import Calibration
 from orrery.common.contracts.metrics import (
@@ -29,6 +37,7 @@ from orrery.common.core import (
     Contract,
     Derivation,
     FrozenMap,
+    LabDir,
     Provenance,
     RunId,
     Unit,
@@ -356,7 +365,9 @@ def check_metric_sink(make_sink: Callable[[Sequence[MetricSpec]], MetricSink]) -
             raise AssertionError(f"a sink answers a query of {what}")
 
 
-def _refuses(what: str, call: Callable[[], object], *readings: Callable[[], object]) -> None:
+def _refuses(
+    what: str, call: Callable[[], object], *readings: Callable[[], object], who: str = "a tracker"
+) -> None:
     """``call`` must raise ``ValueError`` and leave every one of ``readings`` as it was."""
     before = [read() for read in readings]
     try:
@@ -364,16 +375,16 @@ def _refuses(what: str, call: Callable[[], object], *readings: Callable[[], obje
     except ValueError:
         pass
     else:
-        raise AssertionError(f"a tracker takes {what}")
+        raise AssertionError(f"{who} takes {what}")
     if [read() for read in readings] != before:
-        raise AssertionError(f"a tracker records {what} it refused")
+        raise AssertionError(f"{who} records {what} it refused")
 
 
-def _takes(what: str, call: Callable[[], object]) -> None:
+def _takes(what: str, call: Callable[[], object], who: str = "a tracker") -> None:
     try:
         call()
     except ValueError as error:
-        raise AssertionError(f"a tracker refuses {what}: {error}") from error
+        raise AssertionError(f"{who} refuses {what}: {error}") from error
 
 
 def check_tracker(make_tracker: Callable[[], Tracker]) -> None:
@@ -545,3 +556,136 @@ def check_tracker(make_tracker: Callable[[], Tracker]) -> None:
         raise AssertionError("a finished run does not read back unchanged")
     if detached.finished:
         raise AssertionError("finishing a run finishes another")
+
+
+def _training_reports_ok(reports: tuple[StepReport, ...], first: int, count: int) -> None:
+    """``reports`` must be ``count`` training ``StepReport``s numbered on from ``first``."""
+    given = cast(object, reports)  # a runner may return anything
+    if not isinstance(given, tuple) or len(cast(tuple[object, ...], given)) != count:
+        raise AssertionError(f"a runner does not report {count} steps as a tuple")
+    for step, report in enumerate(cast(tuple[object, ...], given), start=first):
+        if not isinstance(report, StepReport):
+            raise AssertionError(f"a runner reports a {type(report).__name__}, not a StepReport")
+        if report.step != step:
+            raise AssertionError(f"a runner reports step {report.step} where step {step} ran")
+        if "train/loss" not in report.values:
+            raise AssertionError(f"a training step reports no train/loss at step {step}")
+        check_round_trip(report)
+
+
+def _relaunched(
+    runner: Runner, job: TrainingJob, checkpoint: CheckpointRef, record: DataRecord, steps: int
+) -> TrainingHandle:
+    """Relaunch ``job`` from ``checkpoint``, check it resumes there, and run ``steps`` steps."""
+    try:
+        handle = runner.relaunch(job, checkpoint)
+    except ValueError as error:
+        raise AssertionError(
+            f"a runner refuses a relaunch from {checkpoint} after refusing others: {error}"
+        ) from error
+    if handle.job != job or handle.steps_done != checkpoint.step or not handle.alive:
+        raise AssertionError("a relaunched job does not resume at its checkpoint's step")
+    if handle.data_record != record:
+        raise AssertionError("a relaunched job gives another data record")
+    if steps:
+        _training_reports_ok(handle.step(steps), checkpoint.step + 1, steps)
+    return handle
+
+
+def check_runner(make_runner: Callable[[LabDir], Runner]) -> None:
+    """Raise ``AssertionError`` unless the runners ``make_runner`` builds keep the contract.
+
+    ``make_runner(lab)`` builds a runner working in the empty lab directory ``lab``, a
+    temporary one the check makes. On the tiny dense training job, a handle must start at
+    step 0 with progress 0; report each step it runs as a ``StepReport`` numbered on from
+    the steps done, with the step's ``train/loss`` and only Measured Values, that
+    round-trips; save a checkpoint at the steps done into its folder in the lab directory,
+    once per step however often saved, written when ``save`` returns; give a data record
+    of the job's dataset and tokenizer; run a job of another run ID at the same time;
+    refuse every step and save once killed, a second kill doing nothing; and relaunch the
+    same job from a checkpoint at its step, an earlier or later one, or one saved at the
+    end, where progress is 1. It must refuse, with ``ValueError`` and changing nothing in
+    the lab directory or the handle: a step count of 0, below 0, a ``bool``, a ``float`` or
+    one passing the job's end; a launch or relaunch while a live handle runs the run ID;
+    and a relaunch from another run's checkpoint, one never saved, or one saved by another
+    job of the run ID. It need not measure the same Values again after a relaunch
+    (T11-D13). The fake passes it; box 3 must too.
+    """
+    who = "a runner"
+    with tempfile.TemporaryDirectory() as root:
+        lab = LabDir(root)
+        runner = make_runner(lab)
+        job = fixtures.tiny_dense_training_job()
+        handle = runner.launch(job)
+        if handle.job != job or handle.steps_done != 0 or handle.progress != 0 or not handle.alive:
+            raise AssertionError("a launched job does not start at step 0")
+        record = handle.data_record
+        check_round_trip(record)
+        if record.source != job.dataset or record.tokenizer != job.tokenizer:
+            raise AssertionError("a data record is not of the job's dataset and tokenizer")
+
+        def files() -> list[Path]:
+            return sorted(p.relative_to(lab.root) for p in lab.root.rglob("*"))
+
+        def state() -> object:
+            return (handle.steps_done, handle.alive, files())
+
+        _training_reports_ok(handle.step(3), 1, 3)
+        # A tuple, as pyright keeps the property narrowed to 0 from the check above.
+        if (handle.steps_done, round(handle.progress, 9)) != (3, 0.3):
+            raise AssertionError("a runner's progress does not count its steps")
+        bad_steps: list[tuple[str, Callable[[], object]]] = [
+            ("0 steps", lambda: handle.step(0)),
+            ("-1 steps", lambda: handle.step(-1)),
+            ("a bool step count", lambda: handle.step(True)),
+            ("a float step count", lambda: handle.step(cast(int, 2.0))),
+            ("steps past the job's end", lambda: handle.step(job.steps - 2)),
+        ]
+        for what, call in bad_steps:
+            _refuses(what, call, state, who=who)
+        early = handle.save()
+        if early != CheckpointRef(run_id=job.run_id, step=3):
+            raise AssertionError(f"a runner saves {early} at step 3")
+        if not early.path(lab).is_dir() or not any(early.path(lab).iterdir()):
+            raise AssertionError("a checkpoint is not saved in its folder in the lab directory")
+        if handle.save() != early:
+            raise AssertionError("saving twice at one step gives two checkpoints")
+        _refuses("a second launch of a live run", lambda: runner.launch(job), state, who=who)
+        _refuses("a relaunch of a live run", lambda: runner.relaunch(job, early), state, who=who)
+        other = TrainingJob.model_validate({**dict(job), "run_id": RunId("run-2")})
+        beside = runner.launch(other)
+        _training_reports_ok(beside.step(1), 1, 1)
+        beside.kill()
+        handle.step(4)
+        later = handle.save()
+        handle.step(1)
+        handle.kill()
+        if handle.alive:
+            raise AssertionError("a killed job is alive")
+        _refuses("a step once killed", lambda: handle.step(1), state, who=who)
+        _refuses("a save once killed", lambda: handle.save(), state, who=who)
+        handle.kill()
+
+        changed = TrainingJob.model_validate({**dict(job), "seed": job.seed + 1})
+        unsaved = CheckpointRef(run_id=job.run_id, step=5)
+        bad_relaunches: list[tuple[str, Callable[[], object]]] = [
+            ("another run's checkpoint", lambda: runner.relaunch(other, early)),
+            ("a checkpoint never saved", lambda: runner.relaunch(job, unsaved)),
+            ("a checkpoint saved by another job", lambda: runner.relaunch(changed, early)),
+        ]
+        for what, call in bad_relaunches:
+            _refuses(what, call, files, who=who)
+
+        _relaunched(runner, job, early, record, 2).kill()
+        last = _relaunched(runner, job, later, record, job.steps - later.step)
+        if last.steps_done != job.steps or last.progress != 1 or not last.alive:
+            raise AssertionError("a job run to its end is not done and alive")
+        _refuses("a step past the end", lambda: last.step(1), lambda: last.steps_done, who=who)
+        end = last.save()
+        if end != CheckpointRef(run_id=job.run_id, step=job.steps):
+            raise AssertionError(f"a runner saves {end} at the job's end")
+        last.kill()
+        at_end = _relaunched(runner, job, end, record, 0)
+        if at_end.progress != 1:
+            raise AssertionError("a relaunch from the job's end does not resume there")
+        at_end.kill()
