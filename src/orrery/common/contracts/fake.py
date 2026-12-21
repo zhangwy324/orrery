@@ -135,6 +135,14 @@ def _size(model: ModelSpec) -> _Shape:
     )
 
 
+def _updated_bytes(stage: StageMemory) -> float:
+    """The bytes an optimizer step reads and writes on one of ``stage``'s accelerators."""
+    return math.fsum(
+        convert(v.magnitude, v.unit, Unit.B)
+        for v in (stage.parameters, stage.gradients, stage.optimizer_state)
+    )
+
+
 def _held(dense: float, experts: float, plan: ParallelPlan, zero_stage: int) -> float:
     """Parameters' worth of a state one accelerator holds: all of it, or its ZeRO shard.
 
@@ -176,9 +184,9 @@ class FakePerformanceModel:
 
     It refuses what it cannot price: a model given by hub id (no config to size), a
     factory model without width, depth and vocab knobs, a placement that is not on the
-    cluster or does not hold the plan's world size, and a precision the accelerator has no
-    peak for. The calibration is accepted and not read: the fake runs at a fixed
-    efficiency (``FAKE_EFFICIENCY``).
+    cluster or does not hold the plan's world size, layers that do not split evenly over
+    the pipeline stages, and a precision the accelerator has no peak for. The calibration
+    is accepted and not read: the fake runs at a fixed efficiency (``FAKE_EFFICIENCY``).
     """
 
     def training_step(
@@ -253,12 +261,10 @@ class FakePerformanceModel:
         )
         # The optimizer step reads and writes every state its accelerator holds, so the
         # busiest stage's parameters, gradients and optimizer state over memory bandwidth.
-        peak = self.memory(model, plan, cluster).peak
+        peak = max(self.memory(model, plan, cluster).stages, key=_updated_bytes)
         bandwidth = accelerator.memory_bandwidth
-        updated = (peak.parameters, peak.gradients, peak.optimizer_state)
         optimizer = _modeled_from(
-            math.fsum(v.magnitude for v in updated)
-            / convert(bandwidth.magnitude, bandwidth.unit, Unit.B_PER_S),
+            _updated_bytes(peak) / convert(bandwidth.magnitude, bandwidth.unit, Unit.B_PER_S),
             Unit.S,
             "(parameters + gradients + optimizer_state) / memory_bandwidth, busiest stage",
             {
