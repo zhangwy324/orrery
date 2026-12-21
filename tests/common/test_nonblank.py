@@ -65,14 +65,20 @@ _CASES: list[tuple[Contract, str]] = [
     (fixtures.fineweb_edu_data_record(), "licence"),
     (fixtures.tiny_dense_eval_job(), "suite"),
     (fixtures.tiny_dense_eval_result(), "suite"),
+    (fixtures.preset_training_request().target, "preset"),
+    (fixtures.preset_training_resolution().proxy_plan[0], "note"),
+    (fixtures.preset_training_resolution().conflicts[0], "reason"),
+    (fixtures.oversized_proxy_infeasible(), "reason"),
 ]
 
 # NonBlank fields _CASES cannot blank whole: label values, checked in test_metrics, and a
-# data record's filters and an eval's tasks, checked in test_execution.
+# data record's filters and an eval's tasks, checked in test_execution, and the fields a
+# rule sets, checked in test_request.
 _NON_BLANK_INSIDE = {
     ("MetricSample", "labels"),
     ("DataRecord", "filters"),
     ("EvalJob", "tasks"),
+    ("RuleApplication", "fields"),
 }
 
 # Fields holding a plain str: the run record's software versions.

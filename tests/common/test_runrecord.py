@@ -15,6 +15,7 @@ from orrery.common import (
     IdMinter,
     LabDir,
     Provenance,
+    ResolvedTrainingJob,
     Rng,
     RunId,
     RunRecord,
@@ -117,11 +118,26 @@ def test_capture_stores_the_host_profile_and_the_resolved_request() -> None:
         0,
         {"model": "tiny"},
         host_profile=fixtures.desktop_host_profile(),
-        resolved_request=_config(),
+        resolved_request=fixtures.proxied_training_resolution(),
     )
     assert record.config == {"model": "tiny"}
     assert record.host_profile == fixtures.desktop_host_profile()
-    assert record.resolved_request == _config().model_dump(mode="json")
+    assert record.resolved_request == fixtures.proxied_training_resolution()
+
+
+def test_a_stored_resolved_request_reads_back_as_a_resolved_job() -> None:
+    resolved = fixtures.modeled_training_resolution()
+    record = RunRecord.capture(RunId("run-1"), 0, {}, resolved_request=resolved)
+    back = RunRecord.model_validate_json(record.model_dump_json())
+    assert isinstance(back.resolved_request, ResolvedTrainingJob)
+    assert back.resolved_request == resolved
+
+
+def test_a_record_refuses_a_resolved_request_that_is_not_one() -> None:
+    data = RunRecord.capture(RunId("run-5"), 1, _config()).model_dump(mode="json")
+    data["resolved_request"] = {"model": "tiny"}
+    with pytest.raises(ValidationError, match="resolved_request"):
+        RunRecord.from_json_data(data)
 
 
 def test_capture_leaves_unknown_host_profile_and_request_empty() -> None:
