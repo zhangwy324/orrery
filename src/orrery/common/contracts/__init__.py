@@ -1,7 +1,11 @@
 """Common's contracts: the types that cross box boundaries (ARCHITECTURE §6)."""
 
-from orrery.common.contracts import fixtures
-from orrery.common.contracts.conformance import check_performance_model, check_round_trip
+from orrery.common.contracts import fixtures, standard_metrics
+from orrery.common.contracts.conformance import (
+    check_metric_sink,
+    check_performance_model,
+    check_round_trip,
+)
 from orrery.common.contracts.cost import (
     CheckpointCost,
     MemoryReport,
@@ -12,6 +16,7 @@ from orrery.common.contracts.cost import (
     StepCost,
 )
 from orrery.common.contracts.fake import FakePerformanceModel
+from orrery.common.contracts.fake_observability import InMemoryMetricSink
 from orrery.common.contracts.hardware import (
     AcceleratorSpec,
     ClusterSpec,
@@ -32,6 +37,14 @@ from orrery.common.contracts.host import (
     HostAccelerator,
     HostProfile,
     OpKind,
+)
+from orrery.common.contracts.metrics import (
+    LabelName,
+    MetricKind,
+    MetricName,
+    MetricSample,
+    MetricSink,
+    MetricSpec,
 )
 from orrery.common.contracts.preset import Preset
 from orrery.common.contracts.runrecord import RunRecord, SoftwareVersions
@@ -69,9 +82,16 @@ __all__ = [
     "HostAccelerator",
     "HostProfile",
     "HuggingFaceModel",
+    "InMemoryMetricSink",
     "KnobRole",
+    "LabelName",
     "LinkSpec",
     "MemoryReport",
+    "MetricKind",
+    "MetricName",
+    "MetricSample",
+    "MetricSink",
+    "MetricSpec",
     "ModelSpec",
     "NetworkTier",
     "NodeSpec",
@@ -93,7 +113,9 @@ __all__ = [
     "StageMemory",
     "StepCost",
     "StorageSpec",
+    "check_metric_sink",
     "check_performance_model",
     "check_round_trip",
     "fixtures",
+    "standard_metrics",
 ]

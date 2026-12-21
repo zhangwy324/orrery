@@ -17,6 +17,7 @@ from orrery.common import (
     Unit,
     Value,
     fixtures,
+    standard_metrics,
 )
 
 
@@ -50,7 +51,11 @@ _CASES: list[tuple[Contract, str]] = [
     (ScalingKnob(role=KnobRole.WIDTH, key="hidden_size"), "key"),
     (Derivation(formula="a + b", source="a citation"), "formula"),
     (Derivation(formula="a + b", source="a citation"), "source"),
+    (standard_metrics.JOB_PROGRESS, "help"),
 ]
+
+# NonBlank fields _CASES cannot blank whole: label values, checked in test_metrics.
+_NON_BLANK_INSIDE = {("MetricSample", "labels")}
 
 # Fields holding a plain str: the run record's software versions.
 _NOT_NAMES = {
@@ -111,7 +116,8 @@ def test_every_str_field_is_a_name_or_source_or_a_version() -> None:
         for name, info in cls.model_fields.items():
             for kind in _strings(info.rebuild_annotation()):
                 found[kind].add((cls.__name__, name))
-    assert found["NonBlank"] == {(type(c).__name__, f) for c, f in _CASES}
+    cases = {(type(c).__name__, f) for c, f in _CASES}
+    assert found["NonBlank"] == cases | _NON_BLANK_INSIDE
     assert found["str"] == _NOT_NAMES
 
 
