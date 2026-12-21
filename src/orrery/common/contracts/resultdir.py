@@ -19,7 +19,7 @@ from pathlib import Path
 from pydantic import TypeAdapter, ValidationError
 
 from orrery.common.contracts.events import EventLog, JobAccounting, LabEvent
-from orrery.common.core import ConfigError, LabDir
+from orrery.common.core import ConfigError, LabDir, escape_json_line_breaks
 
 _EVENT: TypeAdapter[LabEvent] = TypeAdapter(LabEvent)
 _ACCOUNTING: TypeAdapter[tuple[JobAccounting, ...]] = TypeAdapter(tuple[JobAccounting, ...])
@@ -52,7 +52,7 @@ class ResultDir(LabDir):
 
     def write_events(self, log: EventLog) -> None:
         """Write ``log`` to ``events.jsonl``, replacing what was there."""
-        lines = (_EVENT.dump_json(event).decode() + "\n" for event in log.events)
+        lines = (_json(_EVENT.dump_json(event)) + "\n" for event in log.events)
         _write(self.events, "".join(lines))
 
     def read_events(self) -> EventLog:
@@ -76,7 +76,7 @@ class ResultDir(LabDir):
     def write_accounting(self, records: Iterable[JobAccounting]) -> None:
         """Write ``records`` to ``accounting.json``, sorted by job ID, one per job."""
         ordered = _by_job(tuple(records))
-        _write(self.accounting, _ACCOUNTING.dump_json(ordered, indent=2).decode() + "\n")
+        _write(self.accounting, _json(_ACCOUNTING.dump_json(ordered, indent=2)) + "\n")
 
     def read_accounting(self) -> tuple[JobAccounting, ...]:
         """Parse ``accounting.json`` strictly: records sorted by job ID, one per job."""
@@ -97,6 +97,11 @@ def _by_job(records: tuple[JobAccounting, ...]) -> tuple[JobAccounting, ...]:
     if len(set(ids)) != len(ids):
         raise ValueError("a job has more than one accounting record")
     return tuple(sorted(records, key=lambda r: r.job_id))
+
+
+def _json(data: bytes) -> str:
+    """A ``TypeAdapter``'s JSON as text, written as ``Contract.model_dump_json()`` would."""
+    return escape_json_line_breaks(data.decode())
 
 
 def _write(path: Path, text: str) -> None:

@@ -161,6 +161,7 @@ from orrery.common.core import (
     Value,
     VirtualTime,
     convert,
+    escape_json_line_breaks,
     load_config,
 )
 
@@ -317,6 +318,7 @@ __all__ = [
     "check_runner",
     "check_tracker",
     "convert",
+    "escape_json_line_breaks",
     "fixtures",
     "load_config",
     "parse_labels",
