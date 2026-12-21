@@ -539,7 +539,7 @@ def _on(
     fixture: JobRequest, change: Callable[[ResolvedTrainingJob], ResolvedJob | Infeasible]
 ) -> _Change:
     def changed(request: JobRequest, result: ResolvedJob | Infeasible) -> ResolvedJob | Infeasible:
-        if request != fixture or isinstance(result, Infeasible):
+        if request != fixture or not isinstance(result, ResolvedTrainingJob):
             return result
         return change(result)
 
@@ -653,7 +653,7 @@ class _Unstable:
     def resolve(self, request: JobRequest, run_id: RunId) -> ResolvedJob | Infeasible:
         self._calls += 1
         result = self._fake.resolve(request, run_id)
-        if isinstance(result, Infeasible) or result.proxy is None:
+        if not isinstance(result, ResolvedTrainingJob) or result.proxy is None:
             return result
         proxy = TrainingJob.model_validate({**dict(result.proxy), "seed": self._calls})
         return _rebuilt(result, proxy=proxy)
@@ -668,7 +668,7 @@ class _RunIdSensitive:
 
     def resolve(self, request: JobRequest, run_id: RunId) -> ResolvedJob | Infeasible:
         result = self._fake.resolve(request, run_id)
-        if run_id == fixtures.RESOLVER_RUN_ID or isinstance(result, Infeasible):
+        if run_id == fixtures.RESOLVER_RUN_ID or not isinstance(result, ResolvedTrainingJob):
             return result
         if result.proxy is None:
             return result
