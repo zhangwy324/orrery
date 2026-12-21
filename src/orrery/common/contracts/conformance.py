@@ -1453,7 +1453,8 @@ def check_lab_api(
     stages. ``fail(lab, run_id)`` makes the live Real job of ``run_id`` in ``lab`` fail on its
     own at its proxy's next working call, as ``check_runner``'s hook does (T63-D3). The Real
     jobs run are the short fixtures and the conflicting one: no check needs a long proxy, only
-    steps run before a node fails and before a checkpoint (T80-D1). On the multi-rack fixture cluster, a lab must:
+    steps run before a node fails and before a checkpoint (T80-D1). On the multi-rack
+    fixture cluster, a lab must:
 
     - resolve each fixture under a new run ID;
     - refuse to confirm a job without accepting the defaults it uses, or the conflicts it has;
@@ -1583,7 +1584,7 @@ def _check_lab(lab: LabAPI, who: str) -> None:
         _refuses(what, call, state, who=who)
 
     # Two steps and a half into the first job: it has steps to lose, and no checkpoint yet.
-    assert isinstance(real.proxy, TrainingJob)
+    assert isinstance(real, ResolvedTrainingJob) and isinstance(real.proxy, TrainingJob)
     work = real.target_estimate.run.time
     step = convert(work.magnitude, work.unit, Unit.S) / real.proxy.steps
     struck = VirtualTime(2.5 * step)

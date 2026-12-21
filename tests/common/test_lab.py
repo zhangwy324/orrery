@@ -767,9 +767,10 @@ class _EndsFailedJobsThatSavedNothing(FakeLab):
 class _LogsLostStepsAgain(FakeLab):
     """Logs the steps a restarted job runs again, which its tracker already has."""
 
-    def _launch(self, job: _Job) -> None:
-        job.logged = 0
-        super()._launch(job)
+    def inject_failure(self, node: int) -> None:
+        for job in self._running():
+            job.logged = 0
+        super().inject_failure(node)
 
 
 # Labs that break one part of a guard, and nothing else the check looks at: each case fails
@@ -1143,6 +1144,7 @@ class _AccountsAJobUnderAnotherRun(FakeLab):
         (_ChargesNothing, "charges it no accelerator time"),
         (_KeepsCancelledNodes, "free a cancelled running job's nodes"),
         (_EndsFailedJobs, "does not restart a job whose node failed"),
+        (_EndsFailedJobsThatSavedNothing, "does not restart a job whose node failed"),
         (_LetsOwnFailuresOut, "lets a job's own failure out"),
         (_BlamesTheFleet, "own failure as its reason"),
         (_LosesNothing, "loses no work"),
@@ -1181,6 +1183,11 @@ def test_conformance_catches_a_lab_that_breaks_the_contract(
 ) -> None:
     with pytest.raises(AssertionError, match=match):
         _check(kind)
+
+
+def test_conformance_runs_steps_again_after_a_node_failure() -> None:
+    with pytest.raises(ValueError, match="step 1 is before the run's latest, 2"):  # the tracker's
+        _check(_LogsLostStepsAgain)
 
 
 @pytest.mark.parametrize(
