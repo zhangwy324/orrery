@@ -4,7 +4,8 @@
 step whatever came before it, so a relaunched job measures what the first run did. Its
 checkpoints are small JSON files in the lab directory, under the run's ID, holding the
 job that saved them, so a relaunch or an eval finds and checks them as box 3's would. An
-eval scores each task on the same curve at the checkpoint's step. It passes
+eval scores each task on the same curve at the checkpoint's step; an engine counts words
+as tokens and caches prompts' common starts. It passes
 ``check_runner``.
 """
 
@@ -16,6 +17,10 @@ from orrery.common.contracts.execution import (
     DatasetSource,
     EvalJob,
     EvalResult,
+    FinishReason,
+    RequestResult,
+    ServingJob,
+    ServingRequest,
     StepReport,
     TrainingJob,
 )
@@ -204,14 +209,95 @@ class FakeEvalHandle:
             self._runner._finished(self)  # pyright: ignore[reportPrivateUsage]
 
 
+FAKE_TTFT_BASE_S = 0.002
+FAKE_PREFILL_S_PER_TOKEN = 0.0001
+FAKE_TPOT_S = 0.004
+
+
+def _seconds(magnitude: float, formula: str) -> Value:
+    return Value(
+        magnitude=magnitude,
+        unit=Unit.S,
+        provenance=Provenance.MEASURED,
+        derivation=Derivation(formula=formula, source="FakeRunner"),
+    )
+
+
+def _common_start(a: list[str], b: list[str]) -> int:
+    common = 0
+    for mine, theirs in zip(a, b, strict=False):
+        if mine != theirs:
+            break
+        common += 1
+    return common
+
+
+class FakeServingHandle:
+    """A ``ServingHandle`` for a ``FakeRunner``'s engine.
+
+    A token is a word of the prompt (a prompt of only whitespace is one token). A prompt's
+    cached tokens are the words it starts with in common with an earlier prompt, never its
+    last, as an engine computes the last prompt token again. Every completion runs to
+    ``max_tokens``: the words ``w0``, ``w1``, ...
+    """
+
+    def __init__(self, runner: "FakeRunner", job: ServingJob) -> None:
+        self._runner = runner
+        self._job = job
+        self._alive = True
+        self._seen: list[list[str]] = []
+
+    @property
+    def job(self) -> ServingJob:
+        return self._job
+
+    @property
+    def alive(self) -> bool:
+        return self._alive
+
+    def submit_request(self, request: ServingRequest) -> RequestResult:
+        if not self._alive:
+            raise ValueError(f"the engine of {self._job.run_id} was killed")
+        words = request.prompt.split() or [request.prompt]
+        if len(words) + request.max_tokens > self._job.max_model_len:
+            raise ValueError(
+                f"{len(words)} prompt tokens and {request.max_tokens} more pass the job's "
+                f"max_model_len of {self._job.max_model_len}"
+            )
+        cached = max((_common_start(words, earlier) for earlier in self._seen), default=0)
+        cached = min(cached, len(words) - 1)
+        self._seen.append(words)
+        out = request.max_tokens
+        return RequestResult(
+            text=" ".join(f"w{i}" for i in range(out)),
+            finish_reason=FinishReason.LENGTH,
+            prompt_tokens=len(words),
+            cached_prompt_tokens=cached,
+            output_tokens=out,
+            ttft=_seconds(
+                FAKE_TTFT_BASE_S + FAKE_PREFILL_S_PER_TOKEN * (len(words) - cached),
+                "fake: 2 ms + 0.1 ms per uncached prompt token",
+            ),
+            tpot=_seconds(FAKE_TPOT_S, "fake: constant") if out >= 2 else None,
+        )
+
+    def kill(self) -> None:
+        if self._alive:
+            self._alive = False
+            self._runner._finished(self)  # pyright: ignore[reportPrivateUsage]
+
+
+type _FakeHandle = FakeTrainingHandle | FakeEvalHandle | FakeServingHandle
+
+
 class FakeRunner:
     """A ``Runner`` whose jobs step instantly and checkpoint to small files in ``lab``."""
 
     def __init__(self, lab: LabDir) -> None:
         self.lab = lab
-        self._live: dict[str, FakeTrainingHandle | FakeEvalHandle] = {}
+        self._live: dict[str, _FakeHandle] = {}
 
-    def _free(self, job: TrainingJob | EvalJob) -> None:
+    def _free(self, job: TrainingJob | EvalJob | ServingJob) -> None:
         if job.run_id in self._live:
             raise ValueError(f"the run {job.run_id} is already running")
 
@@ -221,7 +307,7 @@ class FakeRunner:
         self._live[job.run_id] = handle
         return handle
 
-    def _finished(self, handle: FakeTrainingHandle | FakeEvalHandle) -> None:
+    def _finished(self, handle: _FakeHandle) -> None:
         if self._live.get(handle.job.run_id) is handle:
             del self._live[handle.job.run_id]
 
@@ -241,14 +327,18 @@ class FakeRunner:
     def launch(self, job: TrainingJob) -> FakeTrainingHandle: ...
     @overload
     def launch(self, job: EvalJob) -> FakeEvalHandle: ...
-    def launch(self, job: TrainingJob | EvalJob) -> FakeTrainingHandle | FakeEvalHandle:
+    @overload
+    def launch(self, job: ServingJob) -> FakeServingHandle: ...
+    def launch(self, job: TrainingJob | EvalJob | ServingJob) -> _FakeHandle:
         if isinstance(job, TrainingJob):
             return self._start(job, 0)
         self._free(job)
         trained = self._saved(job.checkpoint).job
         if (trained.model, trained.tokenizer) != (job.model, job.tokenizer):
             raise ValueError(f"the checkpoint {job.checkpoint} is of another model or tokenizer")
-        handle = FakeEvalHandle(self, job)
+        handle = (
+            FakeEvalHandle(self, job) if isinstance(job, EvalJob) else FakeServingHandle(self, job)
+        )
         self._live[job.run_id] = handle
         return handle
 

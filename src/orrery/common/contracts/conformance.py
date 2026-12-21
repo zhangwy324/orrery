@@ -17,7 +17,11 @@ from orrery.common.contracts.execution import (
     EvalHandle,
     EvalJob,
     EvalResult,
+    FinishReason,
+    RequestResult,
     Runner,
+    ServingJob,
+    ServingRequest,
     StepReport,
     TrainingHandle,
     TrainingJob,
@@ -690,6 +694,72 @@ def _check_evals(runner: Runner, lab: LabDir, end: CheckpointRef) -> None:
     _refuses("an eval step once killed part way", lambda: again.step(1), files, who=who)
 
 
+def _check_serving(runner: Runner, lab: LabDir, end: CheckpointRef) -> None:
+    """The serving part of ``check_runner``: ``end`` is the training job's saved last step."""
+    who = "a runner"
+    job = fixtures.tiny_dense_serving_job()
+    if job.checkpoint != end:
+        raise AssertionError("the serving fixture does not serve the training job's end")
+
+    def files() -> list[Path]:
+        return sorted(p.relative_to(lab.root) for p in lab.root.rglob("*"))
+
+    unsaved = ServingJob.model_validate(
+        {**dict(job), "checkpoint": CheckpointRef(run_id=end.run_id, step=5)}
+    )
+    other_model = ServingJob.model_validate({**dict(job), "model": fixtures.moe_model()})
+    other_tokenizer = ServingJob.model_validate({**dict(job), "tokenizer": HfModelId("gpt2")})
+    for what, bad in (
+        ("serving a checkpoint never saved", unsaved),
+        ("serving another model", other_model),
+        ("serving with another tokenizer", other_tokenizer),
+    ):
+        _refuses(what, lambda bad=bad: runner.launch(bad), files, who=who)
+    handle = _launched("a serving job after refusing others", lambda: runner.launch(job))
+    if handle.job != job or not handle.alive:
+        raise AssertionError("a launched serving job does not keep its job, alive")
+    _refuses("a second launch of a live engine", lambda: runner.launch(job), files, who=who)
+
+    request = fixtures.serving_request()
+
+    def served(what: str, request: ServingRequest) -> RequestResult:
+        try:
+            result = cast(object, handle.submit_request(request))
+        except ValueError as error:
+            raise AssertionError(f"a runner refuses {what}: {error}") from error
+        if not isinstance(result, RequestResult):
+            raise AssertionError(f"a runner gives a {type(result).__name__}, not a RequestResult")
+        check_round_trip(result)
+        if result.output_tokens > request.max_tokens:
+            raise AssertionError(f"a runner gives {result.output_tokens} tokens for {what}")
+        length = result.finish_reason is FinishReason.LENGTH
+        if length and result.output_tokens != request.max_tokens:
+            raise AssertionError(f"a runner finishes {what} for length short of max_tokens")
+        if result.prompt_tokens + request.max_tokens > job.max_model_len:
+            raise AssertionError(f"a runner serves {what} past the job's max_model_len")
+        return result
+
+    first = served("a request", request)
+    again = served("a repeated request", request)
+    if again.prompt_tokens != first.prompt_tokens or again.cached_prompt_tokens == 0:
+        raise AssertionError("a repeated prompt is not read in part from the prefix cache")
+    one = served(
+        "a one-token request", ServingRequest.model_validate({**dict(request), "max_tokens": 1})
+    )
+    if one.tpot is not None:
+        raise AssertionError("a one-token completion has a tpot")
+    too_long = ServingRequest.model_validate({**dict(request), "max_tokens": job.max_model_len})
+    _refuses(
+        "a request past max_model_len", lambda: handle.submit_request(too_long), files, who=who
+    )
+    handle.kill()
+    if handle.alive:
+        raise AssertionError("a killed engine is alive")
+    _refuses("a request once killed", lambda: handle.submit_request(request), files, who=who)
+    handle.kill()
+    _launched("a serving job again once killed", lambda: runner.launch(job)).kill()
+
+
 def check_runner(make_runner: Callable[[LabDir], Runner]) -> None:
     """Raise ``AssertionError`` unless the runners ``make_runner`` builds keep the contract.
 
@@ -714,8 +784,13 @@ def check_runner(make_runner: Callable[[LabDir], Runner]) -> None:
     holding its run ID against a training job; it must refuse a
     result before it is done (killed part way included), steps as a training job does, a
     second launch while live, and an eval of a checkpoint never saved or of another model
-    or tokenizer; and it must take a launch again once killed. The fake passes it; box 3
-    must too.
+    or tokenizer; and it must take a launch again once killed. Then, serving that
+    checkpoint, an engine must answer a request with at most ``max_tokens`` tokens,
+    ``length`` only when it gives ``max_tokens``, read a repeated prompt in part
+    from its prefix cache, and give no tpot for one token; it must refuse a request past
+    ``max_model_len``, a request once killed, a second launch while live, and serving a
+    checkpoint never saved or of another model or tokenizer; and it must take a launch again
+    once killed. The fake passes it; box 3 must too.
     """
     who = "a runner"
     with tempfile.TemporaryDirectory() as root:
@@ -803,3 +878,4 @@ def check_runner(make_runner: Callable[[LabDir], Runner]) -> None:
             raise AssertionError("a relaunch from the job's end does not resume there")
         at_end.kill()
         _check_evals(runner, lab, end)
+        _check_serving(runner, lab, end)
