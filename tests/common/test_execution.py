@@ -848,14 +848,28 @@ def _a_data_record_of_another_tokenizer(monkeypatch: pytest.MonkeyPatch) -> None
     _patch_property(monkeypatch, FakeTrainingHandle, "data_record", record)
 
 
-def _not_alive_at_the_end(monkeypatch: pytest.MonkeyPatch) -> None:
+def _not_alive_once_stepped_to_the_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    ended: list[FakeTrainingHandle] = []  # a handle relaunched at the end stays alive
+
+    def wrap(step: Callable[..., tuple[StepReport, ...]]) -> Callable[..., object]:
+        def stepped(handle: FakeTrainingHandle, n: int) -> tuple[StepReport, ...]:
+            reports = step(handle, n)
+            if handle.steps_done == handle.job.steps:
+                ended.append(handle)
+            return reports
+
+        return stepped
+
+    _patch_method(monkeypatch, FakeTrainingHandle, "step", wrap)
+
     def alive(handle: FakeTrainingHandle, alive: bool) -> bool:
-        return alive and handle.steps_done < handle.job.steps
+        return alive and not any(h is handle for h in ended)
 
     _patch_property(monkeypatch, FakeTrainingHandle, "alive", alive)
 
 
-def _relaunched_after_a_failure_not_alive(monkeypatch: pytest.MonkeyPatch) -> None:
+def _relaunched_after_a_failure_not_alive_till_a_kill(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not alive until the next kill, so a check after that kill does not see it."""
     failed: set[RunId] = set()
     relaunched: list[FakeTrainingHandle] = []
 
@@ -875,8 +889,16 @@ def _relaunched_after_a_failure_not_alive(monkeypatch: pytest.MonkeyPatch) -> No
 
         return marked
 
+    def wrap_kill(kill: Callable[..., None]) -> Callable[..., None]:
+        def killed(handle: FakeTrainingHandle) -> None:
+            kill(handle)
+            relaunched.clear()
+
+        return killed
+
     _patch_method(monkeypatch, FakeRunner, "fail", wrap_fail)
     _patch_method(monkeypatch, FakeRunner, "relaunch", wrap)
+    _patch_method(monkeypatch, FakeTrainingHandle, "kill", wrap_kill)
 
     def alive(handle: FakeTrainingHandle, alive: bool) -> bool:
         return alive and not any(h is handle for h in relaunched)
@@ -933,8 +955,11 @@ def _a_repeated_prompt_not_cached(monkeypatch: pytest.MonkeyPatch) -> None:
         (_a_cached_prompt_counted_again, "not read in part from the prefix cache"),
         (_not_alive_at_launch, "a launched job does not start at step 0"),
         (_a_data_record_of_another_tokenizer, "not of the job's dataset and tokenizer"),
-        (_not_alive_at_the_end, "a job run to its end is not done and alive"),
-        (_relaunched_after_a_failure_not_alive, "relaunched once failed does not resume"),
+        (_not_alive_once_stepped_to_the_end, "a job run to its end is not done and alive"),
+        (
+            _relaunched_after_a_failure_not_alive_till_a_kill,
+            "relaunched once failed does not resume",
+        ),
         (_a_done_eval_of_another_suite_once_killed, "killed eval run to its end does not keep"),
         (_a_repeated_prompt_not_cached, "not read in part from the prefix cache"),
     ],
