@@ -1465,9 +1465,10 @@ def check_lab_api(
       doubling steps, so a Real training run must save a checkpoint before half its time);
     - promote a version as asked, refusing an unregistered version or the stage it is in;
     - record a Real training run made to fail on its own after a checkpoint as a
-      ``JobFailed`` with its ``JobFailure`` reason and no component or node, then either
-      restart it from that checkpoint and complete it, or end it ``FAILED`` with that
-      checkpoint and the data it read, and register it there; its accounting agreeing.
+      ``JobFailed`` with its ``JobFailure`` reason and some lost work, then either restart
+      it from that checkpoint, at once or once it gets nodes, and complete it, or end it
+      ``FAILED``, off its queue and nodes, with that checkpoint and the data it read, and
+      register it there; its accounting agreeing.
 
     On the one-node fixture cluster it must refuse a job asking for more nodes than that.
     Every refusal is a ``ValueError`` that changes nothing; a ``RealJobFailed`` out of a lab
@@ -1688,33 +1689,36 @@ def _check_real_failure(lab: LabAPI, fail: Callable[[LabAPI, RunId], None], who:
     """Make a Real training run fail on its own after a checkpoint, and follow its story."""
     job, proxy = _submit_real_training(lab)
     name = ModelName("failed-model")
-    saved = _run_to_checkpoint(lab, job, proxy, name, who)
+    _run_to_checkpoint(lab, job, proxy, name, who)
     fail(lab, proxy.run_id)
 
     def story() -> tuple[JobEvent, ...]:
         return EventLog(events=lab.events()).of_job(job)
 
-    start, step = float(lab.now()), 1.0
-    for _ in range(64):  # 1 s doubling, as to the checkpoint
-        if any(isinstance(e, JobFailed) for e in story()):
-            break
-        if job not in {q.job_id for q in lab.queue()}:
-            break
-        lab.run_until(VirtualTime(start + step))
-        step *= 2
-    events = story()
-    index = next((i for i, e in enumerate(events) if isinstance(e, JobFailed)), None)
+    def failure() -> int | None:
+        return next((i for i, e in enumerate(story()) if isinstance(e, JobFailed)), None)
+
+    def run(until: Callable[[], bool]) -> None:
+        start, step = float(lab.now()), 1.0
+        for _ in range(64):  # 1 s doubling, as to the checkpoint
+            if until():
+                return
+            lab.run_until(VirtualTime(start + step))
+            step *= 2
+
+    run(lambda: failure() is not None or job not in {q.job_id for q in lab.queue()})
+    index = failure()
     if index is None:
         raise AssertionError(f"{who} does not record a real job failing on its own")
+    run(lambda: len(story()) > index + 1)  # a restart may wait for nodes
+    events = story()
     failed = events[index]
     assert isinstance(failed, JobFailed)
-    if not isinstance(failed.cause, JobFailure) or (failed.component, failed.node) != (None, None):
-        raise AssertionError(
-            f"{who} does not record a real job's own failure as its reason, naming no node"
-        )
+    if not isinstance(failed.cause, JobFailure):
+        raise AssertionError(f"{who} does not record a real job's own failure as its reason")
+    if failed.lost_work.magnitude <= 0:
+        raise AssertionError(f"{who} loses no work when a job fails past its checkpoint")
     last = [e.checkpoint for e in events[:index] if isinstance(e, JobCheckpointed)][-1]
-    if last != saved[-1]:
-        raise AssertionError(f"{who} saves a checkpoint of a job made to fail before it fails")
     after = events[index + 1] if index + 1 < len(events) else None
     if isinstance(after, JobRestarted):
         if after.checkpoint != last:
@@ -1724,8 +1728,8 @@ def _check_real_failure(lab: LabAPI, fail: Callable[[LabAPI, RunId], None], who:
         if [e.state for e in ended] != [JobState.COMPLETED]:
             raise AssertionError(f"{who} does not complete a job restarted after failing")
     elif isinstance(after, JobEnded) and after.state is JobState.FAILED:
-        if job in {q.job_id for q in lab.queue()}:
-            raise AssertionError(f"{who} keeps a job it ended FAILED in its queue")
+        if job in {q.job_id for q in lab.queue()} or any(n.job_id == job for n in lab.nodes()):
+            raise AssertionError(f"{who} keeps a job it ended FAILED in its queue or nodes")
         if (after.checkpoint, [r.source for r in after.data]) != (last, [proxy.dataset]):
             raise AssertionError(f"{who} ends a failed run without its last checkpoint and data")
         try:

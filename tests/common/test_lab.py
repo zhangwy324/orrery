@@ -1,5 +1,5 @@
 import random
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import pytest
@@ -30,6 +30,7 @@ from orrery.common import (
     JobId,
     JobRequest,
     JobRestarted,
+    JobStarted,
     JobState,
     LabAPI,
     LabDir,
@@ -532,6 +533,20 @@ class _IgnoresThePast(FakeLab):
             super().run_until(t)
 
 
+def _own(event: LabEvent) -> bool:
+    return isinstance(event, JobFailed) and isinstance(event.cause, JobFailure)
+
+
+def _failed_end(event: LabEvent) -> bool:
+    return isinstance(event, JobEnded) and event.state is JobState.FAILED
+
+
+def _rewrite(
+    events: tuple[LabEvent, ...], which: Callable[[LabEvent], bool], **update: object
+) -> tuple[LabEvent, ...]:
+    return tuple(e.model_validate({**dict(e), **update}) if which(e) else e for e in events)
+
+
 class _LetsOwnFailuresOut(FakeLab):
     """Raises a job's own failure out of ``run_until`` instead of recording it."""
 
@@ -543,18 +558,26 @@ class _LetsOwnFailuresOut(FakeLab):
                 raise RealJobFailed(event.cause, "let out")
 
 
-class _BlamesANode(FakeLab):
+class _BlamesTheFleet(FakeLab):
     """Records a job's own failure as a node's accelerator failing."""
+
+    def events(self, since: int = 0) -> tuple[LabEvent, ...]:
+        return _rewrite(
+            super().events(since),
+            _own,
+            cause=FailureCause.MTBF,
+            component=Component.ACCELERATOR,
+            node=0,
+        )
+
+
+class _LosesNothing(FakeLab):
+    """Records a job's own failure as losing no work."""
 
     def events(self, since: int = 0) -> tuple[LabEvent, ...]:
         return tuple(
             e.model_validate(
-                {
-                    **dict(e),
-                    "cause": FailureCause.MTBF,
-                    "component": Component.ACCELERATOR,
-                    "node": 0,
-                }
+                {**dict(e), "lost_work": e.lost_work.model_copy(update={"magnitude": 0.0})}
             )
             if isinstance(e, JobFailed) and isinstance(e.cause, JobFailure)
             else e
@@ -563,16 +586,59 @@ class _BlamesANode(FakeLab):
 
 
 class _EndsFailedRunsCancelled(FakeLab):
+    """Ends a job it gives up on after its own failure ``CANCELLED``."""
+
     def events(self, since: int = 0) -> tuple[LabEvent, ...]:
+        return _rewrite(super().events(since), _failed_end, state=JobState.CANCELLED)
+
+
+class _DropsAFailedRunsData(FakeLab):
+    """Ends a job it gives up on after its own failure without the data it read."""
+
+    def events(self, since: int = 0) -> tuple[LabEvent, ...]:
+        return _rewrite(super().events(since), _failed_end, data=())
+
+
+class _ListsFailedRuns(FakeLab):
+    """Still lists a job it ended ``FAILED`` as pending."""
+
+    def queue(self) -> tuple[QueuedJob, ...]:
+        ended = [e for e in self.events() if _failed_end(e)]
+        return super().queue() + tuple(
+            QueuedJob(
+                job_id=e.job_id,
+                run_id=e.run_id,
+                kind="training",
+                state=JobState.PENDING,
+                submit=VirtualTime(0),
+            )
+            for e in ended
+            if isinstance(e, JobEnded)
+        )
+
+
+class _KeepsFailedNodes(FakeLab):
+    """Still shows a job it ended ``FAILED`` on the nodes it started on."""
+
+    def nodes(self) -> tuple[NodeStatus, ...]:
+        failed = {e.job_id for e in self.events() if isinstance(e, JobEnded) and _failed_end(e)}
+        held = {
+            n: e.job_id
+            for e in self.events()
+            if isinstance(e, JobStarted) and e.job_id in failed
+            for n in e.placement.nodes
+        }
         return tuple(
-            e.model_validate({**dict(e), "state": JobState.CANCELLED})
-            if isinstance(e, JobEnded) and e.state is JobState.FAILED
-            else e
-            for e in super().events(since)
+            NodeStatus(node=n.node, state=NodeState.ALLOCATED, job_id=held[n.node])
+            if n.node in held and n.state is NodeState.IDLE
+            else n
+            for n in super().nodes()
         )
 
 
 class _UncountsFailedRuns(FakeLab):
+    """Counts no failure for a job it ended ``FAILED``."""
+
     def accounting(self, job_ids: Iterable[JobId] | None = None) -> tuple[JobAccounting, ...]:
         return tuple(
             r.model_validate({**dict(r), "failures": 0}) if r.state is JobState.FAILED else r
@@ -580,15 +646,9 @@ class _UncountsFailedRuns(FakeLab):
         )
 
 
-class _RestartsFromScratch(FakeLab):
-    def events(self, since: int = 0) -> tuple[LabEvent, ...]:
-        return tuple(
-            e.model_validate({**dict(e), "checkpoint": None}) if isinstance(e, JobRestarted) else e
-            for e in super().events(since)
-        )
-
-
 class _RefusesFailedRuns(FakeLab):
+    """Refuses to register a run that ended ``FAILED``."""
+
     def register(
         self,
         name: ModelName,
@@ -602,6 +662,67 @@ class _RefusesFailedRuns(FakeLab):
         if ended and ended[0].state is JobState.FAILED:
             raise ValueError(f"{run_id} failed")
         return super().register(name, run_id, actor, checkpoint=checkpoint, parent=parent)
+
+
+class _RegistersAFailedRunWithoutData(FakeLab):
+    """Registers a run that ended ``FAILED`` with a lineage that read no data."""
+
+    def register(
+        self,
+        name: ModelName,
+        run_id: RunId,
+        actor: str,
+        *,
+        checkpoint: CheckpointRef | None = None,
+        parent: ModelVersionRef | None = None,
+    ) -> ModelVersion:
+        version = super().register(name, run_id, actor, checkpoint=checkpoint, parent=parent)
+        ended = [e for e in self.events() if isinstance(e, JobEnded) and e.run_id == run_id]
+        if ended and ended[0].state is JobState.FAILED:
+            lineage = version.lineage.model_copy(update={"data": ()})
+            return version.model_copy(update={"lineage": lineage})
+        return version
+
+
+class _RestartsFromScratch(FakeLab):
+    """Restarts every failed job from no checkpoint."""
+
+    def events(self, since: int = 0) -> tuple[LabEvent, ...]:
+        return _rewrite(
+            super().events(since), lambda e: isinstance(e, JobRestarted), checkpoint=None
+        )
+
+
+class _TimesOutRestartedRuns(FakeLab):
+    """Ends a job restarted after its own failure ``TIMEOUT`` instead of completing it."""
+
+    def events(self, since: int = 0) -> tuple[LabEvent, ...]:
+        super().events(since)  # its refusals
+        events = super().events()
+        failed = {e.job_id for e in events if isinstance(e, JobFailed) and _own(e)}
+        return _rewrite(
+            events,
+            lambda e: isinstance(e, JobEnded) and e.job_id in failed,
+            state=JobState.TIMEOUT,
+        )[since:]
+
+
+class _RestartsAfterASecond(FakeLab):
+    """Holds a job that failed on its own a second before restarting it: a lab that keeps
+    the contract, whose restart is not at the instant of the failure."""
+
+    def _schedule(self) -> None:
+        last: dict[JobId, LabEvent] = {}
+        for event in self.events():
+            if isinstance(event, JobFailed | JobEnded | JobRestarted):
+                last[event.job_id] = event
+        if any(_own(e) and float(self.now()) < float(e.t) + 1 for e in last.values()):
+            return
+        super()._schedule()
+
+    def run_until(self, t: VirtualTime) -> None:
+        super().run_until(t)
+        self._schedule()
 
 
 class _EndsFailedJobs(FakeLab):
@@ -626,10 +747,15 @@ class _EndsFailedJobs(FakeLab):
         (_KeepsCancelledNodes, "free a cancelled running job's nodes"),
         (_EndsFailedJobs, "does not restart a job whose node failed"),
         (_LetsOwnFailuresOut, "lets a job's own failure out"),
-        (_BlamesANode, "own failure as its reason, naming no node"),
+        (_BlamesTheFleet, "own failure as its reason"),
+        (_LosesNothing, "loses no work"),
         (_EndsFailedRunsCancelled, "neither restarts a job failing on its own nor ends it FAILED"),
+        (_DropsAFailedRunsData, "failed run without its last checkpoint and data"),
+        (_ListsFailedRuns, "keeps a job it ended FAILED in its queue"),
+        (_KeepsFailedNodes, "keeps a job it ended FAILED in its queue or nodes"),
         (_UncountsFailedRuns, "miscounts its failures"),
         (_RefusesFailedRuns, "refuses to register a failed run"),
+        (_RegistersAFailedRunWithoutData, "does not register a failed run at its checkpoint"),
     ],
 )
 def test_conformance_catches_a_lab_that_breaks_the_contract(
@@ -639,9 +765,22 @@ def test_conformance_catches_a_lab_that_breaks_the_contract(
         _check(kind)
 
 
-def test_conformance_catches_a_lab_that_restarts_a_failed_run_from_scratch() -> None:
-    with pytest.raises(AssertionError, match="from its last checkpoint"):
-        _check(_RestartsFromScratch, LabScript(real_failure_retries=1))
+@pytest.mark.parametrize(
+    ("kind", "match"),
+    [
+        (_RestartsFromScratch, "from its last checkpoint"),
+        (_TimesOutRestartedRuns, "does not complete a job restarted after failing"),
+    ],
+)
+def test_conformance_catches_a_lab_that_restarts_a_failed_run_wrongly(
+    kind: type[FakeLab], match: str
+) -> None:
+    with pytest.raises(AssertionError, match=match):
+        _check(kind, LabScript(real_failure_retries=1))
+
+
+def test_conformance_takes_a_lab_whose_restart_after_a_failure_waits() -> None:
+    _check(_RestartsAfterASecond, LabScript(real_failure_retries=1))
 
 
 def test_an_ended_event_is_what_the_lab_reports(tmp_path: Path) -> None:
