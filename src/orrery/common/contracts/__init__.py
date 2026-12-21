@@ -5,6 +5,7 @@ from orrery.common.contracts.conformance import (
     check_metric_sink,
     check_performance_model,
     check_round_trip,
+    check_tracker,
 )
 from orrery.common.contracts.cost import (
     CheckpointCost,
@@ -16,7 +17,11 @@ from orrery.common.contracts.cost import (
     StepCost,
 )
 from orrery.common.contracts.fake import FakePerformanceModel
-from orrery.common.contracts.fake_observability import InMemoryMetricSink
+from orrery.common.contracts.fake_observability import (
+    InMemoryMetricSink,
+    InMemoryTrackedRun,
+    InMemoryTracker,
+)
 from orrery.common.contracts.hardware import (
     AcceleratorSpec,
     ClusterSpec,
@@ -49,6 +54,7 @@ from orrery.common.contracts.metrics import (
 )
 from orrery.common.contracts.preset import Preset
 from orrery.common.contracts.runrecord import RunRecord, SoftwareVersions
+from orrery.common.contracts.tracking import ArtifactRef, LoggedValue, TrackedRun, Tracker
 from orrery.common.contracts.workload import (
     BatchState,
     FactoryModel,
@@ -67,6 +73,7 @@ from orrery.common.contracts.workload import (
 
 __all__ = [
     "AcceleratorSpec",
+    "ArtifactRef",
     "BatchState",
     "Calibration",
     "CheckpointCost",
@@ -84,9 +91,12 @@ __all__ = [
     "HostProfile",
     "HuggingFaceModel",
     "InMemoryMetricSink",
+    "InMemoryTrackedRun",
+    "InMemoryTracker",
     "KnobRole",
     "LabelName",
     "LinkSpec",
+    "LoggedValue",
     "MemoryReport",
     "MetricKind",
     "MetricName",
@@ -114,9 +124,12 @@ __all__ = [
     "StageMemory",
     "StepCost",
     "StorageSpec",
+    "TrackedRun",
+    "Tracker",
     "check_metric_sink",
     "check_performance_model",
     "check_round_trip",
+    "check_tracker",
     "fixtures",
     "parse_labels",
     "standard_metrics",

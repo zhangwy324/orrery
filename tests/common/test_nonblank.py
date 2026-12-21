@@ -5,6 +5,7 @@ import typing_extensions
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from orrery.common import (
+    ArtifactRef,
     Calibration,
     Contract,
     Derivation,
@@ -52,6 +53,8 @@ _CASES: list[tuple[Contract, str]] = [
     (Derivation(formula="a + b", source="a citation"), "formula"),
     (Derivation(formula="a + b", source="a citation"), "source"),
     (standard_metrics.JOB_PROGRESS, "help"),
+    (ArtifactRef(name="loss-curve", path="plots/loss.png"), "name"),
+    (ArtifactRef(name="loss-curve", path="plots/loss.png"), "path"),
 ]
 
 # NonBlank fields _CASES cannot blank whole: label values, checked in test_metrics.

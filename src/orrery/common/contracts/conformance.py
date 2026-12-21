@@ -20,12 +20,16 @@ from orrery.common.contracts.metrics import (
     MetricSink,
     MetricSpec,
 )
+from orrery.common.contracts.runrecord import RunRecord
+from orrery.common.contracts.tracking import ArtifactRef, LoggedValue, Tracker
 from orrery.common.contracts.workload import BatchState, ModelSpec, ParallelPlan, SequenceState
 from orrery.common.core import (
     ConfigError,
     Contract,
+    Derivation,
     FrozenMap,
     Provenance,
+    RunId,
     Unit,
     Value,
     VirtualTime,
@@ -349,3 +353,140 @@ def check_metric_sink(make_sink: Callable[[Sequence[MetricSpec]], MetricSink]) -
             pass
         else:
             raise AssertionError(f"a sink answers a query of {what}")
+
+
+def _refuses(what: str, call: Callable[[], object], *readings: Callable[[], object]) -> None:
+    """``call`` must raise ``ValueError`` and leave every one of ``readings`` as it was."""
+    before = [read() for read in readings]
+    try:
+        call()
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(f"a tracker takes {what}")
+    if [read() for read in readings] != before:
+        raise AssertionError(f"a tracker records {what} it refused")
+
+
+def check_tracker(make_tracker: Callable[[], Tracker]) -> None:
+    """Raise ``AssertionError`` unless the trackers ``make_tracker`` builds keep the contract.
+
+    ``make_tracker()`` builds an empty tracker. A tracked run must keep its record and
+    project; give back every logged Value whole (band, provenance, derivation), with its
+    step and time, in the order logged; take several logs at one step and a key once per
+    step; keep a detached run's logs without times; and record artifacts in order. It must
+    refuse, with ``ValueError`` and recording nothing: a second run with the same ID, a
+    blank project, an empty log, a blank key, a negative or ``bool`` step, a step or time
+    before the latest, a key twice at one step, a time in a detached run or none in a run
+    on the clock, an artifact path outside the run's folder or a repeated artifact name,
+    and any log or artifact once the run is finished, which can still be read. The fake
+    passes it; box 5 must too (T10-D8).
+    """
+    record = fixtures.tiny_dense_run_record()
+    tracker = make_tracker()
+    run = tracker.init(record, "attention-variants")
+    if run.record != record or run.project != "attention-variants" or run.finished:
+        raise AssertionError("a tracked run does not keep its record and project")
+    if run.history("train/loss") != () or run.artifacts() != ():
+        raise AssertionError("a new run has history")
+    loss = Value(
+        magnitude=3.2,
+        unit=Unit.ONE,
+        provenance=Provenance.MEASURED,
+        band=(3.1, 3.3),
+        derivation=Derivation(formula="mean over the step's tokens", source="proxy run"),
+    )
+    step_time = Value(magnitude=1.5, unit=Unit.S, provenance=Provenance.MODELED)
+    lower = Value(magnitude=2.9, unit=Unit.ONE, provenance=Provenance.MEASURED)
+    run.log({"train/loss": loss, "perf/step_time": step_time}, step=0, t=VirtualTime(0))
+    run.log({"eval/loss": loss}, step=0, t=VirtualTime(0))
+    run.log({"train/loss": lower}, step=5, t=VirtualTime(90))
+    run.log({"perf/step_time": step_time}, step=5, t=VirtualTime(90.5))
+    expected = {
+        "train/loss": (
+            LoggedValue(step=0, t=VirtualTime(0), value=loss),
+            LoggedValue(step=5, t=VirtualTime(90), value=lower),
+        ),
+        "perf/step_time": (
+            LoggedValue(step=0, t=VirtualTime(0), value=step_time),
+            LoggedValue(step=5, t=VirtualTime(90.5), value=step_time),
+        ),
+        "eval/loss": (LoggedValue(step=0, t=VirtualTime(0), value=loss),),
+        "never/logged": (),
+    }
+    for key, logged in expected.items():
+        if run.history(key) != logged:
+            raise AssertionError(f"a run does not give back what it logged under {key!r}")
+    for entries in expected.values():
+        for entry in entries:
+            check_round_trip(entry)
+
+    def history() -> object:
+        return {key: run.history(key) for key in (*expected, "x")}
+
+    _refuses("a second run with the same ID", lambda: tracker.init(record, "other"))
+    other = RunRecord.model_validate({**dict(record), "run_id": RunId("run-2")})
+    _refuses("a blank project", lambda: tracker.init(other, " "))
+    t91 = VirtualTime(91)
+    bad_logs: list[tuple[str, Callable[[], object]]] = [
+        ("an empty log", lambda: run.log({}, step=6, t=t91)),
+        ("a blank key", lambda: run.log({" ": loss}, step=6, t=t91)),
+        ("a negative step", lambda: run.log({"x": loss}, step=-1, t=t91)),
+        ("a bool step", lambda: run.log({"x": loss}, step=True, t=t91)),
+        ("a step before the latest", lambda: run.log({"x": loss}, step=4, t=t91)),
+        ("a time before the latest", lambda: run.log({"x": loss}, step=6, t=VirtualTime(90))),
+        ("a key twice at one step", lambda: run.log({"train/loss": loss}, step=5, t=t91)),
+        ("a log with no time on the clock", lambda: run.log({"x": loss}, step=6)),
+    ]
+    for what, call in bad_logs:
+        _refuses(what, call, history)
+    # The refusals at step 6 and time 91 recorded nothing, so these are still the latest.
+    run.log({"x": loss}, step=5, t=VirtualTime(90.5))
+    if run.history("x") != (LoggedValue(step=5, t=VirtualTime(90.5), value=loss),):
+        raise AssertionError("a run does not take a valid log after refusing others")
+
+    run.log_artifact("loss-curve", "plots/loss.png")
+    run.log_artifact("config", "config.yaml")
+    refs = (
+        ArtifactRef(name="loss-curve", path="plots/loss.png"),
+        ArtifactRef(name="config", path="config.yaml"),
+    )
+    if run.artifacts() != refs:
+        raise AssertionError("a run does not give back its artifacts in order")
+    outside = ("/etc/passwd", "../x", "plots/../../x", "a\\b", "C:/x", "a//b", "./x", "a/", "")
+    for path in outside:
+        _refuses(
+            f"the artifact path {path!r}",
+            lambda path=path: run.log_artifact("new", path),
+            run.artifacts,
+        )
+    _refuses(
+        "a repeated artifact name", lambda: run.log_artifact("config", "other.yaml"), run.artifacts
+    )
+
+    detached = tracker.init(other, "attention-variants")
+    detached.log({"train/loss": loss}, step=0)
+    detached.log({"train/loss": lower}, step=1)
+    if detached.history("train/loss") != (
+        LoggedValue(step=0, t=None, value=loss),
+        LoggedValue(step=1, t=None, value=lower),
+    ):
+        raise AssertionError("a detached run does not keep its logs without times")
+    _refuses(
+        "a time in a detached run",
+        lambda: detached.log({"train/loss": loss}, step=2, t=VirtualTime(5)),
+        lambda: detached.history("train/loss"),
+    )
+    if detached.artifacts() != ():
+        raise AssertionError("two runs share their artifacts")
+
+    run.finish()
+    run.finish()
+    if not run.finished:
+        raise AssertionError("a finished run does not say it is finished")
+    _refuses(
+        "a log once finished", lambda: run.log({"y": loss}, step=7, t=VirtualTime(95)), history
+    )
+    _refuses("an artifact once finished", lambda: run.log_artifact("late", "x.txt"), run.artifacts)
+    if run.history("x") == () or detached.finished:
+        raise AssertionError("finishing a run loses its history or finishes another run")
