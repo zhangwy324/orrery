@@ -987,32 +987,60 @@ class _ForgetsACancelledEnd(FakeLab):
         return _shown(shown, since)
 
 
-_LAST = JobId(4)
-"""The job of the check's first four that ends last, completed, long before the late job."""
+_PENDING = JobId(2)
+"""The job the check cancels while it waits for nodes, at time 0."""
 _LATE = JobId(5)
 """The job the check submits once the first four ended, and cancels as it starts."""
 
 
-class _EndsAnotherJobCancelledLast(FakeLab):
-    """Drops the late job's end, showing it still running, and ends job 4 cancelled."""
+class _CancelsAnUntouchedJob(FakeLab):
+    """Ends job 3, which nobody cancels or fails, ``CANCELLED``, its accounting agreeing."""
 
     def events(self, since: int = 0) -> tuple[LabEvent, ...]:
-        super().events(since)  # its refusals
-        shown = [
-            e.model_copy(update={"state": JobState.CANCELLED})
-            if isinstance(e, JobEnded) and e.job_id == _LAST
-            else e
-            for e in super().events()
-            if not (isinstance(e, JobEnded) and e.job_id == _LATE)
-        ]
-        return _shown(shown, since)
+        return _rewrite(
+            super().events(since),
+            lambda e: isinstance(e, JobEnded) and e.job_id == _UNTOUCHED,
+            state=JobState.CANCELLED,
+        )
 
     def accounting(self, job_ids: Iterable[JobId] | None = None) -> tuple[JobAccounting, ...]:
         return tuple(
             r.model_validate({**dict(r), "state": JobState.CANCELLED})
-            if r.job_id == _LAST and r.state.ended
+            if r.job_id == _UNTOUCHED and r.state.ended
+            else r
+            for r in super().accounting(job_ids)
+        )
+
+
+class _EndsAnotherJobCancelledLast(FakeLab):
+    """Once the late job has ended, shows it still running, and the pending job cancelled
+    at the late job's end in its place, its accounting agreeing."""
+
+    def _late_end(self) -> JobEnded | None:
+        return next(
+            (e for e in super().events() if isinstance(e, JobEnded) and e.job_id == _LATE), None
+        )
+
+    def events(self, since: int = 0) -> tuple[LabEvent, ...]:
+        super().events(since)  # its refusals
+        late = self._late_end()
+        events = super().events()
+        if late is None:
+            return events[since:]
+        (pending,) = (e for e in events if isinstance(e, JobEnded) and e.job_id == _PENDING)
+        moved = pending.model_copy(update={"t": late.t})
+        shown = [moved if e == late else e for e in events if e != pending]
+        return _shown(shown, since)
+
+    def accounting(self, job_ids: Iterable[JobId] | None = None) -> tuple[JobAccounting, ...]:
+        late = self._late_end()
+        if late is None:
+            return super().accounting(job_ids)
+        return tuple(
+            r.model_validate({**dict(r), "end": late.t})
+            if r.job_id == _PENDING
             else r.model_validate({**dict(r), "state": JobState.RUNNING, "end": None})
-            if r.job_id == _LATE and r.state.ended
+            if r.job_id == _LATE
             else r
             for r in super().accounting(job_ids)
         )
@@ -1105,6 +1133,7 @@ class _AccountsAJobUnderAnotherRun(FakeLab):
         (_LosesAJob, "does not end every job once"),
         (_IgnoresAPendingCancel, "a cancelled one cancelled"),
         (_ForgetsACancelledEnd, "accounting ends a job that has not"),
+        (_CancelsAnUntouchedJob, "does not complete a job nobody cancelled or failed"),
         (_EndsAnotherJobCancelledLast, "does not end a cancelled running job cancelled"),
         (_NumbersEventsFrom1, "events do not make an EventLog"),
         (_ListsCancelledRunningJobs, "free a cancelled running job's nodes"),
