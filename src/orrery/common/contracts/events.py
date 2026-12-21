@@ -135,9 +135,10 @@ class JobRestarted(_JobEvent):
 class JobEnded(_JobEvent):
     """A job ended in ``state``, with what it leaves for the registry and gates (T13-D4).
 
-    ``checkpoint`` is its last saved one, ``data`` the ``DataRecord``s it read, and
-    ``eval_result`` an eval job's result: none for a job that left none. A job given up
-    on after failing on its own ends ``FAILED``, whatever its reason (T57-D3).
+    ``checkpoint`` is its last saved one, ``data`` the ``DataRecord``s it read, whatever
+    its state (T59-D1), and ``eval_result`` an eval job's result: none for a job that left
+    none, so none at all for a job that never started. A job given up on after failing on
+    its own ends ``FAILED``, whatever its reason (T57-D3).
     """
 
     kind: Literal["job_ended"] = "job_ended"
@@ -219,9 +220,8 @@ class EventLog(Contract):
 
     Each job's events tell one story: submitted first, once, under one run ID; started once,
     before any checkpoint, failure or restart; after a failure only a restart or its end,
-    not completed;
-    ended last, once, and only cancelled if it never started. A job started but not ended
-    is still running, or waiting to restart.
+    not completed; ended last, once, and only cancelled, leaving nothing, if it never
+    started. A job started but not ended is still running, or waiting to restart.
     """
 
     events: tuple[LabEvent, ...] = ()
@@ -279,8 +279,11 @@ def _check_story(job_id: JobId, story: list[JobEvent]) -> None:
             failed = False
         if kind == "job_failed":
             failed = True
-        if isinstance(event, JobEnded) and not started and event.state is not JobState.CANCELLED:
-            raise ValueError(f"job {job_id} ends {event.state} without starting")
+        if isinstance(event, JobEnded) and not started:
+            if event.state is not JobState.CANCELLED:
+                raise ValueError(f"job {job_id} ends {event.state} without starting")
+            if event.checkpoint is not None or event.data or event.eval_result is not None:
+                raise ValueError(f"job {job_id} never started, so leaves nothing at its end")
         if isinstance(event, JobEnded) and failed and event.state is JobState.COMPLETED:
             raise ValueError(f"job {job_id} completes without restarting after its failure")
         ended = kind == "job_ended"

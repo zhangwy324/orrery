@@ -8,8 +8,10 @@ from orrery.common import (
     Component,
     ConfigError,
     Derivation,
+    EvalResult,
     EventLog,
     FailureCause,
+    FrozenMap,
     JobAccounting,
     JobEnded,
     JobFailed,
@@ -138,6 +140,26 @@ def test_a_job_that_never_started_ends_only_cancelled(state: JobState) -> None:
         _log(_renumbered([events[0], never]))
     cancelled = _with(never, state=JobState.CANCELLED)
     assert _log(_renumbered([events[0], cancelled])).ended()[0].state is JobState.CANCELLED
+
+
+@pytest.mark.parametrize("left", ["checkpoint", "data", "eval_result"])
+def test_a_job_that_never_started_leaves_nothing_at_its_end(left: str) -> None:
+    events = _events()
+    ended = events[8]
+    assert isinstance(ended, JobEnded)
+    eval_result = EvalResult(
+        run_id=ended.run_id,
+        checkpoint=CheckpointRef(run_id=ended.run_id, step=1),
+        suite="heldout",
+        scores=FrozenMap(
+            {"loss": Value(magnitude=3.0, unit=Unit.ONE, provenance=Provenance.MEASURED)}
+        ),
+    )
+    kept = {"checkpoint": ended.checkpoint, "data": ended.data, "eval_result": eval_result}
+    nothing = {"checkpoint": None, "data": (), "eval_result": None}
+    never = _with(ended, state=JobState.CANCELLED, **{**nothing, left: kept[left]})
+    with pytest.raises(ValidationError, match="never started, so leaves nothing"):
+        _log(_renumbered([events[0], never]))
 
 
 def test_nothing_follows_a_jobs_end() -> None:
