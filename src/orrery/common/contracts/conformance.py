@@ -20,6 +20,7 @@ from orrery.common.contracts.events import (
     EventLog,
     JobCheckpointed,
     JobEnded,
+    JobEvent,
     JobFailed,
     JobRestarted,
     JobStarted,
@@ -1433,12 +1434,16 @@ def _check_accounting_against_events(lab: LabAPI) -> None:
             raise AssertionError(f"job {record.job_id}'s accounting charges it no accelerator time")
 
 
-def check_lab_api(make_lab: Callable[[ClusterSpec, LabDir], LabAPI]) -> None:
+def check_lab_api(
+    make_lab: Callable[[ClusterSpec, LabDir], LabAPI], fail: Callable[[LabAPI, RunId], None]
+) -> None:
     """Raise ``AssertionError`` unless the labs ``make_lab`` builds keep the ``LabAPI`` contract.
 
     ``make_lab(cluster, lab_dir)`` builds a lab at time 0 over ``cluster`` in an empty
     ``lab_dir``, able to run the request fixtures, Real ones included, with no gates on its
-    stages. On the multi-rack fixture cluster, a lab must:
+    stages. ``fail(lab, run_id)`` makes the live Real job of ``run_id`` in ``lab`` fail on its
+    own at its proxy's next working call, as ``check_runner``'s hook does (T63-D3). On the
+    multi-rack fixture cluster, a lab must:
 
     - resolve each fixture under a new run ID;
     - refuse to confirm a job without accepting the defaults it uses, or the conflicts it has;
@@ -1460,10 +1465,16 @@ def check_lab_api(make_lab: Callable[[ClusterSpec, LabDir], LabAPI]) -> None:
     - end a training run cancelled after it saved a checkpoint with the data it read, and
       register it at that checkpoint with that data (the check advances the clock in
       doubling steps, so a Real training run must save a checkpoint before half its time);
-    - promote a version as asked, refusing an unregistered version or the stage it is in.
+    - promote a version as asked, refusing an unregistered version or the stage it is in;
+    - record a Real training run made to fail on its own after a checkpoint as a
+      ``JobFailed`` with its ``JobFailure`` reason and some lost work, then either restart
+      it from that checkpoint, at once or once it gets nodes, and complete it, or end it
+      ``FAILED``, off its queue and nodes, with that checkpoint and the data it read, and
+      register it there; its accounting agreeing.
 
     On the one-node fixture cluster it must refuse a job asking for more nodes than that.
-    Every refusal is a ``ValueError`` that changes nothing.
+    Every refusal is a ``ValueError`` that changes nothing; a ``RealJobFailed`` out of a lab
+    call fails the check.
     """
     who = "a lab"
     with tempfile.TemporaryDirectory() as root:
@@ -1479,7 +1490,13 @@ def check_lab_api(make_lab: Callable[[ClusterSpec, LabDir], LabAPI]) -> None:
             who=who,
         )
         lab = make_lab(fixtures.multi_rack_cluster(), LabDir(Path(root) / "lab"))
-        _check_lab(lab, who)
+        try:
+            _check_lab(lab, who)
+            _check_real_failure(lab, fail, who)
+        except RealJobFailed as error:
+            raise AssertionError(
+                f"{who} lets a job's own failure out of a call: {error}"
+            ) from error
 
 
 def _check_lab(lab: LabAPI, who: str) -> None:
@@ -1606,13 +1623,17 @@ def _check_lab(lab: LabAPI, who: str) -> None:
     _check_register_stopped(lab, who)
 
 
-def _check_register_stopped(lab: LabAPI, who: str) -> None:
-    """Cancel a Real training run once it saved a checkpoint, then register it (T59-D3)."""
+def _submit_real_training(lab: LabAPI) -> tuple[JobId, TrainingJob]:
     resolved = _resolved(lab, fixtures.proxied_training_request())
     proxy = resolved.proxy
     assert isinstance(proxy, TrainingJob)
-    job = lab.submit(lab.confirm(resolved, accept_defaults=True))
-    name = ModelName("stopped-model")
+    return lab.submit(lab.confirm(resolved, accept_defaults=True)), proxy
+
+
+def _run_to_checkpoint(
+    lab: LabAPI, job: JobId, proxy: TrainingJob, name: ModelName, who: str
+) -> list[CheckpointRef]:
+    """Run ``job`` until its events show a saved checkpoint, still running; give them."""
     actor = "conformance"
     start, step = float(lab.now()), 1.0
 
@@ -1643,11 +1664,20 @@ def _check_register_stopped(lab: LabAPI, who: str) -> None:
         raise AssertionError(f"{who} does not run a training run to its first checkpoint")
     if not queued():
         raise AssertionError(f"{who} ends a training run as it saves its first checkpoint")
+    return saved()
+
+
+def _check_register_stopped(lab: LabAPI, who: str) -> None:
+    """Cancel a Real training run once it saved a checkpoint, then register it (T59-D3)."""
+    job, proxy = _submit_real_training(lab)
+    name = ModelName("stopped-model")
+    actor = "conformance"
+    saved = _run_to_checkpoint(lab, job, proxy, name, who)
     lab.cancel(job)
     (ended,) = (e for e in EventLog(events=lab.events()).ended() if e.job_id == job)
     if [r.source for r in ended.data] != [proxy.dataset]:
         raise AssertionError(f"{who} ends a stopped training run without the data it read")
-    if ended.checkpoint != saved()[-1]:
+    if ended.checkpoint != saved[-1]:
         raise AssertionError(f"{who} ends a stopped training run without its last checkpoint")
     try:
         version = lab.register(name, proxy.run_id, actor)
@@ -1655,6 +1685,64 @@ def _check_register_stopped(lab: LabAPI, who: str) -> None:
         raise AssertionError(f"{who} refuses to register a stopped run: {error}") from error
     if (version.checkpoint, version.lineage.data) != (ended.checkpoint, ended.data):
         raise AssertionError(f"{who} does not register a stopped run at its checkpoint and data")
+
+
+def _check_real_failure(lab: LabAPI, fail: Callable[[LabAPI, RunId], None], who: str) -> None:
+    """Make a Real training run fail on its own after a checkpoint, and follow its story."""
+    job, proxy = _submit_real_training(lab)
+    name = ModelName("failed-model")
+    _run_to_checkpoint(lab, job, proxy, name, who)
+    fail(lab, proxy.run_id)
+
+    def story() -> tuple[JobEvent, ...]:
+        return EventLog(events=lab.events()).of_job(job)
+
+    def failure() -> int | None:
+        return next((i for i, e in enumerate(story()) if isinstance(e, JobFailed)), None)
+
+    def run(until: Callable[[], bool]) -> None:
+        start, step = float(lab.now()), 1.0
+        for _ in range(64):  # 1 s doubling, as to the checkpoint
+            if until():
+                return
+            lab.run_until(VirtualTime(start + step))
+            step *= 2
+
+    run(lambda: failure() is not None or job not in {q.job_id for q in lab.queue()})
+    index = failure()
+    if index is None:
+        raise AssertionError(f"{who} does not record a real job failing on its own")
+    run(lambda: len(story()) > index + 1)  # a restart may wait for nodes
+    events = story()
+    failed = events[index]
+    assert isinstance(failed, JobFailed)
+    if not isinstance(failed.cause, JobFailure):
+        raise AssertionError(f"{who} does not record a real job's own failure as its reason")
+    if failed.lost_work.magnitude <= 0:
+        raise AssertionError(f"{who} loses no work when a job fails past its checkpoint")
+    last = [e.checkpoint for e in events[:index] if isinstance(e, JobCheckpointed)][-1]
+    after = events[index + 1] if index + 1 < len(events) else None
+    if isinstance(after, JobRestarted):
+        if after.checkpoint != last:
+            raise AssertionError(f"{who} does not restart a failed job from its last checkpoint")
+        lab.run_until(VirtualTime(float(lab.now()) + 1e9))
+        ended = [e for e in story() if isinstance(e, JobEnded)]
+        if [e.state for e in ended] != [JobState.COMPLETED]:
+            raise AssertionError(f"{who} does not complete a job restarted after failing")
+    elif isinstance(after, JobEnded) and after.state is JobState.FAILED:
+        if job in {q.job_id for q in lab.queue()} or any(n.job_id == job for n in lab.nodes()):
+            raise AssertionError(f"{who} keeps a job it ended FAILED in its queue or nodes")
+        if (after.checkpoint, [r.source for r in after.data]) != (last, [proxy.dataset]):
+            raise AssertionError(f"{who} ends a failed run without its last checkpoint and data")
+        try:
+            version = lab.register(name, proxy.run_id, "conformance")
+        except ValueError as error:
+            raise AssertionError(f"{who} refuses to register a failed run: {error}") from error
+        if (version.checkpoint, version.lineage.data) != (after.checkpoint, after.data):
+            raise AssertionError(f"{who} does not register a failed run at its checkpoint and data")
+    else:
+        raise AssertionError(f"{who} neither restarts a job failing on its own nor ends it FAILED")
+    _check_accounting_against_events(lab)
 
 
 def _check_register_and_promote(
