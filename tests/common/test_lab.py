@@ -1,5 +1,5 @@
 import random
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from pathlib import Path
 
 import pytest
@@ -58,8 +58,32 @@ def _fake(cluster: ClusterSpec, lab: LabDir) -> FakeLab:
     return FakeLab(cluster, lab, runner=FakeRunner(lab), tracker=InMemoryTracker())
 
 
-def test_the_fake_lab_passes_conformance() -> None:
-    check_lab_api(_fake)
+class _FakeLabs:
+    """Builds fake labs of ``kind`` for ``check_lab_api``, and fails their runners' jobs."""
+
+    def __init__(self, kind: type[FakeLab] = FakeLab, script: LabScript | None = None) -> None:
+        self.kind = kind
+        self.script = script
+        self.runners: dict[int, FakeRunner] = {}
+
+    def make(self, cluster: ClusterSpec, lab: LabDir) -> LabAPI:
+        runner = FakeRunner(lab)
+        made = self.kind(cluster, lab, runner=runner, tracker=InMemoryTracker(), script=self.script)
+        self.runners[id(made)] = runner
+        return made
+
+    def fail(self, lab: LabAPI, run_id: RunId) -> None:
+        self.runners[id(lab)].fail(run_id)
+
+
+def _check(kind: type[FakeLab] = FakeLab, script: LabScript | None = None) -> None:
+    labs = _FakeLabs(kind, script)
+    check_lab_api(labs.make, labs.fail)
+
+
+@pytest.mark.parametrize("retries", [0, 1])  # ends a run failing on its own FAILED; restarts it
+def test_the_fake_lab_passes_conformance(retries: int) -> None:
+    _check(script=LabScript(real_failure_retries=retries))
 
 
 def test_the_fake_lab_satisfies_the_protocol(tmp_path: Path) -> None:
@@ -512,13 +536,6 @@ class _EndsFailedJobs(FakeLab):
             self.cancel(job_id)
 
 
-def _made(kind: type[FakeLab]) -> Callable[[ClusterSpec, LabDir], LabAPI]:
-    def make(cluster: ClusterSpec, lab: LabDir) -> LabAPI:
-        return kind(cluster, lab, runner=FakeRunner(lab), tracker=InMemoryTracker())
-
-    return make
-
-
 @pytest.mark.parametrize(
     ("kind", "match"),
     [
@@ -536,7 +553,7 @@ def test_conformance_catches_a_lab_that_breaks_the_contract(
     kind: type[FakeLab], match: str
 ) -> None:
     with pytest.raises(AssertionError, match=match):
-        check_lab_api(_made(kind))
+        _check(kind)
 
 
 def test_an_ended_event_is_what_the_lab_reports(tmp_path: Path) -> None:
@@ -722,7 +739,7 @@ def test_conformance_catches_a_lab_that_registers_or_promotes_wrongly(
     kind: type[FakeLab], match: str
 ) -> None:
     with pytest.raises(AssertionError, match=match):
-        check_lab_api(_made(kind))
+        _check(kind)
 
 
 def test_a_modeled_run_cannot_be_registered_for_want_of_a_model(tmp_path: Path) -> None:
