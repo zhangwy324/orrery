@@ -294,6 +294,8 @@ def test_an_eval_runs_on_one_device_and_records_its_datasets() -> None:
     with pytest.raises(ValidationError, match="one device, not 2"):
         _eval(plan=plan)
     assert _eval(datasets=()).datasets == ()  # tasks generating their own data
+    with pytest.raises(ValidationError, match="names a dataset twice"):
+        _eval(datasets=(fixtures.wikitext_source(), fixtures.wikitext_source()))
     records = fixtures.tiny_dense_eval_result().data
     assert [r.source for r in records] == list(fixtures.tiny_dense_eval_job().datasets)
 

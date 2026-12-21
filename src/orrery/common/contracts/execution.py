@@ -129,7 +129,7 @@ class EvalJob(Contract):
     run's, so of another run. ``model`` and ``tokenizer`` are those the checkpoint was trained
     with. ``plan`` sizes the host's one device as a training job's does (T1-D7): each step is
     one batch of its global batch size, at its sequence length and precision. The eval runs
-    ``steps`` batches over its ``tasks``, named once each, reading ``datasets`` (none for
+    ``steps`` batches over its ``tasks``, named once each, reading ``datasets``, each once (none for
     tasks that generate their own data), from ``seed``; gates compare its result with their
     thresholds (FR-MR-3, T11-D10).
     """
@@ -156,6 +156,8 @@ class EvalJob(Contract):
             raise ValueError(f"an eval run {self.run_id} evaluates another run's checkpoint")
         if len(set(self.tasks)) != len(self.tasks):
             raise ValueError(f"the eval names a task twice: {self.tasks}")
+        if len(set(self.datasets)) != len(self.datasets):
+            raise ValueError("the eval names a dataset twice")
         return self
 
 
