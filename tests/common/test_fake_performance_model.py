@@ -129,8 +129,10 @@ def test_a_faster_precision_computes_faster() -> None:
 
 
 def test_zero_sharding_speeds_the_optimizer_step() -> None:
+    # Weights and gradients (2 + 2 bytes) stay whole under ZeRO-1; the 12 bytes of
+    # optimizer state split over the 8 data-parallel ranks.
     assert _step(plan=_plan(zero_stage=1)).optimizer.magnitude == pytest.approx(
-        _step(plan=_plan(zero_stage=0)).optimizer.magnitude / 8
+        _step(plan=_plan(zero_stage=0)).optimizer.magnitude * (2 + 2 + 12 / 8) / 16
     )
 
 
@@ -293,26 +295,17 @@ def test_interleaved_pipeline_stages_halve_the_bubble() -> None:
     )
 
 
-def test_zero_shards_the_optimizer_once_across_every_accelerator() -> None:
+def test_optimizer_time_follows_the_state_each_accelerator_holds() -> None:
     cluster = fixtures.one_node_cluster()
     expert_plan = _plan(data_parallel_size=8, expert_model_parallel_size=8, zero_stage=1)
-    sharded = _FAKE.training_step(
-        fixtures.moe_model(),
-        expert_plan,
-        cluster,
-        cluster.placement(nodes=(0,), accelerators_per_node=8),
-        fixtures.h100_calibration(),
-    )
-    unsharded = _FAKE.training_step(
-        fixtures.moe_model(),
-        expert_plan.model_copy(update={"zero_stage": 0}),
-        cluster,
-        cluster.placement(nodes=(0,), accelerators_per_node=8),
-        fixtures.h100_calibration(),
-    )
-    # Without ZeRO, EP 8 already splits the experts' state 8 ways; ZeRO spreads all of it
-    # over the 8 accelerators, and no further.
-    assert sharded.optimizer.magnitude == pytest.approx(unsharded.optimizer.magnitude)
+    placement = cluster.placement(nodes=(0,), accelerators_per_node=8)
+    for plan in (expert_plan, expert_plan.model_copy(update={"zero_stage": 0})):
+        step = _FAKE.training_step(
+            fixtures.moe_model(), plan, cluster, placement, fixtures.h100_calibration()
+        )
+        peak = _FAKE.memory(fixtures.moe_model(), plan, cluster).peak
+        held = sum(v.magnitude for v in (peak.parameters, peak.gradients, peak.optimizer_state))
+        assert step.optimizer.magnitude == pytest.approx(held / 3.35e12)
 
 
 def test_exact_arithmetic_carries_no_band() -> None:

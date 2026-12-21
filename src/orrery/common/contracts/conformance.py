@@ -115,8 +115,9 @@ def check_performance_model(model: PerformanceModel) -> None:
     ``check_round_trip``, equal inputs must give equal outputs (ARCHITECTURE P6), a run
     must build on the step it reports, cover its tokens in whole steps with none to spare,
     and charge wall time times the plan's accelerators. (More tokens then take longer: a
-    run's time is its steps times a positive step total.) The fake passes it; box 2 must
-    too (T9-D13).
+    run's time is its steps times a positive step total.) A memory report must give one
+    entry per pipeline stage and offer no more than the accelerator's memory. The fake
+    passes it; box 2 must too (T9-D13).
     """
     for case in _training_cases():
         args = (case.model, case.plan, case.cluster, case.placement, case.calibration)
@@ -144,3 +145,16 @@ def check_performance_model(model: PerformanceModel) -> None:
                 f"a run charges {charged:g} GPU-s, not its time times {case.plan.world_size} "
                 f"accelerators ({expected:g})"
             )
+
+        report = model.memory(case.model, case.plan, case.cluster)
+        check_round_trip(report)
+        if model.memory(case.model, case.plan, case.cluster) != report:
+            raise AssertionError("memory gives different reports for equal inputs")
+        if len(report.stages) != case.plan.pipeline_model_parallel_size:
+            raise AssertionError(
+                f"a memory report has {len(report.stages)} stages, not the plan's "
+                f"{case.plan.pipeline_model_parallel_size}"
+            )
+        memory = case.cluster.node.accelerator.memory
+        if report.capacity.to(memory.unit).magnitude > memory.magnitude:
+            raise AssertionError("a memory report offers more than the accelerator's memory")

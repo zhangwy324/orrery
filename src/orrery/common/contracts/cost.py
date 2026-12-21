@@ -111,6 +111,75 @@ class RunEstimate(Contract):
         return self
 
 
+class StageMemory(Contract):
+    """What one accelerator of one pipeline stage holds at its peak (T9-D7).
+
+    ``parameters``, ``gradients``, ``optimizer_state``, ``activations`` and ``workspace``
+    are amounts of data that add up to ``total``. Stages count from 0, the first.
+    """
+
+    stage: int = Field(ge=0)
+    parameters: Value
+    gradients: Value
+    optimizer_state: Value
+    activations: Value
+    workspace: Value
+    total: Value
+
+    @property
+    def parts(self) -> tuple[Value, ...]:
+        """The parts that add up to ``total``, in field order."""
+        return (
+            self.parameters,
+            self.gradients,
+            self.optimizer_state,
+            self.activations,
+            self.workspace,
+        )
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        for name in ("parameters", "gradients", "optimizer_state", "activations", "workspace"):
+            check_modeled(getattr(self, name), Dimension.DATA, f"stage {self.stage} {name}")
+        check_modeled(self.total, Dimension.DATA, f"stage {self.stage} total", positive=True)
+        check_sum(self.total, self.parts, f"stage {self.stage} memory")
+        return self
+
+
+class MemoryReport(Contract):
+    """Memory per accelerator for each pipeline stage of a plan, and what one can hold.
+
+    ``stages`` lists every stage once, in order from 0. ``capacity`` is the memory one
+    accelerator offers a job: its memory less what the runtime keeps, so it is Modeled.
+    ``peak`` is the stage that needs the most; the plan ``fits`` if that is within
+    ``capacity``.
+    """
+
+    stages: tuple[StageMemory, ...] = Field(min_length=1)
+    capacity: Value
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        numbers = [s.stage for s in self.stages]
+        if numbers != list(range(len(numbers))):
+            raise ValueError(f"stages must be numbered 0 to {len(numbers) - 1} in order")
+        check_modeled(self.capacity, Dimension.DATA, "capacity", positive=True)
+        return self
+
+    @property
+    def peak(self) -> StageMemory:
+        """The stage that needs the most memory; the first of them on a tie."""
+        return max(self.stages, key=lambda s: convert(s.total.magnitude, s.total.unit, Unit.B))
+
+    @property
+    def fits(self) -> bool:
+        """Whether every stage's total is within ``capacity``."""
+        total = self.peak.total
+        return convert(total.magnitude, total.unit, Unit.B) <= convert(
+            self.capacity.magnitude, self.capacity.unit, Unit.B
+        )
+
+
 class PerformanceModel(Protocol):
     """What the lab asks of the performance model (T9-D1): box 2 and the fake provide it.
 
@@ -138,4 +207,8 @@ class PerformanceModel(Protocol):
         tokens: Value,
     ) -> RunEstimate:
         """A failure-free run of at least ``tokens`` training tokens."""
+        ...
+
+    def memory(self, model: ModelSpec, plan: ParallelPlan, cluster: ClusterSpec) -> MemoryReport:
+        """Memory per accelerator for each of ``plan``'s pipeline stages on ``cluster``."""
         ...
