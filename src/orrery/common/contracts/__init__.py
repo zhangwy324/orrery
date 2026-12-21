@@ -2,6 +2,7 @@
 
 from orrery.common.contracts import fixtures, standard_metrics
 from orrery.common.contracts.conformance import (
+    check_lab_api,
     check_metric_sink,
     check_performance_model,
     check_registry,
@@ -62,6 +63,7 @@ from orrery.common.contracts.fake_execution import (
     FakeServingHandle,
     FakeTrainingHandle,
 )
+from orrery.common.contracts.fake_lab import FakeLab, LabScript, ScriptedFailure
 from orrery.common.contracts.fake_observability import (
     InMemoryMetricSink,
     InMemoryTrackedRun,
@@ -89,6 +91,15 @@ from orrery.common.contracts.host import (
     HostAccelerator,
     HostProfile,
     OpKind,
+)
+from orrery.common.contracts.lab import (
+    ConfirmedJob,
+    JobKind,
+    LabAPI,
+    NodeState,
+    NodeStatus,
+    QueuedJob,
+    SnapshotRef,
 )
 from orrery.common.contracts.metrics import (
     LabelName,
@@ -166,6 +177,7 @@ __all__ = [
     "ClusterSpec",
     "Component",
     "ComponentReliability",
+    "ConfirmedJob",
     "Conflict",
     "DataRecord",
     "DatasetSource",
@@ -182,6 +194,7 @@ __all__ = [
     "FailureCause",
     "FailureSpec",
     "FakeEvalHandle",
+    "FakeLab",
     "FakePerformanceModel",
     "FakeResolver",
     "FakeRunner",
@@ -205,13 +218,16 @@ __all__ = [
     "JobCheckpointed",
     "JobEnded",
     "JobFailed",
+    "JobKind",
     "JobRequest",
     "JobRestarted",
     "JobStarted",
     "JobState",
     "JobSubmitted",
     "KnobRole",
+    "LabAPI",
     "LabEvent",
+    "LabScript",
     "LabelName",
     "Lineage",
     "LinkSpec",
@@ -233,6 +249,8 @@ __all__ = [
     "NodeFailed",
     "NodeResumed",
     "NodeSpec",
+    "NodeState",
+    "NodeStatus",
     "OpKind",
     "Origin",
     "ParallelPlan",
@@ -242,6 +260,7 @@ __all__ = [
     "Precision",
     "Preset",
     "ProxyRule",
+    "QueuedJob",
     "RealJob",
     "Recompute",
     "RequestResult",
@@ -257,6 +276,7 @@ __all__ = [
     "RunRecord",
     "Runner",
     "ScalingKnob",
+    "ScriptedFailure",
     "SequenceState",
     "ServingHandle",
     "ServingIterationCost",
@@ -264,6 +284,7 @@ __all__ = [
     "ServingJobRequest",
     "ServingLayout",
     "ServingRequest",
+    "SnapshotRef",
     "SoftwareVersions",
     "Stage",
     "StageChange",
@@ -279,6 +300,7 @@ __all__ = [
     "TrainingProxyRequest",
     "TrainingTarget",
     "TrainingTargetRequest",
+    "check_lab_api",
     "check_metric_sink",
     "check_performance_model",
     "check_registry",

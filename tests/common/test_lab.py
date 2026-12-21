@@ -1,0 +1,430 @@
+from collections.abc import Callable, Iterable
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from orrery.common import (
+    CheckpointRef,
+    ClusterSpec,
+    ConfirmedJob,
+    EventLog,
+    FakeLab,
+    FakeRunner,
+    Infeasible,
+    InMemoryTrackedRun,
+    InMemoryTracker,
+    JobAccounting,
+    JobEnded,
+    JobFailed,
+    JobId,
+    JobRequest,
+    JobState,
+    LabAPI,
+    LabDir,
+    LabEvent,
+    LabScript,
+    NodeState,
+    NodeStatus,
+    Provenance,
+    QueuedJob,
+    ResolvedJob,
+    ResultDir,
+    RunId,
+    RunRecord,
+    ScriptedFailure,
+    Unit,
+    Value,
+    VirtualTime,
+    check_lab_api,
+    check_round_trip,
+    fixtures,
+)
+
+
+def _fake(cluster: ClusterSpec, lab: LabDir) -> FakeLab:
+    return FakeLab(cluster, lab, runner=FakeRunner(lab), tracker=InMemoryTracker())
+
+
+def test_the_fake_lab_passes_conformance() -> None:
+    check_lab_api(_fake)
+
+
+def test_the_fake_lab_satisfies_the_protocol(tmp_path: Path) -> None:
+    lab: LabAPI = _fake(fixtures.multi_rack_cluster(), LabDir(tmp_path))
+    assert lab.now() == 0
+
+
+# Confirmation (PRD §4.7, T13-D9).
+
+
+def test_a_job_using_defaults_is_confirmed_only_by_accepting_them() -> None:
+    resolved = fixtures.proxied_training_resolution()
+    with pytest.raises(ValidationError, match="accept them"):
+        ConfirmedJob(resolved=resolved)
+    confirmed = ConfirmedJob(resolved=resolved, accept_defaults=True)
+    check_round_trip(confirmed)
+
+
+def test_a_job_with_a_conflict_is_confirmed_only_by_accepting_it() -> None:
+    resolved = fixtures.conflicting_budget_training_resolution()
+    with pytest.raises(ValidationError, match="accept the conflict"):
+        ConfirmedJob(resolved=resolved, accept_defaults=True)
+    assert ConfirmedJob(resolved=resolved, accept_defaults=True, accept_conflicts=True)
+
+
+def test_a_confirmation_read_back_from_json_still_needs_its_acceptance() -> None:
+    confirmed = ConfirmedJob(resolved=fixtures.eval_resolution(), accept_defaults=True)
+    text = confirmed.model_dump_json().replace('"accept_defaults":true', '"accept_defaults":false')
+    with pytest.raises(ValidationError, match="accept them"):
+        ConfirmedJob.model_validate_json(text)
+
+
+def test_the_labs_confirm_refuses_with_a_value_error(tmp_path: Path) -> None:
+    lab = _fake(fixtures.multi_rack_cluster(), LabDir(tmp_path))
+    with pytest.raises(ValueError, match="accept them"):
+        lab.confirm(fixtures.serving_resolution())
+
+
+# What the queue and nodes show.
+
+
+@pytest.mark.parametrize(
+    ("fields", "match"),
+    [
+        ({"state": JobState.PENDING, "start": VirtualTime(1)}, "pending job has no start"),
+        ({"state": JobState.PENDING, "nodes": (0,)}, "pending job has no start"),
+        ({"state": JobState.RUNNING}, "running job has a start"),
+        ({"state": JobState.COMPLETED}, "not in the queue"),
+        (
+            {"state": JobState.RUNNING, "start": VirtualTime(0), "nodes": (1, 0)},
+            "distinct, sorted",
+        ),
+    ],
+)
+def test_a_queued_job_is_pending_or_running_consistently(
+    fields: dict[str, object], match: str
+) -> None:
+    base: dict[str, object] = {
+        "job_id": JobId(1),
+        "run_id": RunId("run-1"),
+        "kind": "training",
+        "submit": VirtualTime(0),
+    }
+    with pytest.raises(ValidationError, match=match):
+        QueuedJob.model_validate({**base, **fields})
+
+
+def test_a_node_is_allocated_exactly_when_it_has_a_job() -> None:
+    assert NodeStatus(node=0, state=NodeState.ALLOCATED, job_id=JobId(1)).job_id == 1
+    with pytest.raises(ValidationError, match="allocated node has a job"):
+        NodeStatus(node=0, state=NodeState.ALLOCATED)
+    with pytest.raises(ValidationError, match="allocated node has a job"):
+        NodeStatus(node=0, state=NodeState.IDLE, job_id=JobId(1))
+    assert NodeState("drain") is NodeState.DRAINED
+
+
+# The fake lab's own rules (T13-D11).
+
+
+def _confirmed(lab: FakeLab, request: JobRequest) -> ConfirmedJob:
+    resolved = lab.resolve(request)
+    assert not isinstance(resolved, Infeasible)
+    return lab.confirm(resolved, accept_defaults=True)
+
+
+def _submit(lab: FakeLab, request: JobRequest) -> JobId:
+    return lab.submit(_confirmed(lab, request))
+
+
+class _KeepingTracker(InMemoryTracker):
+    """An in-memory tracker that keeps the runs it starts, for a test to read."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.runs: dict[str, InMemoryTrackedRun] = {}
+
+    def init(self, record: RunRecord, project: str) -> InMemoryTrackedRun:
+        run = super().init(record, project)
+        self.runs[record.run_id] = run
+        return run
+
+
+def _kinds(events: Iterable[LabEvent]) -> list[str]:
+    return [e.kind for e in events]
+
+
+def test_the_fake_lab_runs_jobs_first_in_first_out(tmp_path: Path) -> None:
+    lab = _fake(fixtures.multi_rack_cluster(), LabDir(tmp_path))
+    big = _submit(lab, fixtures.modeled_training_request())  # all 16 nodes
+    small = _submit(lab, fixtures.host_budget_training_request())  # 1 node, waits anyway
+    assert [(q.job_id, q.state) for q in lab.queue()] == [
+        (big, JobState.RUNNING),
+        (small, JobState.PENDING),
+    ]
+    assert {n.state for n in lab.nodes()} == {NodeState.ALLOCATED}
+    lab.run_until(VirtualTime(2e8))
+    first, second = lab.accounting()
+    assert second.start == first.end
+
+
+def test_a_modeled_job_runs_for_its_target_estimate(tmp_path: Path) -> None:
+    lab = FakeLab(fixtures.multi_rack_cluster(), LabDir(tmp_path))  # no runner needed
+    job = _submit(lab, fixtures.modeled_training_request())
+    expected = fixtures.modeled_training_resolution().target_estimate.run.time.magnitude
+    lab.run_until(VirtualTime(2e8))
+    (record,) = lab.accounting([job])
+    assert record.state is JobState.COMPLETED
+    assert record.elapsed == pytest.approx(expected)
+    assert record.accelerator_time.magnitude == pytest.approx(expected * 128 / 3600)
+    kinds = _kinds(lab.events())
+    assert kinds.count("job_checkpointed") == 3  # each quarter but the end
+
+
+def test_the_fake_lab_refuses_a_real_job_without_a_runner(tmp_path: Path) -> None:
+    lab = FakeLab(fixtures.multi_rack_cluster(), LabDir(tmp_path))
+    confirmed = _confirmed(lab, fixtures.proxied_training_request())
+    with pytest.raises(ValueError, match="runner and a tracker"):
+        lab.submit(confirmed)
+    assert lab.events() == ()
+
+
+def test_a_real_job_trains_its_proxy_and_logs_it_on_the_clock(tmp_path: Path) -> None:
+    tracker = _KeepingTracker()
+    lab = FakeLab(
+        fixtures.multi_rack_cluster(),
+        LabDir(tmp_path),
+        runner=FakeRunner(LabDir(tmp_path)),
+        tracker=tracker,
+    )
+    job = _submit(lab, fixtures.proxied_training_request())
+    lab.run_until(VirtualTime(2e7))
+    ended = EventLog(events=lab.events()).ended()[0]
+    proxy = fixtures.proxied_training_resolution().proxy
+    assert proxy is not None
+    assert ended.checkpoint == CheckpointRef(run_id=RunId("run-1"), step=proxy.steps)
+    assert ended.data and ended.data[0].source == proxy.dataset
+    run = tracker.runs["run-1"]
+    curve = run.history("train/loss")
+    assert [e.step for e in curve] == list(range(1, proxy.steps + 1))
+    times = [float(e.t) for e in curve if e.t is not None]
+    assert times == sorted(times) and times[-1] == pytest.approx(float(ended.t))
+    assert run.finished
+    record = RunRecord.model_validate_json(LabDir(tmp_path).run(RunId("run-1")).record.read_text())
+    assert record.resolved_request == fixtures.proxied_training_resolution()
+    assert job == 1
+
+
+def test_a_scripted_failure_loses_work_since_the_checkpoint_and_restarts(tmp_path: Path) -> None:
+    resolution = fixtures.modeled_training_resolution()
+    work = resolution.target_estimate.run.time.magnitude
+    fail_at = work * 0.3  # after the first quarter's checkpoint
+    script = LabScript(failures=(ScriptedFailure(t=VirtualTime(fail_at), node=3),), repair_time=60)
+    lab = FakeLab(fixtures.multi_rack_cluster(), LabDir(tmp_path), script=script)
+    job = _submit(lab, fixtures.modeled_training_request())
+    lab.run_until(VirtualTime(2e8))
+    log = EventLog(events=lab.events())
+    story = _kinds(log.of_job(job))
+    assert story[:4] == ["job_submitted", "job_started", "job_checkpointed", "job_failed"]
+    assert "job_restarted" in story
+    failed = next(e for e in log.events if e.kind == "job_failed")
+    assert isinstance(failed, JobFailed)
+    assert failed.lost_work.magnitude == pytest.approx(work * 0.05 * 128 / 3600)
+    assert _kinds(e for e in log.events if e.kind.startswith("node")) == [
+        "node_failed",
+        "node_drained",
+        "node_resumed",
+    ]
+    (record,) = lab.accounting()
+    assert (record.failures, record.restarts) == (1, 1)
+    # The work since the checkpoint is redone after a 60 s repair.
+    assert record.elapsed == pytest.approx(work + work * 0.05 + 60)
+
+
+def test_a_node_down_shows_drained_until_it_resumes(tmp_path: Path) -> None:
+    lab = FakeLab(fixtures.multi_rack_cluster(), LabDir(tmp_path), script=LabScript(repair_time=10))
+    lab.inject_failure(2)
+    assert lab.nodes()[2].state is NodeState.DRAINED
+    lab.run_until(VirtualTime(10))
+    assert lab.nodes()[2].state is NodeState.IDLE
+
+
+def test_a_job_past_its_time_limit_times_out(tmp_path: Path) -> None:
+    resolved = fixtures.modeled_training_resolution()
+    limited = resolved.model_validate(
+        {
+            **dict(resolved),
+            "resources": resolved.resources.model_validate(
+                {
+                    **dict(resolved.resources),
+                    "time_limit": Value(magnitude=1.0, unit=Unit.H, provenance=Provenance.ASSUMED),
+                }
+            ),
+        }
+    )
+
+    class _Resolver:
+        def resolve(self, request: JobRequest, run_id: RunId) -> ResolvedJob | Infeasible:
+            return limited
+
+    lab = FakeLab(fixtures.multi_rack_cluster(), LabDir(tmp_path), resolver=_Resolver())
+    _submit(lab, fixtures.modeled_training_request())
+    lab.run_until(VirtualTime(1e8))
+    (record,) = lab.accounting()
+    assert (record.state, record.elapsed) == (JobState.TIMEOUT, 3600)
+
+
+def _trained_checkpoint(lab: LabDir) -> None:
+    """Run 2's checkpoint at step 10, which the eval and serving fixtures use."""
+    job = fixtures.tiny_dense_training_job()
+    runner = FakeRunner(lab)
+    handle = runner.launch(job.model_validate({**dict(job), "run_id": RunId("run-2")}))
+    handle.step(10)
+    handle.save()
+    handle.kill()
+
+
+def test_an_eval_job_ends_with_its_result(tmp_path: Path) -> None:
+    _trained_checkpoint(LabDir(tmp_path))
+    lab = _fake(fixtures.multi_rack_cluster(), LabDir(tmp_path))
+    job = _submit(lab, fixtures.eval_request())
+    lab.run_until(VirtualTime(4 * 60))
+    (ended,) = EventLog(events=lab.events()).ended()
+    assert ended.job_id == job and ended.state is JobState.COMPLETED
+    assert ended.eval_result is not None
+    assert ended.eval_result.run_id == ended.run_id
+    assert ended.eval_result.checkpoint == CheckpointRef(run_id=RunId("run-2"), step=10)
+
+
+def test_a_serving_job_runs_until_cancelled(tmp_path: Path) -> None:
+    _trained_checkpoint(LabDir(tmp_path))
+    lab = _fake(fixtures.multi_rack_cluster(), LabDir(tmp_path))
+    job = _submit(lab, fixtures.serving_job_request())
+    lab.run_until(VirtualTime(1e9))
+    assert [q.state for q in lab.queue()] == [JobState.RUNNING]
+    lab.cancel(job)
+    (record,) = lab.accounting()
+    assert (record.state, record.elapsed) == (JobState.CANCELLED, 1e9)
+
+
+def test_a_resolution_never_submitted_leaves_its_run_id_unused(tmp_path: Path) -> None:
+    lab = _fake(fixtures.multi_rack_cluster(), LabDir(tmp_path))
+    lab.resolve(fixtures.host_budget_training_request())  # run-1, a preview
+    _submit(lab, fixtures.host_budget_training_request())  # run-2
+    assert [q.run_id for q in lab.queue()] == ["run-2"]
+
+
+def test_the_fake_lab_writes_a_result_directory_that_reads_back(tmp_path: Path) -> None:
+    result = ResultDir(tmp_path)
+    lab = FakeLab(
+        fixtures.multi_rack_cluster(),
+        result,
+        script=LabScript(failures=(ScriptedFailure(t=VirtualTime(1e6), node=0),)),
+    )
+    _submit(lab, fixtures.modeled_training_request())
+    lab.run_until(VirtualTime(2e8))
+    lab.write_results(result)
+    assert result.read_events() == EventLog(events=lab.events())
+    assert result.read_accounting() == lab.accounting()
+    assert result.run(RunId("run-1")).record.exists()
+
+
+def test_the_same_lab_history_gives_the_same_events(tmp_path: Path) -> None:
+    def run(folder: str) -> tuple[LabEvent, ...]:
+        lab = _fake(fixtures.multi_rack_cluster(), LabDir(tmp_path / folder))
+        _submit(lab, fixtures.proxied_training_request())
+        _submit(lab, fixtures.modeled_training_request())
+        lab.inject_failure(5)
+        lab.run_until(VirtualTime(3e8))
+        return lab.events()
+
+    assert run("a") == run("b")
+
+
+def test_a_script_failing_a_node_the_cluster_lacks_is_refused(tmp_path: Path) -> None:
+    script = LabScript(failures=(ScriptedFailure(t=VirtualTime(0), node=16),))
+    with pytest.raises(ValueError, match="cluster lacks"):
+        FakeLab(fixtures.multi_rack_cluster(), LabDir(tmp_path), script=script)
+
+
+# Labs that break one rule, to show conformance catches it.
+
+
+class _ConfirmsAnything(FakeLab):
+    def confirm(
+        self,
+        resolved: ResolvedJob,
+        *,
+        accept_defaults: bool = False,
+        accept_conflicts: bool = False,
+    ) -> ConfirmedJob:
+        return ConfirmedJob.model_construct(resolved=resolved)
+
+
+class _TakesResubmissions(FakeLab):
+    def submit(self, job: ConfirmedJob) -> JobId:
+        job_id = super().submit(job)
+        self._resolved.append((job.resolved, RunId(f"run-{50 + job_id}"), False))
+        return job_id
+
+
+class _GivesEveryEvent(FakeLab):
+    def events(self, since: int = 0) -> tuple[LabEvent, ...]:
+        return super().events(0 if since > 0 else since)
+
+
+class _ForgetsRestarts(FakeLab):
+    def accounting(self, job_ids: Iterable[JobId] | None = None) -> tuple[JobAccounting, ...]:
+        return tuple(
+            r.model_validate({**dict(r), "failures": r.failures + 1})
+            for r in super().accounting(job_ids)
+        )
+
+
+class _IgnoresThePast(FakeLab):
+    def run_until(self, t: VirtualTime) -> None:
+        if t >= self.now():
+            super().run_until(t)
+
+
+class _EndsFailedJobs(FakeLab):
+    """Ends a job whose node failed instead of restarting it."""
+
+    def inject_failure(self, node: int) -> None:
+        running = [q.job_id for q in self.queue() if node in q.nodes]
+        super().inject_failure(node)
+        for job_id in running:
+            self.cancel(job_id)
+
+
+def _made(kind: type[FakeLab]) -> Callable[[ClusterSpec, LabDir], LabAPI]:
+    def make(cluster: ClusterSpec, lab: LabDir) -> LabAPI:
+        return kind(cluster, lab, runner=FakeRunner(lab), tracker=InMemoryTracker())
+
+    return make
+
+
+@pytest.mark.parametrize(
+    ("kind", "match"),
+    [
+        (_ConfirmsAnything, "takes a job using defaults"),
+        (_TakesResubmissions, "takes a job already submitted"),
+        (_GivesEveryEvent, "events from a number on"),
+        (_ForgetsRestarts, "miscounts its failures"),
+        (_IgnoresThePast, "takes a past time"),
+        (_EndsFailedJobs, "does not restart a job whose node failed"),
+    ],
+)
+def test_conformance_catches_a_lab_that_breaks_the_contract(
+    kind: type[FakeLab], match: str
+) -> None:
+    with pytest.raises(AssertionError, match=match):
+        check_lab_api(_made(kind))
+
+
+def test_an_ended_event_is_what_the_lab_reports(tmp_path: Path) -> None:
+    lab = FakeLab(fixtures.multi_rack_cluster(), LabDir(tmp_path))
+    job = _submit(lab, fixtures.modeled_training_request())
+    lab.cancel(job)
+    (ended,) = (e for e in lab.events() if isinstance(e, JobEnded))
+    assert ended.state is JobState.CANCELLED

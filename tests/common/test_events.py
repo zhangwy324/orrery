@@ -263,6 +263,13 @@ def test_accounting_refuses_times_and_states_that_disagree(
         _accounting(**fields)
 
 
+def test_a_job_waiting_to_restart_is_pending_and_has_started() -> None:
+    waiting = _accounting(state=JobState.PENDING, end=None, failures=2, restarts=1)
+    assert waiting.start == 0
+    with pytest.raises(ValidationError, match="pending job has not started"):
+        _accounting(state=JobState.PENDING, end=None, failures=1, restarts=1)
+
+
 def test_a_job_cancelled_while_pending_has_an_end_but_no_start() -> None:
     record = _accounting(state=JobState.CANCELLED, start=None, accelerators=0)
     assert record.elapsed is None

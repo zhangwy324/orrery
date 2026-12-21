@@ -11,6 +11,15 @@ from pydantic import ValidationError
 
 from orrery.common.contracts import fixtures, standard_metrics
 from orrery.common.contracts.cost import SUM_TOLERANCE, PerformanceModel, ServingIterationCost
+from orrery.common.contracts.events import (
+    EventLog,
+    JobEnded,
+    JobFailed,
+    JobRestarted,
+    JobStarted,
+    JobState,
+    NodeFailed,
+)
 from orrery.common.contracts.execution import (
     CheckpointRef,
     DataRecord,
@@ -26,8 +35,10 @@ from orrery.common.contracts.execution import (
     TrainingHandle,
     TrainingJob,
 )
+from orrery.common.contracts.fake_resolver import FakeResolver
 from orrery.common.contracts.hardware import ClusterSpec, Placement
 from orrery.common.contracts.host import Calibration
+from orrery.common.contracts.lab import ConfirmedJob, LabAPI, NodeState
 from orrery.common.contracts.metrics import (
     LabelName,
     MetricKind,
@@ -49,8 +60,10 @@ from orrery.common.contracts.request import (
     DEFAULT_TOKENS_PER_PARAMETER,
     RATIO_TOLERANCE,
     Infeasible,
+    JobRequest,
     Origin,
     ProxyRule,
+    ResolvedJob,
     ResolvedTrainingJob,
     Resolver,
     TrainingJobRequest,
@@ -70,6 +83,7 @@ from orrery.common.core import (
     Contract,
     Derivation,
     FrozenMap,
+    JobId,
     LabDir,
     Provenance,
     RunId,
@@ -1196,3 +1210,174 @@ def check_registry(make_registry: Callable[[], ModelRegistry]) -> None:
     if not isinstance(final, ModelVersion):  # pyright: ignore[reportUnnecessaryIsInstance]
         raise AssertionError("a registry does not give back a ModelVersion")
     check_round_trip(final)
+
+
+def _resolved(lab: LabAPI, request: JobRequest) -> ResolvedJob:
+    result = lab.resolve(request)
+    if isinstance(result, Infeasible):
+        raise AssertionError(f"a lab finds a request fixture infeasible: {result.reason}")
+    return result
+
+
+def _check_accounting_against_events(lab: LabAPI) -> None:
+    log = EventLog(events=lab.events())
+    for record in lab.accounting():
+        story = log.of_job(record.job_id)
+        if not story or story[0].t != record.submit or story[0].run_id != record.run_id:
+            raise AssertionError(f"job {record.job_id}'s accounting does not match its submission")
+        starts = [e for e in story if isinstance(e, JobStarted)]
+        ends = [e for e in story if isinstance(e, JobEnded)]
+        if (starts[0].t if starts else None) != record.start:
+            raise AssertionError(f"job {record.job_id}'s accounting does not match its start")
+        if ends:
+            if (ends[0].t, ends[0].state) != (record.end, record.state):
+                raise AssertionError(f"job {record.job_id}'s accounting does not match its end")
+        elif record.end is not None or record.state.ended:
+            raise AssertionError(f"job {record.job_id}'s accounting ends a job that has not")
+        failures = sum(isinstance(e, JobFailed) for e in story)
+        restarts = sum(isinstance(e, JobRestarted) for e in story)
+        if (record.failures, record.restarts) != (failures, restarts):
+            raise AssertionError(f"job {record.job_id}'s accounting miscounts its failures")
+        if starts and record.accelerators != starts[0].placement.accelerator_count:
+            raise AssertionError(f"job {record.job_id}'s accounting miscounts its accelerators")
+
+
+def check_lab_api(make_lab: Callable[[ClusterSpec, LabDir], LabAPI]) -> None:
+    """Raise ``AssertionError`` unless the labs ``make_lab`` builds keep the ``LabAPI`` contract.
+
+    ``make_lab(cluster, lab_dir)`` builds a lab at time 0 over ``cluster`` in an empty
+    ``lab_dir``, able to run the request fixtures, Real ones included. On the multi-rack
+    fixture cluster, a lab must: resolve each fixture under a new run ID; refuse to confirm a
+    job without accepting the defaults it uses, or the conflicts it has; refuse to submit a
+    job it did not resolve, or one already submitted; number jobs from 1; list pending and
+    running jobs, and allocated nodes, consistently; record events that make an ``EventLog``
+    and that ``events(since)`` slices; refuse a past time, and an unknown node, a node already
+    down, or an ended or unknown job to cancel; cancel a pending and a running job; fail a
+    running job's node, and restart the job; end every job, once, by the time its work is
+    long done; keep accounting that agrees with its events; and number snapshots from 1 at
+    the clock's time. On the one-node fixture cluster it must refuse a job asking for more
+    nodes than that. Every refusal is a ``ValueError`` that changes nothing.
+    """
+    who = "a lab"
+    with tempfile.TemporaryDirectory() as root:
+        small = make_lab(fixtures.one_node_cluster(), LabDir(Path(root) / "small"))
+        big = small.resolve(fixtures.modeled_training_request())
+        if isinstance(big, Infeasible):
+            raise AssertionError("a lab finds a request fixture infeasible")
+        _refuses(
+            "a job asking for more nodes than it has",
+            lambda: small.submit(small.confirm(big, accept_defaults=True)),
+            small.events,
+            small.queue,
+            who=who,
+        )
+        lab = make_lab(fixtures.multi_rack_cluster(), LabDir(Path(root) / "lab"))
+        _check_lab(lab, who)
+
+
+def _check_lab(lab: LabAPI, who: str) -> None:
+    def state() -> object:
+        return (lab.now(), lab.events(), lab.queue(), lab.nodes(), lab.accounting())
+
+    if lab.now() != VirtualTime(0) or lab.events() or lab.queue() or lab.accounting():
+        raise AssertionError("a new lab has a history")
+    if [n.node for n in lab.nodes()] != list(range(fixtures.multi_rack_cluster().node_count)):
+        raise AssertionError("a lab does not list its cluster's nodes")
+
+    real = _resolved(lab, fixtures.proxied_training_request())
+    modeled = _resolved(lab, fixtures.modeled_training_request())
+    conflicting = _resolved(lab, fixtures.conflicting_budget_training_request())
+    small = _resolved(lab, fixtures.host_budget_training_request())
+    run_ids = [r.proxy.run_id for r in (real, conflicting, small) if r.proxy is not None]
+    if len(set(run_ids)) != 3:
+        raise AssertionError("a lab does not resolve each request under a new run ID")
+
+    for what, call in (
+        ("a job using defaults it was not told to accept", lambda: lab.confirm(real)),
+        (
+            "a job with a conflict it was not told to accept",
+            lambda: lab.confirm(conflicting, accept_defaults=True),
+        ),
+    ):
+        _refuses(what, call, state, who=who)
+    foreign = FakeResolver().resolve(fixtures.proxied_training_request(), RunId("run-99"))
+    assert not isinstance(foreign, Infeasible)
+    _refuses(
+        "a job it did not resolve",
+        lambda: lab.submit(ConfirmedJob(resolved=foreign, accept_defaults=True)),
+        state,
+        who=who,
+    )
+
+    first = lab.submit(lab.confirm(real, accept_defaults=True))
+    _refuses(
+        "a job already submitted",
+        lambda: lab.submit(lab.confirm(real, accept_defaults=True)),
+        state,
+        who=who,
+    )
+    second = lab.submit(lab.confirm(modeled, accept_defaults=True))
+    third = lab.submit(lab.confirm(small, accept_defaults=True))
+    fourth = lab.submit(lab.confirm(conflicting, accept_defaults=True, accept_conflicts=True))
+    if (first, second, third, fourth) != (JobId(1), JobId(2), JobId(3), JobId(4)):
+        raise AssertionError("a lab does not number its jobs from 1")
+    queued = lab.queue()
+    if [q.job_id for q in queued] != [first, second, third, fourth]:
+        raise AssertionError("a lab does not list every pending and running job, by ID")
+    running = {q.job_id: q for q in queued if q.state is JobState.RUNNING}
+    if first not in running:
+        raise AssertionError("a lab with free nodes does not start the first job")
+    allocated = {n.node: n.job_id for n in lab.nodes() if n.state is NodeState.ALLOCATED}
+    if allocated != {node: q.job_id for q in running.values() for node in q.nodes}:
+        raise AssertionError("a lab's nodes and queue disagree on what runs where")
+
+    pending = [q.job_id for q in queued if q.state is JobState.PENDING]
+    if not pending:
+        raise AssertionError("a lab runs more jobs than its 16 nodes hold")
+    lab.cancel(pending[0])
+    for what, call in (
+        ("a cancel of an ended job", lambda: lab.cancel(pending[0])),
+        ("a cancel of an unknown job", lambda: lab.cancel(JobId(99))),
+        ("an unknown node's failure", lambda: lab.inject_failure(16)),
+        ("an event number below zero", lambda: lab.events(-1)),
+    ):
+        _refuses(what, call, state, who=who)
+
+    lab.run_until(VirtualTime(1000))
+    _refuses("a past time", lambda: lab.run_until(VirtualTime(999)), state, who=who)
+    victim = running[first].nodes[0]
+    lab.inject_failure(victim)
+    _refuses("a failure of a node already down", lambda: lab.inject_failure(victim), state, who=who)
+    events = lab.events()
+    if not any(isinstance(e, NodeFailed) and e.node == victim for e in events) or not any(
+        isinstance(e, JobFailed) and e.job_id == first for e in events
+    ):
+        raise AssertionError("a lab does not fail a running job's node and its job")
+    lab.pause()
+    if lab.now() != VirtualTime(1000):
+        raise AssertionError("a lab's clock moves while paused")
+    snap = lab.snapshot()
+    if (snap.id, snap.t) != (1, VirtualTime(1000)) or lab.snapshot().id != 2:
+        raise AssertionError("a lab does not number its snapshots from 1 at the clock's time")
+
+    lab.run_until(VirtualTime(1e9))  # long past every job's work
+    log = EventLog(events=lab.events())  # raises if out of order or a story is broken
+    if lab.events(5) != log.events[5:]:
+        raise AssertionError("a lab does not give its events from a number on")
+    if lab.queue():
+        raise AssertionError("a lab leaves jobs unfinished long after their work is done")
+    ended = {e.job_id: e.state for e in log.ended()}
+    if sorted(ended) != [first, second, third, fourth] or ended[pending[0]] is not (
+        JobState.CANCELLED
+    ):
+        raise AssertionError("a lab does not end every job once, a cancelled one cancelled")
+    if not any(isinstance(e, JobRestarted) and e.job_id == first for e in log.events):
+        raise AssertionError("a lab does not restart a job whose node failed")
+    if ended[first] is not JobState.COMPLETED:
+        raise AssertionError("a lab does not complete a restarted job")
+    _check_accounting_against_events(lab)
+    for record in lab.accounting([first]):
+        check_round_trip(record)
+    if [r.job_id for r in lab.accounting([third, first])] != [first, third]:
+        raise AssertionError("a lab does not give accounting by job ID")
+    _refuses("accounting of an unknown job", lambda: lab.accounting([JobId(99)]), state, who=who)

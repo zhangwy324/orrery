@@ -1,0 +1,595 @@
+"""A stand-in for box 4's running lab: first in, first out on whole nodes (T13-D11).
+
+It is just enough of a lab for boxes 5 and 6, and the walking skeleton (CROSS-9), to run
+against. Its rules, all fake and illustrative:
+
+- A job asks for its ``Resources`` nodes (an eval or serving job, which has none yet,
+  T12-D22, for one node) and runs on the lowest-numbered free ones, strictly in job-ID
+  order: a job waits while an earlier one cannot start.
+- A training job's work is its target estimate's failure-free time; an eval's
+  ``EVAL_SECONDS_PER_STEP`` per step; a serving job runs until cancelled. A job past its
+  time limit, counted from its first start, ends ``TIMEOUT``.
+- A training job checkpoints at each quarter of its work; a failure loses the work since
+  its last checkpoint, and the job waits for nodes again and restarts from it.
+- A failed node is drained and resumes ``LabScript.repair_time`` later.
+- A Real job's proxy runs through the ``Runner`` given: it is stepped as its work advances,
+  each step's report logged to the ``Tracker`` at the virtual time its work reached that
+  step, and saved at each checkpoint and at its end.
+
+Every run gets its ``RunRecord`` in the lab directory when submitted.
+"""
+
+import math
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+from pydantic import Field
+
+from orrery.common.contracts.events import (
+    EventLog,
+    FailureCause,
+    JobAccounting,
+    JobCheckpointed,
+    JobEnded,
+    JobFailed,
+    JobRestarted,
+    JobStarted,
+    JobState,
+    JobSubmitted,
+    LabEvent,
+    NodeDrained,
+    NodeFailed,
+    NodeResumed,
+)
+from orrery.common.contracts.execution import (
+    CheckpointRef,
+    DataRecord,
+    EvalHandle,
+    EvalJob,
+    Runner,
+    ServingHandle,
+    StepReport,
+    TrainingHandle,
+    TrainingJob,
+)
+from orrery.common.contracts.fake_resolver import FakeResolver
+from orrery.common.contracts.hardware import ClusterSpec, Component, Placement
+from orrery.common.contracts.lab import ConfirmedJob, NodeState, NodeStatus, QueuedJob, SnapshotRef
+from orrery.common.contracts.request import Infeasible, JobRequest, ResolvedJob, Resolver
+from orrery.common.contracts.resultdir import ResultDir
+from orrery.common.contracts.runrecord import RunRecord
+from orrery.common.contracts.tracking import TrackedRun, Tracker
+from orrery.common.core import (
+    Contract,
+    Derivation,
+    IdMinter,
+    JobId,
+    LabDir,
+    Provenance,
+    RunId,
+    Unit,
+    Value,
+    VirtualTime,
+    convert,
+)
+
+EVAL_SECONDS_PER_STEP = 60.0
+"""How long the fake lab takes per eval batch, in virtual seconds: illustrative."""
+CHECKPOINTS = 4
+"""How many times a training job checkpoints, evenly over its work."""
+PROJECT = "lab"
+"""The tracker project the fake lab logs its runs in."""
+
+
+class ScriptedFailure(Contract):
+    """A node failure the script injects at ``t``: the failing component is ``component``."""
+
+    t: VirtualTime
+    node: int = Field(ge=0)
+    component: Component = Component.ACCELERATOR
+
+
+class LabScript(Contract):
+    """What drives the fake lab besides its calls: failures, and how long repairs take."""
+
+    failures: tuple[ScriptedFailure, ...] = ()
+    repair_time: float = Field(default=3600.0, gt=0, allow_inf_nan=False)
+
+
+@dataclass
+class _Job:
+    job_id: JobId
+    run_id: RunId
+    resolved: ResolvedJob
+    submit: VirtualTime
+    nodes_wanted: int
+    per_node: int
+    work: float  # seconds of work, math.inf for serving
+    time_limit: float | None
+    state: JobState = JobState.PENDING
+    start: VirtualTime | None = None
+    end: VirtualTime | None = None
+    nodes: tuple[int, ...] = ()
+    done: float = 0.0  # seconds of work done
+    saved: float = 0.0  # work at the last checkpoint
+    checkpoint: CheckpointRef | None = None
+    next_checkpoint: int = 1  # the next quarter to checkpoint at
+    running_since: float = 0.0
+    used: float = 0.0  # accelerator-seconds charged
+    restarts: int = 0
+    failures: int = 0
+    restarting: bool = False
+    training: TrainingHandle | None = None
+    evaluating: EvalHandle | None = None
+    serving: ServingHandle | None = None
+    tracked: TrackedRun | None = None
+    logged: int = 0  # the latest step logged
+
+    def alive(self) -> bool:
+        handles = (self.training, self.evaluating, self.serving)
+        return any(h is not None and h.alive for h in handles)
+
+    def kill(self) -> None:
+        for handle in (self.training, self.evaluating, self.serving):
+            if handle is not None and handle.alive:
+                handle.kill()
+        self.training = self.evaluating = self.serving = None
+
+
+@dataclass
+class _Node:
+    job: JobId | None = None
+    down_until: float | None = None
+
+
+def _seconds(value: Value) -> float:
+    return convert(value.magnitude, value.unit, Unit.S)
+
+
+def _gpu_hours(accelerator_seconds: float, formula: str) -> Value:
+    return Value(
+        magnitude=accelerator_seconds / 3600,
+        unit=Unit.GPU_H,
+        provenance=Provenance.MODELED,
+        derivation=Derivation(formula=f"fake: {formula}", source="FakeLab"),
+    )
+
+
+class FakeLab:
+    """A ``LabAPI`` over ``cluster`` in ``lab``, running on the rules above.
+
+    ``resolver`` completes requests (the fake resolver if none); ``runner`` and ``tracker``
+    run and track Real jobs, which are refused without them. It passes ``check_lab_api``.
+    """
+
+    def __init__(
+        self,
+        cluster: ClusterSpec,
+        lab: LabDir,
+        *,
+        resolver: Resolver | None = None,
+        runner: Runner | None = None,
+        tracker: Tracker | None = None,
+        script: LabScript | None = None,
+    ) -> None:
+        self.cluster = cluster
+        self.lab = lab
+        self._resolver: Resolver = resolver or FakeResolver()
+        self._runner = runner
+        self._tracker = tracker
+        self._script = script or LabScript()
+        for failure in self._script.failures:
+            if failure.node >= cluster.node_count:
+                raise ValueError(f"the script fails node {failure.node}, which the cluster lacks")
+        self._pending_failures = sorted(self._script.failures, key=lambda f: (f.t, f.node))
+        self._ids = IdMinter()
+        self._now = VirtualTime(0)
+        self._events: list[LabEvent] = []
+        self._jobs: dict[JobId, _Job] = {}
+        self._nodes = [_Node() for _ in range(cluster.node_count)]
+        self._resolved: list[tuple[ResolvedJob, RunId, bool]] = []
+        self._snapshots = 0
+
+    # The LabAPI.
+
+    def resolve(self, request: JobRequest) -> ResolvedJob | Infeasible:
+        run_id = self._ids.run()
+        result = self._resolver.resolve(request, run_id)
+        if not isinstance(result, Infeasible):
+            self._resolved.append((result, run_id, False))
+        return result
+
+    def confirm(
+        self,
+        resolved: ResolvedJob,
+        *,
+        accept_defaults: bool = False,
+        accept_conflicts: bool = False,
+    ) -> ConfirmedJob:
+        try:
+            return ConfirmedJob(
+                resolved=resolved,
+                accept_defaults=accept_defaults,
+                accept_conflicts=accept_conflicts,
+            )
+        except ValueError as error:  # a ValidationError is one
+            raise ValueError(str(error)) from error
+
+    def submit(self, job: ConfirmedJob) -> JobId:
+        resolved = job.resolved
+        index = next(
+            (i for i, (r, _, used) in enumerate(self._resolved) if not used and r == resolved),
+            None,
+        )
+        if index is None:
+            raise ValueError("the lab did not resolve this job, or it is already submitted")
+        run_id = self._resolved[index][1]
+        nodes, per_node, work, limit = self._shape(resolved)
+        if nodes > self.cluster.node_count:
+            raise ValueError(
+                f"the job asks for {nodes} nodes; the lab has {self.cluster.node_count}"
+            )
+        if per_node > self.cluster.node.accelerators_per_node:
+            raise ValueError(f"the job asks for {per_node} accelerators per node")
+        if resolved.proxy is not None and (self._runner is None or self._tracker is None):
+            raise ValueError("the lab runs Real jobs only with a runner and a tracker")
+        self._resolved[index] = (resolved, run_id, True)
+        job_id = self._ids.job()
+        record = RunRecord.capture(
+            run_id,
+            resolved.proxy.seed if resolved.proxy is not None else 0,
+            resolved,
+            resolved_request=resolved,
+        )
+        run_dir = self.lab.run(run_id)
+        run_dir.path.mkdir(parents=True, exist_ok=True)
+        run_dir.record.write_text(record.model_dump_json(), encoding="utf-8", newline="\n")
+        self._jobs[job_id] = _Job(
+            job_id=job_id,
+            run_id=run_id,
+            resolved=resolved,
+            submit=self._now,
+            nodes_wanted=nodes,
+            per_node=per_node,
+            work=work,
+            time_limit=limit,
+        )
+        self._emit(JobSubmitted, job_id=job_id, run_id=run_id)
+        self._schedule()
+        return job_id
+
+    def cancel(self, job_id: JobId) -> None:
+        job = self._job(job_id)
+        if job.state.ended:
+            raise ValueError(f"job {job_id} has ended")
+        self._end(job, JobState.CANCELLED)
+        self._schedule()
+
+    def queue(self) -> tuple[QueuedJob, ...]:
+        return tuple(
+            QueuedJob(
+                job_id=job.job_id,
+                run_id=job.run_id,
+                kind=job.resolved.kind,
+                state=job.state,
+                submit=job.submit,
+                start=job.start if job.state is JobState.RUNNING else None,
+                nodes=job.nodes,
+            )
+            for job in self._jobs.values()
+            if not job.state.ended
+        )
+
+    def nodes(self) -> tuple[NodeStatus, ...]:
+        def state(node: _Node) -> NodeState:
+            if node.down_until is not None:
+                return NodeState.DRAINED
+            return NodeState.IDLE if node.job is None else NodeState.ALLOCATED
+
+        return tuple(
+            NodeStatus(node=n, state=state(node), job_id=node.job)
+            for n, node in enumerate(self._nodes)
+        )
+
+    def accounting(self, job_ids: Iterable[JobId] | None = None) -> tuple[JobAccounting, ...]:
+        wanted = sorted(self._jobs) if job_ids is None else sorted(set(job_ids))
+        return tuple(self._accounting(self._job(job_id)) for job_id in wanted)
+
+    def events(self, since: int = 0) -> tuple[LabEvent, ...]:
+        if isinstance(since, bool) or not isinstance(since, int) or since < 0:  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise ValueError(f"not an event number: {since!r}")
+        return tuple(self._events[since:])
+
+    def now(self) -> VirtualTime:
+        return self._now
+
+    def run_until(self, t: VirtualTime) -> None:
+        if not isinstance(t, VirtualTime):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise ValueError(f"not a virtual time: {t!r}")
+        if t < self._now:
+            raise ValueError(f"{float(t)} s is before the clock's {float(self._now)} s")
+        while True:
+            when = self._next_happening()
+            if when is None or when > t:
+                self._advance(float(t))
+                return
+            self._advance(when)
+            self._happen()
+
+    def pause(self) -> None:
+        # The fake's clock moves only in run_until: it is always held between calls.
+        pass
+
+    def inject_failure(self, node: int) -> None:
+        if isinstance(node, bool) or not isinstance(node, int):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise ValueError(f"not a node: {node!r}")
+        if not 0 <= node < len(self._nodes):
+            raise ValueError(f"the cluster has no node {node}")
+        if self._nodes[node].down_until is not None:
+            raise ValueError(f"node {node} is already down")
+        self._fail_node(node, Component.NODE, FailureCause.INJECTED)
+        self._schedule()
+
+    def snapshot(self) -> SnapshotRef:
+        self._snapshots += 1
+        return SnapshotRef(id=self._snapshots, t=self._now)
+
+    # Beyond the LabAPI.
+
+    def write_results(self, result: ResultDir) -> None:
+        """Write the lab's events and accounting into ``result``, as a scenario's end would.
+
+        ``result`` should be the lab's own directory, where its runs already are.
+        """
+        result.write_events(EventLog(events=tuple(self._events)))
+        result.write_accounting(self.accounting())
+
+    # The simulation.
+
+    def _job(self, job_id: JobId) -> _Job:
+        job = self._jobs.get(job_id)
+        if job is None:
+            raise ValueError(f"the lab has no job {job_id}")
+        return job
+
+    def _shape(self, resolved: ResolvedJob) -> tuple[int, int, float, float | None]:
+        """Nodes, accelerators per node, seconds of work and the time limit of a job."""
+        if resolved.kind == "training":
+            limit = resolved.resources.time_limit
+            return (
+                resolved.resources.nodes,
+                resolved.resources.accelerators_per_node,
+                _seconds(resolved.target_estimate.run.time),
+                None if limit is None else _seconds(limit),
+            )
+        if resolved.kind == "eval":
+            return 1, 1, resolved.proxy.steps * EVAL_SECONDS_PER_STEP, None
+        return 1, 1, math.inf, None
+
+    def _emit(self, kind: type[LabEvent], **fields: object) -> None:
+        event = kind.model_validate({"seq": len(self._events), "t": self._now, **fields})
+        self._events.append(event)
+
+    def _running(self) -> list[_Job]:
+        return [j for j in self._jobs.values() if j.state is JobState.RUNNING]
+
+    def _checkpoint_at(self, job: _Job) -> float | None:
+        if job.resolved.kind != "training" or job.next_checkpoint >= CHECKPOINTS:
+            return None
+        return job.work * job.next_checkpoint / CHECKPOINTS
+
+    def _next_happening(self) -> float | None:
+        times: list[float] = []
+        for job in self._running():
+            times.append(self._now + (job.work - job.done))
+            mark = self._checkpoint_at(job)
+            if mark is not None:
+                times.append(self._now + (mark - job.done))
+            if job.time_limit is not None and job.start is not None:
+                times.append(job.start + job.time_limit)
+        times.extend(n.down_until for n in self._nodes if n.down_until is not None)
+        if self._pending_failures:
+            times.append(self._pending_failures[0].t)
+        finite = [t for t in times if math.isfinite(t)]
+        return max(min(finite), float(self._now)) if finite else None
+
+    def _advance(self, t: float) -> None:
+        span = t - self._now
+        if span <= 0:
+            return
+        for job in self._running():
+            job.done = min(job.work, job.done + span)
+            job.used += span * len(job.nodes) * job.per_node
+            self._step_proxy(job, until=t)
+        self._now = VirtualTime(t)
+
+    def _proxy_steps(self, job: _Job) -> int:
+        proxy = job.resolved.proxy
+        return proxy.steps if isinstance(proxy, TrainingJob | EvalJob) else 0
+
+    def _step_proxy(self, job: _Job, until: float) -> None:
+        handle = job.training or job.evaluating
+        steps = self._proxy_steps(job)
+        if handle is None or steps == 0:
+            return
+        due = (
+            steps if self._reached(job.work - job.done) else math.floor(steps * job.done / job.work)
+        )
+        if due <= handle.steps_done:
+            return
+        reports = handle.step(due - handle.steps_done)
+        self._log(job, reports, until)
+
+    def _log(self, job: _Job, reports: tuple[StepReport, ...], until: float) -> None:
+        tracked = job.tracked
+        if tracked is None:
+            return
+        steps = self._proxy_steps(job)
+        for report in reports:
+            if report.step <= job.logged or not report.values:
+                continue
+            # The time the job's work reached this step, given where it is now.
+            behind = job.done - job.work * report.step / steps
+            t = VirtualTime(max(until - max(behind, 0.0), float(job.start or 0)))
+            tracked.log(dict(report.values), report.step, t)
+            job.logged = report.step
+
+    def _happen(self) -> None:
+        """Everything due now, in a fixed order: failures, repairs, checkpoints, ends."""
+        now = float(self._now)
+        while self._pending_failures and self._pending_failures[0].t <= now:
+            failure = self._pending_failures.pop(0)
+            if self._nodes[failure.node].down_until is None:
+                self._fail_node(failure.node, failure.component, FailureCause.MTBF)
+        for n, node in enumerate(self._nodes):
+            if node.down_until is not None and node.down_until <= now:
+                node.down_until = None
+                self._emit(NodeResumed, node=n)
+        for job in sorted(self._running(), key=lambda j: j.job_id):
+            mark = self._checkpoint_at(job)
+            if mark is not None and self._reached(mark - job.done):
+                self._save(job)
+                job.next_checkpoint += 1
+            if self._reached(job.work - job.done):
+                self._end(job, JobState.COMPLETED)
+            elif job.time_limit is not None and job.start is not None:
+                if now >= job.start + job.time_limit:
+                    self._end(job, JobState.TIMEOUT)
+        self._schedule()
+
+    def _reached(self, remaining: float) -> bool:
+        """Whether work ``remaining`` seconds away is done now, to the clock's precision."""
+        return float(self._now) + remaining <= float(self._now)
+
+    def _save(self, job: _Job) -> None:
+        checkpoint = None if job.training is None else job.training.save()
+        job.checkpoint = checkpoint
+        job.saved = job.done
+        self._emit(JobCheckpointed, job_id=job.job_id, run_id=job.run_id, checkpoint=checkpoint)
+
+    def _free(self) -> list[int]:
+        return [
+            n for n, node in enumerate(self._nodes) if node.job is None and node.down_until is None
+        ]
+
+    def _schedule(self) -> None:
+        for job in sorted(self._jobs.values(), key=lambda j: j.job_id):
+            if job.state is not JobState.PENDING:
+                continue
+            free = self._free()
+            if len(free) < job.nodes_wanted:
+                return  # first in, first out: later jobs wait too
+            self._start(job, tuple(free[: job.nodes_wanted]))
+
+    def _placement(self, job: _Job) -> Placement:
+        return Placement(
+            cluster=self.cluster.name, nodes=job.nodes, accelerators_per_node=job.per_node
+        )
+
+    def _start(self, job: _Job, nodes: tuple[int, ...]) -> None:
+        job.nodes = nodes
+        for n in nodes:
+            self._nodes[n].job = job.job_id
+        job.state = JobState.RUNNING
+        if job.restarting:
+            job.restarts += 1
+            job.restarting = False
+            self._emit(
+                JobRestarted,
+                job_id=job.job_id,
+                run_id=job.run_id,
+                placement=self._placement(job),
+                checkpoint=job.checkpoint,
+            )
+        else:
+            job.start = self._now
+            self._emit(
+                JobStarted, job_id=job.job_id, run_id=job.run_id, placement=self._placement(job)
+            )
+        self._launch(job)
+
+    def _launch(self, job: _Job) -> None:
+        proxy = job.resolved.proxy
+        if proxy is None or self._runner is None or self._tracker is None:
+            return
+        if isinstance(proxy, TrainingJob):
+            if job.checkpoint is None:
+                job.training = self._runner.launch(proxy)
+            else:
+                job.training = self._runner.relaunch(proxy, job.checkpoint)
+        elif isinstance(proxy, EvalJob):
+            job.evaluating = self._runner.launch(proxy)
+        else:
+            job.serving = self._runner.launch(proxy)
+        if job.tracked is None and job.resolved.kind != "serving":
+            record = RunRecord.model_validate_json(self.lab.run(job.run_id).record.read_text())
+            job.tracked = self._tracker.init(record, PROJECT)
+
+    def _release(self, job: _Job) -> None:
+        for n in job.nodes:
+            self._nodes[n].job = None
+        job.nodes = ()
+
+    def _end(self, job: _Job, state: JobState) -> None:
+        data: tuple[DataRecord, ...] = ()
+        eval_result = None
+        checkpoint = job.checkpoint
+        if state is JobState.COMPLETED and job.training is not None:
+            checkpoint = job.training.save()
+            data = (job.training.data_record,)
+        if state is JobState.COMPLETED and job.evaluating is not None:
+            eval_result = job.evaluating.result()
+        job.kill()
+        if job.tracked is not None:
+            job.tracked.finish()
+        job.state = state
+        job.end = self._now
+        self._release(job)
+        self._emit(
+            JobEnded,
+            job_id=job.job_id,
+            run_id=job.run_id,
+            state=state,
+            checkpoint=checkpoint,
+            data=data,
+            eval_result=eval_result,
+        )
+
+    def _fail_node(self, n: int, component: Component, cause: FailureCause) -> None:
+        node = self._nodes[n]
+        self._emit(NodeFailed, node=n, cause=cause, component=component)
+        if node.job is not None:
+            job = self._jobs[node.job]
+            lost = (job.done - job.saved) * len(job.nodes) * job.per_node
+            self._emit(
+                JobFailed,
+                job_id=job.job_id,
+                run_id=job.run_id,
+                cause=cause,
+                component=component,
+                node=n,
+                lost_work=_gpu_hours(lost, "accelerators x work since the last checkpoint"),
+            )
+            job.kill()
+            job.failures += 1
+            job.done = job.saved
+            job.restarting = True
+            job.state = JobState.PENDING
+            self._release(job)
+        node.down_until = float(self._now) + self._script.repair_time
+        self._emit(NodeDrained, node=n, reason=f"{component} failure")
+
+    def _accounting(self, job: _Job) -> JobAccounting:
+        started = job.start is not None
+        return JobAccounting(
+            job_id=job.job_id,
+            run_id=job.run_id,
+            state=job.state,
+            submit=job.submit,
+            start=job.start,
+            end=job.end,
+            accelerators=job.nodes_wanted * job.per_node if started else 0,
+            accelerator_time=_gpu_hours(job.used, "allocated accelerators x running time"),
+            restarts=job.restarts,
+            failures=job.failures,
+        )
