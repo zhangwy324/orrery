@@ -580,6 +580,30 @@ class _UncountsFailedRuns(FakeLab):
         )
 
 
+class _RestartsFromScratch(FakeLab):
+    def events(self, since: int = 0) -> tuple[LabEvent, ...]:
+        return tuple(
+            e.model_validate({**dict(e), "checkpoint": None}) if isinstance(e, JobRestarted) else e
+            for e in super().events(since)
+        )
+
+
+class _RefusesFailedRuns(FakeLab):
+    def register(
+        self,
+        name: ModelName,
+        run_id: RunId,
+        actor: str,
+        *,
+        checkpoint: CheckpointRef | None = None,
+        parent: ModelVersionRef | None = None,
+    ) -> ModelVersion:
+        ended = [e for e in self.events() if isinstance(e, JobEnded) and e.run_id == run_id]
+        if ended and ended[0].state is JobState.FAILED:
+            raise ValueError(f"{run_id} failed")
+        return super().register(name, run_id, actor, checkpoint=checkpoint, parent=parent)
+
+
 class _EndsFailedJobs(FakeLab):
     """Ends a job whose node failed instead of restarting it."""
 
@@ -605,6 +629,7 @@ class _EndsFailedJobs(FakeLab):
         (_BlamesANode, "own failure as its reason, naming no node"),
         (_EndsFailedRunsCancelled, "neither restarts a job failing on its own nor ends it FAILED"),
         (_UncountsFailedRuns, "miscounts its failures"),
+        (_RefusesFailedRuns, "refuses to register a failed run"),
     ],
 )
 def test_conformance_catches_a_lab_that_breaks_the_contract(
@@ -612,6 +637,11 @@ def test_conformance_catches_a_lab_that_breaks_the_contract(
 ) -> None:
     with pytest.raises(AssertionError, match=match):
         _check(kind)
+
+
+def test_conformance_catches_a_lab_that_restarts_a_failed_run_from_scratch() -> None:
+    with pytest.raises(AssertionError, match="from its last checkpoint"):
+        _check(_RestartsFromScratch, LabScript(real_failure_retries=1))
 
 
 def test_an_ended_event_is_what_the_lab_reports(tmp_path: Path) -> None:
@@ -999,14 +1029,16 @@ def test_a_run_failing_on_its_own_past_its_retries_ends_failed(tmp_path: Path) -
     assert _kinds(lab.events())[-3:] == ["job_restarted", "job_failed", "job_ended"]
 
 
-def test_a_node_failure_restarts_a_job_whatever_its_retries(tmp_path: Path) -> None:
-    lab, _ = _failing_lab(tmp_path, retries=0)
+def test_a_node_failure_does_not_use_up_a_jobs_retries(tmp_path: Path) -> None:
+    lab, runner = _failing_lab(tmp_path, retries=1)
     _submit(lab, fixtures.proxied_training_request())
     lab.run_until(VirtualTime(_WORK * 0.35))
     lab.inject_failure(0)
     lab.run_until(VirtualTime(_WORK * 0.35 + 3600))  # repaired, restarted
+    runner.fail(lab.queue()[0].run_id)
+    lab.run_until(VirtualTime(_WORK * 0.45))
     (record,) = lab.accounting()
-    assert (record.state, record.failures, record.restarts) == (JobState.RUNNING, 1, 1)
+    assert (record.state, record.failures, record.restarts) == (JobState.RUNNING, 2, 2)
 
 
 def _failing_save(monkeypatch: pytest.MonkeyPatch, runner: FakeRunner, at: int) -> None:
