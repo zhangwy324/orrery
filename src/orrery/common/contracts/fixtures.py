@@ -726,6 +726,15 @@ def _ratio(magnitude: float, formula: str) -> Value:
     )
 
 
+def _count(magnitude: float, unit: Unit, formula: str) -> Value:
+    return Value(
+        magnitude=float(magnitude),
+        unit=unit,
+        provenance=Provenance.MODELED,
+        derivation=Derivation(formula=formula, source="fake resolver fixtures"),
+    )
+
+
 def _all_of(cluster: ClusterSpec) -> Placement:
     return cluster.placement(
         nodes=tuple(range(cluster.node_count)),
@@ -824,6 +833,8 @@ def _resolved(
         *extra_rules,
         RuleApplication(
             rule=ProxyRule.SCALE_BATCH,
+            target=_count(target.plan.tokens_per_step, Unit.TOKENS, "target tokens per step"),
+            proxy=_count(plan.tokens_per_step, Unit.TOKENS, "proxy tokens per step"),
             fields=("proxy.plan",),
             note="the host's batch of 32 sequences of 512 tokens",
         ),
@@ -832,6 +843,8 @@ def _resolved(
         rules.append(
             RuleApplication(
                 rule=ProxyRule.FIT_HOST,
+                target=target_estimate.parameters,
+                proxy=proxy_estimate.parameters,
                 fields=("proxy.model",),
                 note="the largest model that fits the host: the tiny dense model",
             )
@@ -844,6 +857,7 @@ def _resolved(
         rules.append(
             RuleApplication(
                 rule=ProxyRule.TIME_BUDGET,
+                proxy=proxy_estimate.run.time,
                 fields=("proxy.steps",),
                 note=f"the steps that fit in {hours:g} h of host time",
             )
@@ -860,6 +874,8 @@ def _resolved(
         rules.append(
             RuleApplication(
                 rule=ProxyRule.TOKENS_PER_PARAMETER,
+                target=_ratio(target_ratio, "target tokens / target parameters"),
+                proxy=_ratio(proxy_tokens(proxy) / parameters, "proxy tokens / proxy parameters"),
                 fields=("proxy.steps",),
                 note=f"the target's {target_ratio:.4g} tokens per parameter",
             )
@@ -1090,7 +1106,12 @@ def modeled_training_resolution() -> ResolvedTrainingJob:
         time_budget=None,
         origins=FrozenMap(origins),
         target_estimate=_estimate(
-            target.model, target.plan, target.cluster, round(target.training_tokens.magnitude)
+            target.model,
+            target.plan,
+            target.cluster,
+            round(
+                convert(target.training_tokens.magnitude, target.training_tokens.unit, Unit.TOKENS)
+            ),
         ),
         proxy_estimate=None,
     )

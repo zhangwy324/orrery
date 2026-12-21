@@ -268,15 +268,33 @@ class Estimate(Contract):
 
 
 class RuleApplication(Contract):
-    """One proxy-map rule the resolver applied, and the resolved fields it set (T12-D5).
+    """One proxy-map rule the resolver applied: the target and proxy values it links, and
+    the resolved fields it set (T12-D5).
 
-    ``fields`` are paths into the resolved job (``"proxy.model"``, ``"target.plan"``),
-    each marked derived; ``note`` says, for a reader, what the rule did here.
+    ``target`` and ``proxy`` are the dimension's value on each side where it is a number
+    (parameters, tokens per parameter, tokens per step), in the same dimension; a rule over
+    a model or a plan as a whole gives neither. ``fields`` are paths into the resolved job
+    (``"proxy.model"``, ``"target.plan"``), each named once and marked derived; ``note``
+    says, for a reader, what the rule did here.
     """
 
     rule: ProxyRule
+    target: Value | None = None
+    proxy: Value | None = None
     fields: tuple[NonBlank, ...] = Field(min_length=1)
     note: NonBlank
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        if len(set(self.fields)) != len(self.fields):
+            raise ValueError(f"a rule application names a field twice: {self.fields}")
+        if (
+            self.target is not None
+            and self.proxy is not None
+            and self.target.unit.dimension is not self.proxy.unit.dimension
+        ):
+            raise ValueError("a rule's target and proxy values measure different things")
+        return self
 
 
 class Conflict(Contract):
@@ -296,9 +314,8 @@ class Conflict(Contract):
     def _consistent(self) -> Self:
         if self.default.unit.dimension is not self.used.unit.dimension:
             raise ValueError("a conflict's default and used values measure different things")
-        if convert(self.used.magnitude, self.used.unit, self.default.unit) == (
-            self.default.magnitude
-        ):
+        used = convert(self.used.magnitude, self.used.unit, self.default.unit)
+        if math.isclose(used, self.default.magnitude, rel_tol=1e-9):
             raise ValueError("a conflict's used value is the rule's own")
         return self
 
@@ -480,8 +497,16 @@ class ResolvedTrainingJob(Contract):
 
     def _check_estimates(self) -> None:
         target_tokens = _tokens(self.target.training_tokens)
+        steps = math.ceil(target_tokens / self.target.plan.tokens_per_step)
+        if self.target_estimate.run.steps != steps:
+            raise ValueError(
+                f"the target estimate runs {self.target_estimate.run.steps} steps, but the "
+                f"target's tokens take {steps}"
+            )
         per_parameter = self.request.target.tokens_per_parameter
         if per_parameter is not None:
+            if self.origins["target.training_tokens"] is not Origin.USER:
+                raise ValueError("the request sets the target's ratio, so its tokens are user")
             ratio = target_tokens / self.target_estimate.parameters.magnitude
             if not math.isclose(ratio, per_parameter, rel_tol=RATIO_TOLERANCE):
                 raise ValueError(
@@ -499,6 +524,8 @@ class ResolvedTrainingJob(Contract):
             raise ValueError("the proxy's predicted host time passes its time budget")
         per_parameter = self.request.proxy.tokens_per_parameter
         if per_parameter is not None:
+            if self.origins["proxy.steps"] is not Origin.USER:
+                raise ValueError("the request sets the proxy's ratio, so its steps are user")
             ratio = proxy_tokens(self.proxy) / self.proxy_estimate.parameters.magnitude
             if not math.isclose(ratio, per_parameter, rel_tol=RATIO_TOLERANCE):
                 raise ValueError(

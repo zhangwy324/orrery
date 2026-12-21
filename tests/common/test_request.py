@@ -318,11 +318,16 @@ def test_a_resolved_job_trains_the_target_on_the_ratio_the_request_sets() -> Non
             ),
         }
     )
-    _rebuilt(resolved, request=request)  # the fixture trains it on 20
+    user = _marks(resolved, target__training_tokens=Origin.USER)
+    _rebuilt(resolved, request=request, origins=user)  # the fixture trains it on 20
+    with pytest.raises(ValidationError, match="its tokens are user"):
+        _rebuilt(resolved, request=request)
     off = TrainingTargetRequest.model_validate({**target, "tokens_per_parameter": 25.0})
     with pytest.raises(ValidationError, match="25 target tokens per parameter"):
         _rebuilt(
-            resolved, request=TrainingJobRequest.model_validate({**dict(request), "target": off})
+            resolved,
+            request=TrainingJobRequest.model_validate({**dict(request), "target": off}),
+            origins=user,
         )
 
 
@@ -334,9 +339,21 @@ def _with_proxy_request(resolved: ResolvedTrainingJob, **proxy: Any) -> Training
 
 def test_a_resolved_job_trains_the_proxy_on_the_ratio_the_request_sets() -> None:
     resolved = fixtures.proxied_training_resolution()
-    _rebuilt(resolved, request=_with_proxy_request(resolved, tokens_per_parameter=20.0))
+    rules = tuple(r for r in resolved.proxy_plan if r.rule is not ProxyRule.TOKENS_PER_PARAMETER)
+
+    def given(ratio: float, steps: Origin = Origin.USER) -> ResolvedTrainingJob:
+        return _rebuilt(
+            resolved,
+            request=_with_proxy_request(resolved, tokens_per_parameter=ratio),
+            proxy_plan=rules,
+            origins=_marks(resolved, proxy__steps=steps),
+        )
+
+    given(20.0)
+    with pytest.raises(ValidationError, match="its steps are user"):
+        given(20.0, steps=Origin.DEFAULT)
     with pytest.raises(ValidationError, match="30 proxy tokens per parameter"):
-        _rebuilt(resolved, request=_with_proxy_request(resolved, tokens_per_parameter=30.0))
+        given(30.0)
 
 
 def test_a_resolved_job_trains_the_proxy_on_the_tokens_the_request_sets() -> None:
@@ -422,6 +439,43 @@ def test_a_rule_application_sets_at_least_one_non_blank_field() -> None:
         RuleApplication(rule=ProxyRule.FIT_HOST, fields=(), note="n")
     with pytest.raises(ValidationError, match="fields"):
         RuleApplication(rule=ProxyRule.FIT_HOST, fields=(" ",), note="n")
+
+
+def test_a_rule_application_names_each_field_once() -> None:
+    with pytest.raises(ValidationError, match="names a field twice"):
+        RuleApplication(rule=ProxyRule.FIT_HOST, fields=("proxy.model", "proxy.model"), note="n")
+
+
+def test_a_rule_application_links_values_of_one_dimension() -> None:
+    rule = fixtures.proxied_training_resolution().proxy_plan[0]
+    assert rule.rule is ProxyRule.SCALE_BATCH
+    assert rule.target is not None and rule.proxy is not None
+    assert (rule.target.magnitude, rule.proxy.magnitude) == (2048 * 8192, 32 * 512)
+    with pytest.raises(ValidationError, match="measure different things"):
+        RuleApplication(
+            rule=ProxyRule.FIT_HOST, target=_ratio(5), proxy=_hours(1), fields=("x",), note="n"
+        )
+
+
+def test_a_conflict_counts_a_value_equal_but_for_rounding_as_the_rules_own() -> None:
+    with pytest.raises(ValidationError, match="the rule's own"):
+        Conflict(
+            rule=ProxyRule.TOKENS_PER_PARAMETER,
+            default=_ratio(0.1 + 0.2),
+            used=_ratio(0.3),
+            reason="r",
+        )
+
+
+def test_a_target_estimate_runs_the_targets_tokens() -> None:
+    resolved = fixtures.proxied_training_resolution()
+    target = resolved.target
+    half = _tokens(target.training_tokens.magnitude / 2)
+    with pytest.raises(ValidationError, match="target estimate runs"):
+        _rebuilt(
+            resolved,
+            target=TrainingTarget.model_validate({**dict(target), "training_tokens": half}),
+        )
 
 
 def test_an_infeasible_request_names_another_as_the_nearest() -> None:
@@ -521,15 +575,30 @@ def _target_unlike_proxy(result: ResolvedTrainingJob) -> ResolvedTrainingJob:
     )
 
 
-def _off_default_ratio(result: ResolvedTrainingJob) -> ResolvedTrainingJob:
-    tokens = Value(
-        magnitude=30 * result.target_estimate.parameters.magnitude,
-        unit=Unit.TOKENS,
-        provenance=Provenance.MODELED,
+def _run(model: Any, plan: ParallelPlan, cluster: Any, tokens: float) -> Any:
+    return FakePerformanceModel().training_run(
+        model,
+        plan,
+        cluster,
+        cluster.placement(
+            nodes=tuple(range(cluster.node_count)),
+            accelerators_per_node=cluster.node.accelerators_per_node,
+        ),
+        fixtures.h100_calibration(),
+        Value(magnitude=tokens, unit=Unit.TOKENS, provenance=Provenance.MODELED),
     )
+
+
+def _off_default_ratio(result: ResolvedTrainingJob) -> ResolvedTrainingJob:
+    estimate = result.target_estimate
+    count = 30 * estimate.parameters.magnitude
+    tokens = Value(magnitude=count, unit=Unit.TOKENS, provenance=Provenance.MODELED)
+    target = result.target
+    run = _run(target.model, target.plan, target.cluster, count)
     return _rebuilt(
         result,
-        target=TrainingTarget.model_validate({**dict(result.target), "training_tokens": tokens}),
+        target=TrainingTarget.model_validate({**dict(target), "training_tokens": tokens}),
+        target_estimate=Estimate.model_validate({**dict(estimate), "run": run}),
     )
 
 
@@ -583,6 +652,33 @@ class _Unstable:
         return _rebuilt(result, proxy=proxy)
 
 
+class _RunIdSensitive:
+    """Resolves only under the fixtures' run ID, or changes the seed under another."""
+
+    def __init__(self, *, refuse: bool) -> None:
+        self._fake = FakeResolver()
+        self._refuse = refuse
+
+    def resolve(self, request: JobRequest, run_id: RunId) -> ResolvedJob | Infeasible:
+        result = self._fake.resolve(request, run_id)
+        if run_id == fixtures.RESOLVER_RUN_ID or isinstance(result, Infeasible):
+            return result
+        if result.proxy is None:
+            return result
+        if self._refuse:
+            return _infeasible(result)
+        proxy = TrainingJob.model_validate({**dict(result.proxy), "seed": 99})
+        return _rebuilt(result, proxy=proxy)
+
+
+def _derived_preset_plan(result: ResolvedTrainingJob) -> ResolvedTrainingJob:
+    return _rebuilt(result, origins=_marks(result, target__plan=Origin.DERIVED))
+
+
+def _sampled(result: ResolvedTrainingJob) -> ResolvedTrainingJob:
+    return _rebuilt(result, fidelity=Fidelity.SAMPLED)
+
+
 class _FixedRunId:
     def __init__(self) -> None:
         self._fake = FakeResolver()
@@ -624,6 +720,14 @@ _BROKEN: list[tuple[str, Resolver, str]] = [
     ),
     ("unstable", _Unstable(), "differently twice"),
     ("fixed run ID", _FixedRunId(), "under the ID given"),
+    ("infeasible by run ID", _RunIdSensitive(refuse=True), "by its run ID"),
+    ("changed by run ID", _RunIdSensitive(refuse=False), "otherwise by its run ID"),
+    (
+        "preset not applied",
+        _Broken(_on(fixtures.preset_training_request(), _derived_preset_plan)),
+        "from the preset",
+    ),
+    ("fidelity", _Broken(_on(fixtures.preset_training_request(), _sampled)), "runs at sampled"),
     ("dead-end nearest", _InfeasibleNearest(), "infeasible too"),
     (
         "another preset",

@@ -930,8 +930,8 @@ def _check_resolution(request: JobRequest, result: ResolvedJob, expected: Resolv
     tokens = proxy_tokens(proxy)
     ratio = _ratio(tokens, estimate.parameters)
     if not named and request.target.model is None:
-        same = (result.target.model, result.target.plan, target_tokens)
-        if same != (proxy.model, proxy.plan, tokens):
+        same = (result.target.model, result.target.plan, target_tokens, result.target.cluster)
+        if same != (proxy.model, proxy.plan, tokens, expected.target.cluster):
             raise AssertionError(f"{what} has no target, yet its target is not the proxy")
     p = request.proxy
     if p.training_tokens is None and p.tokens_per_parameter is None:
@@ -955,11 +955,12 @@ def check_resolver(resolver: Resolver) -> None:
     ``fixtures.RESOLVER_RUN_ID``, the result must round-trip, be of the request given, and
     be the same kind as the fixture's: a resolved job, or an infeasible request whose
     nearest request resolves. Resolving again must give the same result, and under
-    another run ID give a proxy of that ID. A resolved job must run at the fixture's
+    another run ID the same result with a proxy of that ID. A resolved job must run at the fixture's
     fidelity and relax the same rules; take every target value the user did not set from
     the preset the request names, as the fixture does, and mark no value preset when it
     names none; train a target whose tokens are a default on 20 tokens per parameter; with
-    no target, make the target the proxy (model, plan and tokens); and train the proxy on
+    no target, make the target the proxy (model, plan and tokens) on the host cluster the
+    fixture names; and train the proxy on
     the target's tokens per parameter (20 when that is a default) unless the request sets
     its tokens or the rule is relaxed, any conflict on it giving the ratio used. The
     types themselves hold the rest: user values kept and marked, every field marked,
@@ -992,4 +993,9 @@ def check_resolver(resolver: Resolver) -> None:
                 raise AssertionError(f"a resolver resolves {request!r} by its run ID")
             if other.proxy.run_id != RunId("run-7"):
                 raise AssertionError("a resolver's proxy does not run under the ID given")
+            back = other.proxy.model_validate(
+                {**dict(other.proxy), "run_id": fixtures.RESOLVER_RUN_ID}
+            )
+            if other.model_validate({**dict(other), "proxy": back}) != result:
+                raise AssertionError(f"a resolver resolves {request!r} otherwise by its run ID")
         _check_resolution(request, result, expected)
