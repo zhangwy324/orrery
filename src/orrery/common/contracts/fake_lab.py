@@ -21,6 +21,11 @@ against. Its rules, all fake and illustrative:
   each step's report logged to the ``Tracker`` at the virtual time its work reached that
   step, and saved at each checkpoint and at its end if it completes. Its end, whatever its
   state, carries its data record once it has run a step (T59-D1).
+- A Real job whose proxy fails on its own (``RealJobFailed`` from a step or save) fails at
+  the time the lab made that call, losing the work since its last checkpoint, a failed
+  save saving nothing. It waits for nodes again and restarts from its last checkpoint (an
+  eval from its start) up to ``LabScript.real_failure_retries`` times, then ends
+  ``FAILED`` (T63-D1, T63-D2).
 
 Every run gets its ``RunRecord`` in the lab directory when submitted.
 """
@@ -53,6 +58,8 @@ from orrery.common.contracts.execution import (
     EvalHandle,
     EvalJob,
     EvalResult,
+    JobFailure,
+    RealJobFailed,
     Runner,
     ServingHandle,
     StepReport,
@@ -128,14 +135,18 @@ class ScriptedGate(Contract):
 
 
 class LabScript(Contract):
-    """What drives the fake lab besides its calls: failures, repair time, gates, promotions.
+    """What drives the fake lab besides its calls: failures, repair time, retries, gates and
+    promotions.
 
-    ``gates`` holds each stage's gates by the stage's name; a stage not named has none.
-    ``promotion_time`` is how long a promotion takes, in virtual seconds (T58-D5).
+    ``real_failure_retries`` is how many times a job failing on its own is restarted before
+    the lab gives up on it (T63-D1); a node failure always restarts it. ``gates`` holds each
+    stage's gates by the stage's name; a stage not named has none. ``promotion_time`` is how
+    long a promotion takes, in virtual seconds (T58-D5).
     """
 
     failures: tuple[ScriptedFailure, ...] = ()
     repair_time: float = Field(default=3600.0, gt=0, allow_inf_nan=False)
+    real_failure_retries: int = Field(default=0, ge=0)
     promotion_time: float = Field(default=0.0, ge=0, allow_inf_nan=False)
     gates: FrozenMap[tuple[ScriptedGate, ...]] = Field(
         default_factory=FrozenMap, json_schema_extra={"default": {}}
@@ -174,6 +185,7 @@ class _Job:
     used: float = 0.0  # accelerator-seconds charged
     restarts: int = 0
     failures: int = 0
+    own_failures: int = 0  # failures of its proxy on its own
     restarting: bool = False
     training: TrainingHandle | None = None
     evaluating: EvalHandle | None = None
@@ -583,11 +595,19 @@ class FakeLab:
         span = t - self._now
         if span <= 0:
             return
+        failed: list[tuple[_Job, JobFailure]] = []
         for job in self._running():
             job.done = min(job.work, job.done + span)
             job.used += span * len(job.nodes) * job.per_node
-            self._step_proxy(job, until=t)
+            try:
+                self._step_proxy(job, until=t)
+            except RealJobFailed as error:
+                failed.append((job, error.reason))
         self._now = VirtualTime(t)
+        for job, reason in failed:
+            self._fail_job(job, reason)
+        if failed:
+            self._schedule()
 
     def _proxy_steps(self, job: _Job) -> int:
         proxy = job.resolved.proxy
@@ -639,15 +659,18 @@ class FakeLab:
                 node.down_until = None
                 self._emit(NodeResumed, node=n)
         for job in sorted(self._running(), key=lambda j: j.job_id):
-            mark = self._checkpoint_at(job)
-            if mark is not None and self._reached(mark - job.done):
-                self._save(job)
-                job.next_checkpoint += 1
-            if self._reached(job.work - job.done):
-                self._end(job, JobState.COMPLETED)
-            elif job.time_limit is not None and job.start is not None:
-                if now >= job.start + job.time_limit:
-                    self._end(job, JobState.TIMEOUT)
+            try:
+                mark = self._checkpoint_at(job)
+                if mark is not None and self._reached(mark - job.done):
+                    self._save(job)
+                    job.next_checkpoint += 1
+                if self._reached(job.work - job.done):
+                    self._end(job, JobState.COMPLETED)
+                elif job.time_limit is not None and job.start is not None:
+                    if now >= job.start + job.time_limit:
+                        self._end(job, JobState.TIMEOUT)
+            except RealJobFailed as error:
+                self._fail_job(job, error.reason)
         for number in sorted(self._gating):
             if self._promotion_end(number) <= now:
                 self._end_promotion(number)
@@ -759,25 +782,40 @@ class FakeLab:
         node = self._nodes[n]
         self._emit(NodeFailed, node=n, cause=cause, component=component)
         if node.job is not None:
-            job = self._jobs[node.job]
-            lost = (job.done - job.saved) * len(job.nodes) * job.per_node
-            self._emit(
-                JobFailed,
-                job_id=job.job_id,
-                run_id=job.run_id,
-                cause=cause,
-                component=component,
-                node=n,
-                lost_work=_gpu_hours(lost, "accelerators x work since the last checkpoint"),
-            )
-            job.kill()
-            job.failures += 1
-            job.done = job.saved
-            job.restarting = True
-            job.state = JobState.PENDING
-            self._release(job)
+            self._fail_job(self._jobs[node.job], cause, component, n)
         node.down_until = float(self._now) + self._script.repair_time
         self._emit(NodeDrained, node=n, reason=f"{component} failure")
+
+    def _fail_job(
+        self,
+        job: _Job,
+        cause: FailureCause | JobFailure,
+        component: Component | None = None,
+        node: int | None = None,
+    ) -> None:
+        """Fail running ``job``, losing its work since its last checkpoint; then restart it
+        later, or, once its own failures pass the script's retries, end it ``FAILED``."""
+        lost = (job.done - job.saved) * len(job.nodes) * job.per_node
+        self._emit(
+            JobFailed,
+            job_id=job.job_id,
+            run_id=job.run_id,
+            cause=cause,
+            component=component,
+            node=node,
+            lost_work=_gpu_hours(lost, "accelerators x work since the last checkpoint"),
+        )
+        job.kill()
+        job.failures += 1
+        job.done = job.saved
+        if isinstance(cause, JobFailure):
+            job.own_failures += 1
+            if job.own_failures > self._script.real_failure_retries:
+                self._end(job, JobState.FAILED)
+                return
+        job.restarting = True
+        job.state = JobState.PENDING
+        self._release(job)
 
     def _accounting(self, job: _Job) -> JobAccounting:
         started = job.start is not None
