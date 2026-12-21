@@ -335,7 +335,12 @@ class _AssumedServingMemory(_ServingMemoryEdit):
 
     def edit(self, memory: ServingMemory, layout: ServingLayout) -> ServingMemory:
         assumed = memory.kv_tokens.model_copy(update={"provenance": Provenance.ASSUMED})
-        return ServingMemory.model_construct(**{**dict(memory), "kv_tokens": assumed})
+        return ServingMemory.model_construct(
+            weights=memory.weights,
+            kv_cache_per_token=memory.kv_cache_per_token,
+            capacity=memory.capacity,
+            kv_tokens=assumed,
+        )
 
 
 class _UnsettledServingMemory(_ServingMemoryEdit):
