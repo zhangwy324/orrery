@@ -402,13 +402,6 @@ class FakeLab:
             return
         for job in self._running():
             job.done = min(job.work, job.done + span)
-            # Work the clock can no longer tell from done at t is done, exactly, so the
-            # proxy and the end agree on it (whatever rounding the path to t took).
-            if t + (job.work - job.done) <= t:
-                job.done = job.work
-            mark = self._checkpoint_at(job)
-            if mark is not None and t + (mark - job.done) <= t:
-                job.done = max(job.done, mark)
             job.used += span * len(job.nodes) * job.per_node
             self._step_proxy(job, until=t)
         self._now = VirtualTime(t)
