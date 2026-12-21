@@ -17,7 +17,8 @@ against. Its rules, all fake and illustrative:
   as it runs again past its limit.
 - A Real job's proxy runs through the ``Runner`` given: it is stepped as its work advances,
   each step's report logged to the ``Tracker`` at the virtual time its work reached that
-  step, and saved at each checkpoint and at its end.
+  step, and saved at each checkpoint and at its end if it completes. Its end, whatever its
+  state, carries its data record once it has run a step (T59-D1).
 
 Every run gets its ``RunRecord`` in the lab directory when submitted.
 """
@@ -167,6 +168,7 @@ class _Job:
     serving: ServingHandle | None = None
     tracked: TrackedRun | None = None
     logged: int = 0  # the latest step logged
+    data: tuple[DataRecord, ...] = ()  # what a training job read, once it ran a step
 
     def alive(self) -> bool:
         handles = (self.training, self.evaluating, self.serving)
@@ -397,8 +399,8 @@ class FakeLab:
         ended = next(
             (e for e in self._events if isinstance(e, JobEnded) and e.run_id == run_id), None
         )
-        if ended is None or ended.state is not JobState.COMPLETED:
-            raise ValueError(f"{run_id} has not completed")
+        if ended is None:
+            raise ValueError(f"{run_id} has not ended")
         saved = {
             e.checkpoint
             for e in self._events
@@ -532,7 +534,15 @@ class FakeLab:
         due = steps if job.done >= job.work else math.floor(steps * job.done / job.work)
         if due <= handle.steps_done:
             return
-        reports = handle.step(due - handle.steps_done)
+        self._run_steps(job, handle, due - handle.steps_done, until)
+
+    def _run_steps(
+        self, job: _Job, handle: TrainingHandle | EvalHandle, n: int, until: float
+    ) -> None:
+        """Step ``handle`` ``n`` steps, noting the data a training job read, and log them."""
+        reports = handle.step(n)
+        if job.training is not None:
+            job.data = (job.training.data_record,)
         self._log(job, reports, until)
 
     def _log(self, job: _Job, reports: tuple[StepReport, ...], until: float) -> None:
@@ -646,7 +656,6 @@ class FakeLab:
         job.nodes = ()
 
     def _end(self, job: _Job, state: JobState) -> None:
-        data: tuple[DataRecord, ...] = ()
         eval_result = None
         checkpoint = job.checkpoint
         handle = job.training or job.evaluating
@@ -654,10 +663,9 @@ class FakeLab:
             # Whatever rounding the clock's path took, a completed job did all its steps.
             missing = self._proxy_steps(job) - handle.steps_done
             if missing > 0:
-                self._log(job, handle.step(missing), float(self._now))
+                self._run_steps(job, handle, missing, float(self._now))
         if state is JobState.COMPLETED and job.training is not None:
             checkpoint = job.training.save()
-            data = (job.training.data_record,)
         if state is JobState.COMPLETED and job.evaluating is not None:
             eval_result = job.evaluating.result()
         job.kill()
@@ -672,7 +680,7 @@ class FakeLab:
             run_id=job.run_id,
             state=state,
             checkpoint=checkpoint,
-            data=data,
+            data=job.data,
             eval_result=eval_result,
         )
 

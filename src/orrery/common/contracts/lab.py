@@ -201,11 +201,12 @@ class LabAPI(Protocol):
 
         The lineage is the run's: its proxy model, the ``DataRecord``s and last checkpoint
         its ``JobEnded`` event carries, its ``RunRecord``, and ``parent``. ``checkpoint``
-        defaults to the last one; another must be one the run's events record. Registered
-        now, by ``actor``. Refused for a run the lab does not have, one that did not
-        complete (the end of one that failed or was cancelled carries no data records), one
-        that is not a training run with a proxy, a checkpoint the run did not save, and what
-        the registry refuses (T13-D29).
+        defaults to the last one; another must be one the run's events record. A run that
+        failed, was cancelled or timed out is registered as one that completed: its end
+        carries the data it read, whatever its state (T59-D1). Registered now, by ``actor``.
+        Refused for a run the lab does not have, one that has not ended, one that is not a
+        training run with a proxy, a checkpoint the run did not save (so any, for a run that
+        saved none), and what the registry refuses (T13-D29, T59-D3).
         """
         ...
 

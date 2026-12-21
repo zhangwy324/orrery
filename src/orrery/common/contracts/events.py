@@ -13,7 +13,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, model_validator
 
-from orrery.common.contracts.execution import CheckpointRef, DataRecord, EvalResult
+from orrery.common.contracts.execution import CheckpointRef, DataRecord, EvalResult, JobFailure
 from orrery.common.contracts.hardware import Component, Placement
 from orrery.common.core import (
     Contract,
@@ -46,7 +46,9 @@ class JobState(StrEnum):
 
 
 class FailureCause(StrEnum):
-    """Why a job or node failed: drawn from the fleet's MTBFs, or injected (FR-RL-1)."""
+    """Why a node, and any job on it, failed: drawn from the fleet's MTBFs, or injected
+    (FR-RL-1). A real job failing on its own has its ``JobFailure`` reason instead (T57-D1).
+    """
 
     MTBF = "mtbf"
     INJECTED = "injected"
@@ -92,18 +94,27 @@ class JobCheckpointed(_JobEvent):
 class JobFailed(_JobEvent):
     """A job failed (FR-RL-2): its cause, the failing component and node, and the work lost.
 
-    ``lost_work`` is the accelerator time since the job's last checkpoint, which the
-    restart repeats (FR-RL-3); ``node`` is none for a failure no node caused.
+    ``cause`` is a ``FailureCause``, or a real job's ``JobFailure`` reason (``oom``,
+    ``crash``) when it failed on its own (T57-D1); such a failure names no component or
+    node (T57-D2). ``lost_work`` is the accelerator time since the job's last checkpoint,
+    which the restart repeats (FR-RL-3, T57-D4); ``node`` is none for a failure no node
+    caused.
     """
 
     kind: Literal["job_failed"] = "job_failed"
-    cause: FailureCause
+    cause: FailureCause | JobFailure
     component: Component | None = None
     node: int | None = Field(default=None, ge=0)
     lost_work: Value
 
     @model_validator(mode="after")
-    def _lost_time(self) -> Self:
+    def _consistent(self) -> Self:
+        if isinstance(self.cause, JobFailure) and (
+            self.component is not None or self.node is not None
+        ):
+            raise ValueError(
+                f"a job failing on its own ({self.cause.value}) names no component or node"
+            )
         _accelerator_time(self.lost_work, "lost work")
         return self
 
@@ -124,8 +135,10 @@ class JobRestarted(_JobEvent):
 class JobEnded(_JobEvent):
     """A job ended in ``state``, with what it leaves for the registry and gates (T13-D4).
 
-    ``checkpoint`` is its last saved one, ``data`` the ``DataRecord``s it read, and
-    ``eval_result`` an eval job's result: none for a job that left none.
+    ``checkpoint`` is its last saved one, ``data`` the ``DataRecord``s it read, whatever
+    its state (T59-D1), and ``eval_result`` an eval job's result: none for a job that left
+    none, so none at all for a job that never started. A job given up on after failing on
+    its own ends ``FAILED``, whatever its reason (T57-D3).
     """
 
     kind: Literal["job_ended"] = "job_ended"
@@ -207,9 +220,8 @@ class EventLog(Contract):
 
     Each job's events tell one story: submitted first, once, under one run ID; started once,
     before any checkpoint, failure or restart; after a failure only a restart or its end,
-    not completed;
-    ended last, once, and only cancelled if it never started. A job started but not ended
-    is still running, or waiting to restart.
+    not completed; ended last, once, and only cancelled, leaving nothing, if it never
+    started. A job started but not ended is still running, or waiting to restart.
     """
 
     events: tuple[LabEvent, ...] = ()
@@ -267,8 +279,11 @@ def _check_story(job_id: JobId, story: list[JobEvent]) -> None:
             failed = False
         if kind == "job_failed":
             failed = True
-        if isinstance(event, JobEnded) and not started and event.state is not JobState.CANCELLED:
-            raise ValueError(f"job {job_id} ends {event.state} without starting")
+        if isinstance(event, JobEnded) and not started:
+            if event.state is not JobState.CANCELLED:
+                raise ValueError(f"job {job_id} ends {event.state} without starting")
+            if event.checkpoint is not None or event.data or event.eval_result is not None:
+                raise ValueError(f"job {job_id} never started, so leaves nothing at its end")
         if isinstance(event, JobEnded) and failed and event.state is JobState.COMPLETED:
             raise ValueError(f"job {job_id} completes without restarting after its failure")
         ended = kind == "job_ended"
