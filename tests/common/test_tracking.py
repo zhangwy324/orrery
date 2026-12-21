@@ -46,6 +46,13 @@ def test_box_4_logs_its_own_values_at_the_clock_beside_measured_ones_stamped_ahe
         run.log({"train/loss": _loss(4.1)}, 101, VirtualTime(3950))
 
 
+def test_a_key_may_be_logged_at_its_latest_time_at_a_later_step() -> None:
+    run = InMemoryTracker().init(fixtures.tiny_dense_run_record(), "p")
+    run.log({"train/loss": _loss(4.2)}, 100, VirtualTime(4000))
+    run.log({"train/loss": _loss(4.1)}, 101, VirtualTime(4000))
+    assert [(e.step, e.t) for e in run.history("train/loss")] == [(100, 4000.0), (101, 4000.0)]
+
+
 def test_a_tracked_run_keeps_its_record_as_it_was_at_init() -> None:
     record = fixtures.tiny_dense_run_record()
     run = InMemoryTracker().init(record, "p")
