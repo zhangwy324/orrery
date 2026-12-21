@@ -1409,8 +1409,24 @@ def _resolved(lab: LabAPI, request: JobRequest) -> ResolvedJob:
     return result
 
 
-def _check_accounting_against_events(lab: LabAPI) -> None:
-    log = EventLog(events=lab.events())
+def _event_log(lab: LabAPI, who: str) -> EventLog:
+    """``lab``'s events as an ``EventLog``; raise ``AssertionError`` if they do not make one."""
+    try:
+        return EventLog(events=lab.events())
+    except ValidationError as error:
+        raise AssertionError(f"{who}'s events do not make an EventLog: {error}") from error
+
+
+def _end_of(log: EventLog, job: JobId, broken: str) -> JobEnded:
+    """``job``'s end in ``log``; raise ``AssertionError(broken)`` if it has none."""
+    for ended in log.ended():
+        if ended.job_id == job:
+            return ended
+    raise AssertionError(broken)
+
+
+def _check_accounting_against_events(lab: LabAPI, who: str) -> None:
+    log = _event_log(lab, who)
     for record in lab.accounting():
         story = log.of_job(record.job_id)
         if not story or story[0].t != record.submit or story[0].run_id != record.run_id:
@@ -1588,7 +1604,7 @@ def _check_lab(lab: LabAPI, who: str) -> None:
         raise AssertionError("a lab does not number its snapshots from 1 at the clock's time")
 
     lab.run_until(VirtualTime(1e9))  # long past every job's work
-    log = EventLog(events=lab.events())  # raises if out of order or a story is broken
+    log = _event_log(lab, who)
     if lab.events(5) != log.events[5:]:
         raise AssertionError("a lab does not give its events from a number on")
     if lab.queue():
@@ -1613,9 +1629,10 @@ def _check_lab(lab: LabAPI, who: str) -> None:
         n.job_id == late or (n.node in held and n.state is NodeState.ALLOCATED) for n in lab.nodes()
     ):
         raise AssertionError("a lab does not free a cancelled running job's nodes")
-    if EventLog(events=lab.events()).ended()[-1].state is not JobState.CANCELLED:
+    last = [(e.job_id, e.state) for e in _event_log(lab, who).ended()[-1:]]
+    if last != [(late, JobState.CANCELLED)]:
         raise AssertionError("a lab does not end a cancelled running job cancelled")
-    _check_accounting_against_events(lab)
+    _check_accounting_against_events(lab, who)
     for record in lab.accounting([first]):
         check_round_trip(record)
     if [r.job_id for r in lab.accounting([third, first])] != [first, third]:
@@ -1677,7 +1694,7 @@ def _check_register_stopped(lab: LabAPI, who: str) -> None:
     actor = "conformance"
     saved = _run_to_checkpoint(lab, job, proxy, name, who)
     lab.cancel(job)
-    (ended,) = (e for e in EventLog(events=lab.events()).ended() if e.job_id == job)
+    ended = _end_of(_event_log(lab, who), job, f"{who} does not end a training run it cancelled")
     if [r.source for r in ended.data] != [proxy.dataset]:
         raise AssertionError(f"{who} ends a stopped training run without the data it read")
     if ended.checkpoint != saved[-1]:
@@ -1698,7 +1715,7 @@ def _check_real_failure(lab: LabAPI, fail: Callable[[LabAPI, RunId], None], who:
     fail(lab, proxy.run_id)
 
     def story() -> tuple[JobEvent, ...]:
-        return EventLog(events=lab.events()).of_job(job)
+        return _event_log(lab, who).of_job(job)
 
     def failure() -> int | None:
         return next((i for i, e in enumerate(story()) if isinstance(e, JobFailed)), None)
@@ -1745,7 +1762,7 @@ def _check_real_failure(lab: LabAPI, fail: Callable[[LabAPI, RunId], None], who:
             raise AssertionError(f"{who} does not register a failed run at its checkpoint and data")
     else:
         raise AssertionError(f"{who} neither restarts a job failing on its own nor ends it FAILED")
-    _check_accounting_against_events(lab)
+    _check_accounting_against_events(lab, who)
 
 
 def _check_register_and_promote(
@@ -1753,8 +1770,8 @@ def _check_register_and_promote(
 ) -> None:
     """Register the Real job's run and promote it, on a lab whose stages have no gates."""
     runs = {r.job_id: r.run_id for r in lab.accounting([real, modeled, cancelled])}
-    log = EventLog(events=lab.events())
-    (ended,) = (e for e in log.ended() if e.job_id == real)
+    log = _event_log(lab, who)
+    ended = _end_of(log, real, f"{who} does not end a completed training job")
     if ended.checkpoint is None:
         raise AssertionError(f"{who} ends a completed training job with no checkpoint")
     unsaved = CheckpointRef(run_id=runs[real], step=ended.checkpoint.step + 1)
