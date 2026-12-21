@@ -103,6 +103,8 @@ def test_the_short_fixtures_train_the_tokens_their_requests_set() -> None:
     # The same target as the full-length fixtures: a cluster job, and one on the host's node.
     assert short.target == fixtures.proxied_training_resolution().target
     assert host.resources == fixtures.host_budget_training_resolution().resources
+    for untargeted in (host, fixtures.host_budget_training_resolution()):
+        assert ProxyRule.SAME_AS_TARGET in {r.rule for r in untargeted.proxy_plan}
 
 
 def test_an_empty_request_sets_nothing_on_either_side() -> None:
