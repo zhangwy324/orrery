@@ -965,8 +965,9 @@ def check_resolver(resolver: Resolver) -> None:
     fixture names; and train the proxy on
     the target's tokens per parameter (20 when that is a default) unless the request sets
     its tokens or the rule is relaxed, any conflict on it giving the ratio used. An eval
-    or serving job must run the model and tokenizer its checkpoint was trained with, as
-    the fixture does. The types themselves hold the rest: user values kept and marked,
+    or serving job must run the model and tokenizer its checkpoint was trained with, and
+    a serving job up to the context the fixture gives, as the fixture does. The types
+    themselves hold the rest: user values kept and marked,
     every field marked, derived proxy fields set by rules, memory that fits, and a time
     budget that limits.
     It checks the rules, not box 2's numbers (T12-D8). The fake passes it; box 4 must too.
@@ -1008,7 +1009,10 @@ def check_resolver(resolver: Resolver) -> None:
             _check_training(request, result, expected)
             continue
         assert not isinstance(expected, ResolvedTrainingJob)
-        for field in ("model", "tokenizer"):
+        fields = ["model", "tokenizer"]
+        if isinstance(result.proxy, ServingJob):
+            fields.append("max_model_len")
+        for field in fields:
             if getattr(result.proxy, field) != getattr(expected.proxy, field):
                 raise AssertionError(
                     f"the resolution of {request!r} does not take its {field} from the "

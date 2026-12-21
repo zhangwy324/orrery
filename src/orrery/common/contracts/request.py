@@ -208,17 +208,16 @@ class TrainingJobRequest(Contract):
 class EvalJobRequest(Contract):
     """A request to evaluate a saved checkpoint (T12-D1): the checkpoint, and any of the rest.
 
-    Its fields are an ``EvalJob``'s, named the same, but its run ID: what the request
-    leaves out the resolver fills in, the model and tokenizer from the checkpoint's run.
-    An eval runs for real, on the host's one device.
+    Its fields are an ``EvalJob``'s, named the same, but its run ID, model and tokenizer,
+    which are always the checkpoint's run's (T12-D23): what the request leaves out the
+    resolver fills in. An eval runs for real, on the host's one device, so it has no
+    fidelity to choose.
     """
 
     __hash__: ClassVar[None]  # for pyright: a model's config is a JSON payload (T21-D3)
 
     kind: Literal["eval"] = "eval"
     checkpoint: CheckpointRef
-    model: ModelSpec | None = None
-    tokenizer: HfModelId | None = None
     plan: ParallelPlan | None = None
     suite: NonBlank | None = None
     tasks: tuple[NonBlank, ...] | None = Field(default=None, min_length=1)
@@ -239,17 +238,16 @@ class EvalJobRequest(Contract):
 class ServingJobRequest(Contract):
     """A request to serve a saved checkpoint on the host's engine (T12-D1).
 
-    Its fields are a ``ServingJob``'s, named the same, but its run ID: what the request
-    leaves out the resolver fills in, the model and tokenizer from the checkpoint's run.
-    A layout given here is for one device. Serving fleets and their traffic are box 4's.
+    Its fields are a ``ServingJob``'s, named the same, but its run ID, model and tokenizer,
+    which are always the checkpoint's run's (T12-D23): what the request leaves out the
+    resolver fills in. A layout given here is for one device. Serving fleets and their
+    traffic are box 4's.
     """
 
     __hash__: ClassVar[None]  # for pyright: a model's config is a JSON payload (T21-D3)
 
     kind: Literal["serving"] = "serving"
     checkpoint: CheckpointRef
-    model: ModelSpec | None = None
-    tokenizer: HfModelId | None = None
     layout: ServingLayout | None = None
     max_model_len: int | None = Field(default=None, ge=1)
     max_num_seqs: int | None = Field(default=None, ge=1)
@@ -264,7 +262,7 @@ class ServingJobRequest(Contract):
 
 def _check_one_device(plan: ParallelPlan | None) -> None:
     if plan is not None and plan.world_size != 1:
-        raise ValueError(f"a proxy runs on one device, not {plan.world_size}")
+        raise ValueError(f"a real job runs on one device, not {plan.world_size}")
 
 
 JobRequest = Annotated[
@@ -720,6 +718,8 @@ class Infeasible(Contract):
     def _consistent(self) -> Self:
         if self.nearest == self.request:
             raise ValueError("the nearest feasible request is the infeasible one")
+        if self.nearest.kind != self.request.kind:
+            raise ValueError("the nearest feasible request is for another kind of job")
         return self
 
 
@@ -727,7 +727,8 @@ class Resolver(Protocol):
     """Completes requests (P2): box 4's resolver, and ``FakeResolver`` until it exists.
 
     ``resolve`` needs no running lab. ``run_id`` is the ID the caller minted for the
-    proxy's run; it is the proxy job's. Resolving the same request with the same ID
+    proxy's run, a new one: it is the proxy job's, so never the run of the checkpoint an
+    eval or serving job reads. Resolving the same request with the same ID
     gives the same result (NFR-1).
     """
 

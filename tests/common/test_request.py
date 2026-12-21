@@ -16,6 +16,7 @@ from orrery.common import (
     FakeResolver,
     Fidelity,
     FrozenMap,
+    HfModelId,
     Infeasible,
     JobRequest,
     ModelSpec,
@@ -558,14 +559,14 @@ def _on(
     return changed
 
 
-def _on_eval(fixture: JobRequest) -> _Change:
-    """Gives the eval another model than its checkpoint's."""
+def _on_checkpoint_job(fixture: JobRequest, **changes: object) -> _Change:
+    """Changes job fields of the fixture's eval or serving resolution."""
 
     def changed(request: JobRequest, result: ResolvedJob | Infeasible) -> ResolvedJob | Infeasible:
-        if request != fixture or not isinstance(result, ResolvedEvalJob):
+        if request != fixture or not isinstance(result, ResolvedEvalJob | ResolvedServingJob):
             return result
-        proxy = EvalJob.model_validate({**dict(result.proxy), "model": fixtures.moe_model()})
-        return ResolvedEvalJob.model_validate({**dict(result), "proxy": proxy})
+        proxy = result.proxy.model_validate({**dict(result.proxy), **changes})
+        return result.model_validate({**dict(result), "proxy": proxy})
 
     return changed
 
@@ -765,8 +766,18 @@ _BROKEN: list[tuple[str, Resolver, str]] = [
     ),
     (
         "eval model not from the checkpoint",
-        _Broken(_on_eval(fixtures.eval_request())),
-        "from the checkpoint's run",
+        _Broken(_on_checkpoint_job(fixtures.eval_request(), model=fixtures.moe_model())),
+        "its model from the checkpoint's run",
+    ),
+    (
+        "eval tokenizer not from the checkpoint",
+        _Broken(_on_checkpoint_job(fixtures.eval_request(), tokenizer=HfModelId("gpt2"))),
+        "its tokenizer from the checkpoint's run",
+    ),
+    (
+        "serving past the model's context",
+        _Broken(_on_checkpoint_job(fixtures.serving_job_request(), max_model_len=10**6)),
+        "its max_model_len",
     ),
     ("fidelity", _Broken(_on(fixtures.preset_training_request(), _sampled)), "runs at sampled"),
     ("dead-end nearest", _InfeasibleNearest(), "infeasible too"),
@@ -855,7 +866,7 @@ def _eval_request(**changes: Any) -> EvalJobRequest:
 
 def test_an_eval_request_needs_only_a_checkpoint() -> None:
     request = EvalJobRequest(checkpoint=CheckpointRef(run_id=RunId("run-2"), step=1))
-    assert (request.model, request.suite, request.tasks, request.steps) == (None, None, None, None)
+    assert (request.plan, request.suite, request.tasks, request.steps) == (None, None, None, None)
 
 
 def test_an_eval_request_refuses_a_task_or_dataset_named_twice_or_no_tasks() -> None:
@@ -964,3 +975,33 @@ def test_a_run_record_stores_a_resolved_eval() -> None:
     back = RunRecord.model_validate_json(record.model_dump_json())
     assert isinstance(back.resolved_request, ResolvedEvalJob)
     assert back.resolved_request == fixtures.eval_resolution()
+
+
+@pytest.mark.parametrize(
+    ("request_type", "job_type"), [(EvalJobRequest, EvalJob), (ServingJobRequest, ServingJob)]
+)
+def test_every_eval_or_serving_request_field_is_a_field_of_its_job(
+    request_type: type[EvalJobRequest | ServingJobRequest],
+    job_type: type[EvalJob | ServingJob],
+) -> None:
+    assert set(request_type.model_fields) <= set(job_type.model_fields)
+    assert {"run_id", "model", "tokenizer"}.isdisjoint(request_type.model_fields)
+
+
+def test_a_resolved_eval_keeps_a_plan_the_request_sets() -> None:
+    plan = ParallelPlan(micro_batch_size=2, global_batch_size=2, seq_length=64)
+    request = _eval_request(plan=plan)
+    resolved = fixtures.eval_resolution()
+    proxy = EvalJob.model_validate({**dict(resolved.proxy), "plan": plan})
+    rules = tuple(r for r in resolved.proxy_plan if "proxy.plan" not in r.fields)
+    marks = _eval_marks(resolved, plan=Origin.USER)
+    kept = _eval(resolved, request=request, proxy=proxy, origins=marks, proxy_plan=rules)
+    assert kept.origin("proxy", "plan") is Origin.USER
+    with pytest.raises(ValidationError, match=r"proxy\.plan"):
+        _eval(resolved, request=request, origins=marks, proxy_plan=rules)
+
+
+def test_an_infeasible_request_has_a_nearest_request_of_its_kind() -> None:
+    infeasible = fixtures.oversized_proxy_infeasible()
+    with pytest.raises(ValidationError, match="another kind"):
+        Infeasible.model_validate({**dict(infeasible), "nearest": fixtures.eval_request()})
