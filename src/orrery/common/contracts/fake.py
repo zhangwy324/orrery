@@ -3,7 +3,8 @@
 It sizes a model from its config, prices a step at about 6 FLOP per active parameter per
 token at a fixed fraction of peak, and adds communication, bubble and optimizer time by
 rules of thumb. Memory is mixed-precision Adam's bytes per parameter, sharded by the plan,
-plus activations per micro-batch in flight. Every derivation says "fake". Boxes build and
+plus activations per micro-batch in flight; a checkpoint is its weights and optimizer
+state over the storage's bandwidth. Every derivation says "fake". Boxes build and
 test against it until box 2's real model replaces it behind the same ``PerformanceModel``
 protocol.
 """
@@ -13,7 +14,13 @@ from dataclasses import dataclass
 
 from pydantic import JsonValue
 
-from orrery.common.contracts.cost import MemoryReport, RunEstimate, StageMemory, StepCost
+from orrery.common.contracts.cost import (
+    CheckpointCost,
+    MemoryReport,
+    RunEstimate,
+    StageMemory,
+    StepCost,
+)
 from orrery.common.contracts.hardware import ClusterSpec, Placement
 from orrery.common.contracts.host import Calibration
 from orrery.common.contracts.workload import (
@@ -49,6 +56,8 @@ _OPTIMIZER_STATE_BYTES = 12
 _UNSPLIT_ACTIVATION_BYTES = 10
 _SPLIT_ACTIVATION_BYTES = 24
 _FULL_RECOMPUTE_BYTES = 2
+_CHECKPOINT_BYTES = 14
+"""A checkpoint holds 2-byte weights and Adam's 12 bytes of state per parameter, no gradients."""
 _WORKSPACE_SHARE = 0.05
 """Temporary buffers and fragmentation, as a share of the rest of a stage's memory."""
 _RUNTIME_RESERVE = 0.05
@@ -417,3 +426,31 @@ class FakePerformanceModel:
             memory=memory,
         )
         return MemoryReport(stages=tuple(stages), capacity=capacity)
+
+    def checkpoint(
+        self, model: ModelSpec, plan: ParallelPlan, cluster: ClusterSpec
+    ) -> CheckpointCost:
+        # Every rank writes its shard at once, so the storage's aggregate bandwidth bounds
+        # it; the plan only decides who writes what, so the fake does not read it.
+        size = _modeled(
+            _CHECKPOINT_BYTES * _size(model).parameters,
+            Unit.B,
+            f"{_CHECKPOINT_BYTES} bytes * parameters",
+            exact=True,
+        )
+        storage = cluster.storage
+
+        def over(bandwidth: Value, name: str) -> Value:
+            rate = convert(bandwidth.magnitude, bandwidth.unit, Unit.B_PER_S)
+            return _modeled_from(
+                size.magnitude / rate,
+                Unit.S,
+                f"size / storage_{name}",
+                {"size": size, f"storage_{name}": bandwidth},
+            )
+
+        return CheckpointCost(
+            size=size,
+            save=over(storage.write_bandwidth, "write_bandwidth"),
+            load=over(storage.read_bandwidth, "read_bandwidth"),
+        )

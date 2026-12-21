@@ -8,7 +8,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from orrery.common.contracts import fixtures
-from orrery.common.contracts.cost import PerformanceModel
+from orrery.common.contracts.cost import SUM_TOLERANCE, PerformanceModel
 from orrery.common.contracts.hardware import ClusterSpec, Placement
 from orrery.common.contracts.host import Calibration
 from orrery.common.contracts.workload import ModelSpec, ParallelPlan
@@ -116,7 +116,8 @@ def check_performance_model(model: PerformanceModel) -> None:
     must build on the step it reports, cover its tokens in whole steps with none to spare,
     and charge wall time times the plan's accelerators. (More tokens then take longer: a
     run's time is its steps times a positive step total.) A memory report must give one
-    entry per pipeline stage and offer no more than the accelerator's memory. The fake
+    entry per pipeline stage and offer no more than the accelerator's memory. A checkpoint
+    cannot be written or read faster than the storage's bandwidth allows. The fake
     passes it; box 2 must too (T9-D13).
     """
     for case in _training_cases():
@@ -158,3 +159,19 @@ def check_performance_model(model: PerformanceModel) -> None:
         memory = case.cluster.node.accelerator.memory
         if report.capacity.to(memory.unit).magnitude > memory.magnitude:
             raise AssertionError("a memory report offers more than the accelerator's memory")
+
+        cost = model.checkpoint(case.model, case.plan, case.cluster)
+        check_round_trip(cost)
+        if model.checkpoint(case.model, case.plan, case.cluster) != cost:
+            raise AssertionError("checkpoint gives different costs for equal inputs")
+        storage = case.cluster.storage
+        size = cost.size.to(Unit.B).magnitude
+        for what, time, bandwidth in (
+            ("saved", cost.save, storage.write_bandwidth),
+            ("loaded", cost.load, storage.read_bandwidth),
+        ):
+            fastest = size / bandwidth.to(Unit.B_PER_S).magnitude
+            if time.to(Unit.S).magnitude < fastest * (1 - SUM_TOLERANCE):
+                raise AssertionError(
+                    f"a checkpoint is {what} faster than the storage's bandwidth allows"
+                )

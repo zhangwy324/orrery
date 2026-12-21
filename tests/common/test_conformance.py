@@ -6,6 +6,7 @@ from pydantic import field_serializer
 
 from orrery.common import (
     Calibration,
+    CheckpointCost,
     ClusterSpec,
     Contract,
     FakePerformanceModel,
@@ -237,6 +238,34 @@ class _UnsettledMemory(_MemoryEdit):
         return report.model_copy(update={"capacity": _modeled(report.capacity, 1.0)})
 
 
+class _FastStorage(FakePerformanceModel):
+    """Saves a checkpoint (or with ``load``, loads it) in half the time bandwidth allows."""
+
+    def __init__(self, part: str = "save") -> None:
+        self.part = part
+
+    def checkpoint(
+        self, model: ModelSpec, plan: ParallelPlan, cluster: ClusterSpec
+    ) -> CheckpointCost:
+        cost = super().checkpoint(model, plan, cluster)
+        time = getattr(cost, self.part)
+        return cost.model_copy(update={self.part: _modeled(time, time.magnitude / 2)})
+
+
+class _UnsettledCheckpoint(FakePerformanceModel):
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def checkpoint(
+        self, model: ModelSpec, plan: ParallelPlan, cluster: ClusterSpec
+    ) -> CheckpointCost:
+        self.calls += 1
+        cost = super().checkpoint(model, plan, cluster)
+        if self.calls % 2:
+            return cost
+        return cost.model_copy(update={"load": _modeled(cost.load, cost.load.magnitude * 2)})
+
+
 class _Flat(FakePerformanceModel):
     """Every run is one step, however many tokens."""
 
@@ -266,6 +295,9 @@ class _Flat(FakePerformanceModel):
         (_OneStage(), "has 1 stages, not the plan's 4"),
         (_Roomy(), "more than the accelerator's memory"),
         (_UnsettledMemory(), "different reports for equal inputs"),
+        (_FastStorage("save"), "saved faster than the storage's bandwidth allows"),
+        (_FastStorage("load"), "loaded faster than the storage's bandwidth allows"),
+        (_UnsettledCheckpoint(), "different costs for equal inputs"),
     ],
 )
 def test_a_performance_model_that_breaks_its_contract_fails_conformance(

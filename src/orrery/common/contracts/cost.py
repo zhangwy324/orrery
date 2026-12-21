@@ -180,6 +180,26 @@ class MemoryReport(Contract):
         )
 
 
+class CheckpointCost(Contract):
+    """Writing one training checkpoint to the cluster's storage, and reading it back (T9-D8).
+
+    ``size`` is the whole checkpoint, every rank's share together; ``save`` is the time
+    training stalls while it is written; ``load`` the time a restart spends reading it.
+    Asynchronous checkpointing, which stalls training less, comes later.
+    """
+
+    size: Value
+    save: Value
+    load: Value
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        check_modeled(self.size, Dimension.DATA, "checkpoint size", positive=True)
+        check_modeled(self.save, Dimension.TIME, "checkpoint save", positive=True)
+        check_modeled(self.load, Dimension.TIME, "checkpoint load", positive=True)
+        return self
+
+
 class PerformanceModel(Protocol):
     """What the lab asks of the performance model (T9-D1): box 2 and the fake provide it.
 
@@ -211,4 +231,10 @@ class PerformanceModel(Protocol):
 
     def memory(self, model: ModelSpec, plan: ParallelPlan, cluster: ClusterSpec) -> MemoryReport:
         """Memory per accelerator for each of ``plan``'s pipeline stages on ``cluster``."""
+        ...
+
+    def checkpoint(
+        self, model: ModelSpec, plan: ParallelPlan, cluster: ClusterSpec
+    ) -> CheckpointCost:
+        """Saving a checkpoint of ``model`` trained under ``plan`` to ``cluster``'s storage."""
         ...
