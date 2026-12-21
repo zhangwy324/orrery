@@ -243,6 +243,15 @@ def test_a_real_job_failing_on_its_own_names_no_component_or_node(
         _failed_on_its_own(reason, **named)
 
 
+def test_a_failures_cause_parses_strictly() -> None:
+    failed = _failed_on_its_own(JobFailure.OOM)
+    with pytest.raises(ValidationError, match="cause"):
+        _with(failed, cause="oom")
+    raw = failed.model_dump_json()
+    with pytest.raises(ValidationError, match="cause"):
+        JobFailed.model_validate_json(raw.replace('"cause":"oom"', '"cause":"hang"'))
+
+
 @pytest.mark.parametrize("cause", list(FailureCause))
 def test_a_fleet_failure_may_name_its_component_and_node(cause: FailureCause) -> None:
     failed = _with(_events()[4], cause=cause)
