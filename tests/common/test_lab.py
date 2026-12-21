@@ -19,6 +19,7 @@ from orrery.common import (
     InMemoryTrackedRun,
     InMemoryTracker,
     JobAccounting,
+    JobCheckpointed,
     JobEnded,
     JobFailed,
     JobId,
@@ -583,7 +584,7 @@ def test_a_passing_gate_lets_a_version_into_its_stage(tmp_path: Path) -> None:
     (gate,) = change.gates
     assert gate.passed and gate.score == 3.4 and not change.overridden
     assert gate.result.checkpoint == version.checkpoint
-    assert gate.result.run_id not in {version.run_id}
+    assert gate.result.run_id not in {r.run_id for r in lab.accounting()}
     assert lab.registry.get(version.ref).stage is Stage.STAGING
 
 
@@ -596,6 +597,7 @@ def test_a_failing_gate_blocks_a_promotion_unless_overridden(tmp_path: Path) -> 
     staged = lab.promote(version.ref, Stage.STAGING, "lead", "known flake", override=True)
     change = staged.history[-1]
     assert change.overridden and [g.passed for g in change.gates] == [True, False]
+    assert len({g.result.run_id for g in change.gates}) == 2
     assert (change.actor, change.reason) == ("lead", "known flake")
 
 
@@ -617,7 +619,7 @@ def test_a_run_still_running_cannot_be_registered(tmp_path: Path) -> None:
     lab = _fake(fixtures.multi_rack_cluster(), LabDir(tmp_path))
     _submit(lab, fixtures.proxied_training_request())
     (queued,) = lab.queue()
-    with pytest.raises(ValueError, match="has not ended"):
+    with pytest.raises(ValueError, match="has not completed"):
         lab.register(fixtures.CHAT_MODEL, queued.run_id, "dev")
 
 
@@ -681,7 +683,7 @@ class _RegistersAnyCheckpoint(FakeLab):
 @pytest.mark.parametrize(
     ("kind", "match"),
     [
-        (_DropsTheParent, "a chosen checkpoint with its parent"),
+        (_DropsTheParent, "register a version with its parent"),
         (_PromotesWithoutAReason, "record a promotion as made"),
         (_RegistersAnyCheckpoint, "a checkpoint its run did not save"),
     ],
@@ -700,3 +702,32 @@ def test_a_modeled_run_cannot_be_registered_for_want_of_a_model(tmp_path: Path) 
     (ended,) = EventLog(events=lab.events()).ended()
     with pytest.raises(ValueError, match="not a training run with a proxy"):
         lab.register(fixtures.CHAT_MODEL, ended.run_id, "dev")
+
+
+def test_a_cancelled_run_cannot_be_registered_even_at_a_saved_checkpoint(tmp_path: Path) -> None:
+    lab = _fake(fixtures.multi_rack_cluster(), LabDir(tmp_path))
+    job = _submit(lab, fixtures.proxied_training_request())
+    work = fixtures.proxied_training_resolution().target_estimate.run.time.magnitude
+    lab.run_until(VirtualTime(work * 0.6))  # past two quarterly checkpoints
+    lab.cancel(job)
+    log = EventLog(events=lab.events())
+    saved = [e.checkpoint for e in log.events if isinstance(e, JobCheckpointed)]
+    assert saved and saved[0] is not None
+    with pytest.raises(ValueError, match="has not completed"):
+        lab.register(fixtures.CHAT_MODEL, saved[0].run_id, "dev", checkpoint=saved[0])
+
+
+def test_a_promotion_to_its_own_stage_is_refused_before_any_gate_runs(tmp_path: Path) -> None:
+    lab = FakeLab(
+        fixtures.multi_rack_cluster(),
+        LabDir(tmp_path),
+        runner=FakeRunner(LabDir(tmp_path)),
+        tracker=InMemoryTracker(),
+        script=LabScript(gates=FrozenMap({"candidate": (_loss_gate(3.4),)})),
+    )
+    version = lab.register(fixtures.CHAT_MODEL, _trained(lab), "dev")
+    with pytest.raises(ValueError, match="already in"):
+        lab.promote(version.ref, Stage.CANDIDATE, "dev", "again")
+    # No gate took a run ID: the next run gets the one after the trained run's.
+    _submit(lab, fixtures.host_budget_training_request())
+    assert lab.queue()[0].run_id == "run-2"

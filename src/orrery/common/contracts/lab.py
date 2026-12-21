@@ -202,9 +202,10 @@ class LabAPI(Protocol):
         The lineage is the run's: its proxy model, the ``DataRecord``s and last checkpoint
         its ``JobEnded`` event carries, its ``RunRecord``, and ``parent``. ``checkpoint``
         defaults to the last one; another must be one the run's events record. Registered
-        now, by ``actor``. Refused for a run the lab does not have, one not ended, one that
-        is not a training run with a proxy, one with no checkpoint, and what the registry
-        refuses.
+        now, by ``actor``. Refused for a run the lab does not have, one that did not
+        complete (the end of one that failed or was cancelled carries no data records), one
+        that is not a training run with a proxy, a checkpoint the run did not save, and what
+        the registry refuses (T13-D29).
         """
         ...
 
@@ -221,6 +222,8 @@ class LabAPI(Protocol):
 
         The move records the gate results. A failed gate blocks it, refused, unless
         ``override``, which is then recorded; with every gate passed nothing is overridden.
+        A move to the stage ``ref`` is in is refused before any gate runs; a move refused for
+        a failed gate has run its gates, under new run IDs (T13-D31).
         In this contract the gates run at once; box 4's release module, which runs them as
         eval jobs on the clock (T2-D9), makes promotion asynchronous (T13-D30).
         """

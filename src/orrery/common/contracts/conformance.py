@@ -1451,10 +1451,10 @@ def check_lab_api(make_lab: Callable[[ClusterSpec, LabDir], LabAPI]) -> None:
     - keep accounting that agrees with its events and charges every job that ran
       accelerator time;
     - number snapshots from 1 at the clock's time;
-    - refuse to register an unknown run, a Modeled one, one with no checkpoint, or a
+    - refuse to register an unknown run, a Modeled one, one that did not complete, or a
       checkpoint its run did not save;
-    - register a run's end checkpoint, data and record, or a checkpoint it chose, with a
-      parent;
+    - register a completed run with its proxy's model, its end's checkpoint and data, and
+      its record; with a parent; and at an earlier checkpoint it saved, if it saved one;
     - promote a version as asked, refusing an unregistered version or the stage it is in.
 
     On the one-node fixture cluster it must refuse a job asking for more nodes than that.
@@ -1596,30 +1596,32 @@ def _check_lab(lab: LabAPI, who: str) -> None:
     if [r.job_id for r in lab.accounting([third, first])] != [first, third]:
         raise AssertionError("a lab does not give accounting by job ID")
     _refuses("accounting of an unknown job", lambda: lab.accounting([JobId(99)]), state, who=who)
-    _check_register_and_promote(lab, first, second, late, who)
+    assert isinstance(real.proxy, TrainingJob)
+    _check_register_and_promote(lab, real.proxy.model, first, second, late, who)
 
 
 def _check_register_and_promote(
-    lab: LabAPI, real: JobId, modeled: JobId, cancelled: JobId, who: str
+    lab: LabAPI, model: ModelSpec, real: JobId, modeled: JobId, cancelled: JobId, who: str
 ) -> None:
     """Register the Real job's run and promote it, on a lab whose stages have no gates."""
     runs = {r.job_id: r.run_id for r in lab.accounting([real, modeled, cancelled])}
     log = EventLog(events=lab.events())
     (ended,) = (e for e in log.ended() if e.job_id == real)
+    if ended.checkpoint is None:
+        raise AssertionError(f"{who} ends a completed training job with no checkpoint")
+    unsaved = CheckpointRef(run_id=runs[real], step=ended.checkpoint.step + 1)
     name = ModelName("conformance-model")
     actor = "conformance"
     for what, call in (
         ("an unknown run to register", lambda: lab.register(name, RunId("run-99"), actor)),
         ("a Modeled run to register", lambda: lab.register(name, runs[modeled], actor)),
         (
-            "a run with no checkpoint to register",
+            "a run that did not complete to register",
             lambda: lab.register(name, runs[cancelled], actor),
         ),
         (
             "a checkpoint its run did not save",
-            lambda: lab.register(
-                name, runs[real], actor, checkpoint=CheckpointRef(run_id=runs[real], step=1)
-            ),
+            lambda: lab.register(name, runs[real], actor, checkpoint=unsaved),
         ),
         (
             "an unregistered version to promote",
@@ -1631,30 +1633,29 @@ def _check_register_and_promote(
     if (version.version, version.stage, version.registered_at) != (1, Stage.CANDIDATE, lab.now()):
         raise AssertionError(f"{who} does not register a run as a new candidate, now")
     lineage = version.lineage
-    if (version.checkpoint, lineage.data, lineage.record.run_id) != (
+    if (version.checkpoint, lineage.model, lineage.data, lineage.record.run_id) != (
         ended.checkpoint,
+        model,
         ended.data,
         runs[real],
     ):
-        raise AssertionError(f"{who} does not register a run with its end's checkpoint and data")
+        raise AssertionError(
+            f"{who} does not register a run with its model and its end's checkpoint and data"
+        )
     if lineage.parent is not None or version.registered_by != actor:
         raise AssertionError(f"{who} does not register a version as asked")
+    child = lab.register(name, runs[real], actor, parent=version.ref)
+    if (child.version, child.lineage.parent) != (2, version.ref):
+        raise AssertionError(f"{who} does not register a version with its parent")
     checkpoints = [
         e.checkpoint
         for e in log.of_job(real)
         if isinstance(e, JobCheckpointed) and e.checkpoint is not None
     ]
     if checkpoints:
-        earlier = lab.register(
-            name, runs[real], actor, checkpoint=checkpoints[0], parent=version.ref
-        )
-        if (earlier.version, earlier.checkpoint, earlier.lineage.parent) != (
-            2,
-            checkpoints[0],
-            version.ref,
-        ):
-            raise AssertionError(f"{who} does not register a chosen checkpoint with its parent")
-    lab.run_until(VirtualTime(float(lab.now()) + 60))
+        earlier = lab.register(name, runs[real], actor, checkpoint=checkpoints[0])
+        if (earlier.version, earlier.checkpoint) != (3, checkpoints[0]):
+            raise AssertionError(f"{who} does not register a checkpoint it is asked to")
     staged = lab.promote(version.ref, Stage.STAGING, actor, "ready")
     change = staged.history[-1]
     if (staged.stage, change.actor, change.t, change.reason, change.gates, change.overridden) != (

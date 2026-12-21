@@ -397,18 +397,16 @@ class FakeLab:
         ended = next(
             (e for e in self._events if isinstance(e, JobEnded) and e.run_id == run_id), None
         )
-        if ended is None:
-            raise ValueError(f"{run_id} has not ended")
+        if ended is None or ended.state is not JobState.COMPLETED:
+            raise ValueError(f"{run_id} has not completed")
         saved = {
             e.checkpoint
             for e in self._events
             if isinstance(e, JobCheckpointed | JobEnded) and e.run_id == run_id
         } - {None}
         chosen = ended.checkpoint if checkpoint is None else checkpoint
-        if chosen is None:
-            raise ValueError(f"{run_id} saved no checkpoint")
-        if chosen not in saved:
-            raise ValueError(f"{run_id} saved no checkpoint at step {chosen.step}")
+        if chosen is None or chosen not in saved:
+            raise ValueError(f"{run_id} saved no checkpoint {chosen}")
         try:
             lineage = Lineage(
                 model=proxy.model,
@@ -433,6 +431,8 @@ class FakeLab:
             version = self.registry.get(ref)
         except KeyError as error:
             raise ValueError(f"{ref} is not registered") from error
+        if version.stage is stage:
+            raise ValueError(f"{ref} is already in {stage}")
         gates = tuple(
             self._gate(spec, version.checkpoint) for spec in self._script.gates.get(stage.value, ())
         )
