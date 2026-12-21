@@ -748,7 +748,7 @@ class _EndsFailedJobs(FakeLab):
 
 
 class _StartsTheClockLate(FakeLab):
-    """A new lab whose clock reads 1 s, everything after it consistent."""
+    """A new lab whose clock already reads 1 s, everything after it consistent."""
 
     def __init__(
         self,
@@ -760,7 +760,7 @@ class _StartsTheClockLate(FakeLab):
         script: LabScript | None = None,
     ) -> None:
         super().__init__(cluster, lab, runner=runner, tracker=tracker, script=script)
-        self._now = VirtualTime(1)
+        self.run_until(VirtualTime(1))
 
 
 class _ListsAnEventBeforeAnyJob(FakeLab):
@@ -768,7 +768,7 @@ class _ListsAnEventBeforeAnyJob(FakeLab):
 
     def events(self, since: int = 0) -> tuple[LabEvent, ...]:
         events = super().events(since)
-        if self._jobs:
+        if super().accounting():
             return events
         return (JobSubmitted(seq=0, t=VirtualTime(0), job_id=JobId(1), run_id=RunId("run-1")),)[
             since:
@@ -776,8 +776,10 @@ class _ListsAnEventBeforeAnyJob(FakeLab):
 
 
 class _QueuesAJobBeforeAnyIsSubmitted(FakeLab):
+    """Lists a pending job before any job is submitted."""
+
     def queue(self) -> tuple[QueuedJob, ...]:
-        if self._jobs:
+        if super().accounting():
             return super().queue()
         return (
             QueuedJob(
@@ -791,9 +793,12 @@ class _QueuesAJobBeforeAnyIsSubmitted(FakeLab):
 
 
 class _AccountsAJobBeforeAnyIsSubmitted(FakeLab):
+    """Lists accounting for a pending job before any job is submitted."""
+
     def accounting(self, job_ids: Iterable[JobId] | None = None) -> tuple[JobAccounting, ...]:
-        if self._jobs or job_ids is not None:
-            return super().accounting(job_ids)
+        records = super().accounting(job_ids)
+        if records or job_ids is not None:
+            return records
         return (
             JobAccounting(
                 job_id=JobId(1),
@@ -835,25 +840,33 @@ class _RecordsAnInjectedFailureLate(FakeLab):
 
 
 class _FailsANodeLate(_RecordsAnInjectedFailureLate):
+    """Records an injected node failure only once the clock moves; its job's at once."""
+
     late = NodeFailed
 
 
 class _FailsANodesJobLate(_RecordsAnInjectedFailureLate):
+    """Records the failure of an injected node's job only once the clock moves."""
+
     late = JobFailed
 
 
 class _SnapshotsAtZero(FakeLab):
+    """Numbers snapshots from 1, but gives each the time 0."""
+
     def snapshot(self) -> SnapshotRef:
         return super().snapshot().model_copy(update={"t": VirtualTime(0)})
 
 
 class _NumbersEverySnapshot1(FakeLab):
+    """Gives every snapshot the number 1, at the clock's time."""
+
     def snapshot(self) -> SnapshotRef:
         return super().snapshot().model_copy(update={"id": 1})
 
 
-_LOST = JobId(3)
-"""The job ``_LosesAJob`` loses: one the check submits first, never cancels nor fails."""
+_UNTOUCHED = JobId(3)
+"""A job the check submits third and never cancels or fails, so it runs to completion."""
 
 
 class _LosesAJob(FakeLab):
@@ -861,13 +874,15 @@ class _LosesAJob(FakeLab):
 
     def events(self, since: int = 0) -> tuple[LabEvent, ...]:
         super().events(since)  # its refusals
-        shown = [e for e in super().events() if not (isinstance(e, JobEnded) and e.job_id == _LOST)]
+        shown = [
+            e for e in super().events() if not (isinstance(e, JobEnded) and e.job_id == _UNTOUCHED)
+        ]
         return tuple(e.model_copy(update={"seq": i}) for i, e in enumerate(shown))[since:]
 
     def accounting(self, job_ids: Iterable[JobId] | None = None) -> tuple[JobAccounting, ...]:
         return tuple(
             r.model_validate({**dict(r), "state": JobState.RUNNING, "end": None})
-            if r.job_id == _LOST and r.state.ended
+            if r.job_id == _UNTOUCHED and r.state.ended
             else r
             for r in super().accounting(job_ids)
         )
@@ -938,7 +953,38 @@ class _AccountsAPhantomJob(FakeLab):
         return (*records, last.model_validate({**dict(last), "job_id": JobId(last.job_id + 1)}))
 
 
+class _IgnoresAPendingCancel(FakeLab):
+    """Leaves a job cancelled before it started to run, refusing only a second cancel."""
+
+    ignored: frozenset[JobId] = frozenset()
+
+    def cancel(self, job_id: JobId) -> None:
+        if job_id in self.ignored:
+            raise ValueError(f"job {job_id} has ended")
+        if any(q.job_id == job_id and q.state is JobState.PENDING for q in self.queue()):
+            self.ignored = self.ignored | {job_id}
+            return
+        super().cancel(job_id)
+
+
+class _ForgetsACancelledEnd(FakeLab):
+    """Drops the end of the first job cancelled once it started from its events, once a
+    later job is submitted."""
+
+    def events(self, since: int = 0) -> tuple[LabEvent, ...]:
+        super().events(since)  # its refusals
+        events = super().events()
+        cancelled = min(_cancelled_running(events), default=None)
+        later = any(isinstance(e, JobSubmitted) and e.job_id > (cancelled or 0) for e in events)
+        shown = [
+            e for e in events if not (later and isinstance(e, JobEnded) and e.job_id == cancelled)
+        ]
+        return tuple(e.model_copy(update={"seq": i}) for i, e in enumerate(shown))[since:]
+
+
 class _AccountsEverySubmissionAtZero(FakeLab):
+    """Accounts every job as submitted at time 0."""
+
     def accounting(self, job_ids: Iterable[JobId] | None = None) -> tuple[JobAccounting, ...]:
         return tuple(
             r.model_validate({**dict(r), "submit": VirtualTime(0)})
@@ -947,9 +993,13 @@ class _AccountsEverySubmissionAtZero(FakeLab):
 
 
 class _AccountsAJobUnderAnotherRun(FakeLab):
+    """Accounts job 3 under a run it does not have."""
+
     def accounting(self, job_ids: Iterable[JobId] | None = None) -> tuple[JobAccounting, ...]:
         return tuple(
-            r.model_validate({**dict(r), "run_id": RunId("run-99")}) if r.job_id == _LOST else r
+            r.model_validate({**dict(r), "run_id": RunId("run-99")})
+            if r.job_id == _UNTOUCHED
+            else r
             for r in super().accounting(job_ids)
         )
 
@@ -984,6 +1034,8 @@ class _AccountsAJobUnderAnotherRun(FakeLab):
         (_SnapshotsAtZero, "number its snapshots from 1 at the clock's time"),
         (_NumbersEverySnapshot1, "number its snapshots from 1 at the clock's time"),
         (_LosesAJob, "does not end every job once"),
+        (_IgnoresAPendingCancel, "a cancelled one cancelled"),
+        (_ForgetsACancelledEnd, "accounting ends a job that has not"),
         (_ListsCancelledRunningJobs, "free a cancelled running job's nodes"),
         (_ShowsACancelledJobElsewhere, "free a cancelled running job's nodes"),
         (_GivesCancelledNodesToAGhost, "free a cancelled running job's nodes"),
