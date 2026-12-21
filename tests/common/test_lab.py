@@ -935,10 +935,20 @@ class _StartsAnotherStagesPromotion(FakeLab):
         try:
             return super().promote(ref, stage, actor, reason, override=override)
         except ValueError as error:
-            running = self.promotion(1)
-            if "is running" not in str(error) or stage is running.stage:
+            if "is running" not in str(error):
+                raise
+            (running,) = (p for p in self._running() if p.ref == ref)
+            if stage is running.stage:
                 raise
             return running
+
+    def _running(self) -> list[Promotion]:
+        promotions: list[Promotion] = []
+        while True:
+            try:
+                promotions.append(self.promotion(len(promotions) + 1))
+            except ValueError:
+                return [p for p in promotions if p.state is PromotionState.RUNNING]
 
 
 class _EndsAPromotionLater(FakeLab):
