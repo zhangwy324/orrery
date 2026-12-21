@@ -691,3 +691,12 @@ def test_conformance_catches_a_lab_that_registers_or_promotes_wrongly(
 ) -> None:
     with pytest.raises(AssertionError, match=match):
         check_lab_api(_made(kind))
+
+
+def test_a_modeled_run_cannot_be_registered_for_want_of_a_model(tmp_path: Path) -> None:
+    lab = FakeLab(fixtures.multi_rack_cluster(), LabDir(tmp_path))
+    _submit(lab, fixtures.modeled_training_request())
+    lab.run_until(VirtualTime(2e8))
+    (ended,) = EventLog(events=lab.events()).ended()
+    with pytest.raises(ValueError, match="not a training run with a proxy"):
+        lab.register(fixtures.CHAT_MODEL, ended.run_id, "dev")
