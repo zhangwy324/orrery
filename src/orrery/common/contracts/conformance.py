@@ -409,6 +409,8 @@ def _refuses(
         call()
     except ValueError:
         pass
+    except RealJobFailed as error:
+        raise AssertionError(f"{who} fails {what} instead of refusing it") from error
     else:
         raise AssertionError(f"{who} takes {what}")
     if [read() for read in readings] != before:
@@ -808,6 +810,11 @@ def _check_failures[R: Runner](
         def files() -> list[Path]:
             return sorted(p.relative_to(lab.root) for p in lab.root.rglob("*"))
 
+        def failing(what: str, alive: Callable[[], bool], run_id: RunId) -> None:
+            fail(runner, run_id)
+            if not alive():
+                raise AssertionError(f"{what} is not alive before the call that fails")
+
         handle = _launched("a training job", lambda: runner.launch(job))
         handle.step(2)
         saved = handle.save()
@@ -816,7 +823,7 @@ def _check_failures[R: Runner](
         beside = _launched(
             "a job of another run ID beside a live one", lambda: runner.launch(other)
         )
-        fail(runner, job.run_id)
+        failing("a job about to fail", lambda: handle.alive, job.run_id)
         _refuses(
             "a step count of 0 from a job about to fail",
             lambda: handle.step(0),
@@ -828,19 +835,23 @@ def _check_failures[R: Runner](
             raise AssertionError("a failed job is alive or counts steps of the call that failed")
         _refuses("a step once failed", lambda: handle.step(1), files, who=who)
         _refuses("a save once failed", lambda: handle.save(), files, who=who)
-        handle.kill()
         _training_reports_ok(beside.step(1), 1, 1)
         beside.kill()
 
         resumed = _launched("a relaunch once failed", lambda: runner.relaunch(job, saved))
         if resumed.steps_done != saved.step or not resumed.alive:
             raise AssertionError("a job relaunched once failed does not resume at its checkpoint")
-        resumed.step(1)
-        fail(runner, job.run_id)
+        handle.kill()
+        if not resumed.alive:
+            raise AssertionError("killing a failed job kills its run's relaunched job")
+        _training_reports_ok(resumed.step(1), saved.step + 1, 1)
+        failing("a job about to fail", lambda: resumed.alive, job.run_id)
         _fails("a save of a job failing on its own", resumed.save)
         if resumed.alive or resumed.steps_done != saved.step + 1:
             raise AssertionError("a job whose save failed is alive or counts other steps")
         unsaved = CheckpointRef(run_id=job.run_id, step=saved.step + 1)
+        if unsaved.path(lab).exists():
+            raise AssertionError("a save that failed leaves its checkpoint folder")
         _refuses(
             "a relaunch from a save that failed",
             lambda: runner.relaunch(job, unsaved),
@@ -854,13 +865,23 @@ def _check_failures[R: Runner](
         )
         eval_handle = _launched("an eval", lambda: runner.launch(evaluation))
         eval_handle.step(1)
-        fail(runner, evaluation.run_id)
+        failing("an eval about to fail", lambda: eval_handle.alive, evaluation.run_id)
+        _refuses(
+            "an eval step count of 0 from an eval about to fail",
+            lambda: eval_handle.step(0),
+            lambda: (eval_handle.steps_done, eval_handle.alive, files()),
+            who=who,
+        )
         _fails("a step of an eval failing on its own", lambda: eval_handle.step(1))
         if eval_handle.alive or eval_handle.steps_done != 1:
             raise AssertionError("a failed eval is alive or counts batches of the call that failed")
         _refuses("an eval step once failed", lambda: eval_handle.step(1), files, who=who)
         _refuses("the result of an eval failed part way", eval_handle.result, files, who=who)
-        _launched("an eval again once failed", lambda: runner.launch(evaluation)).kill()
+        again = _launched("an eval again once failed", lambda: runner.launch(evaluation))
+        eval_handle.kill()
+        if not again.alive:
+            raise AssertionError("killing a failed eval kills its run's new eval")
+        again.kill()
 
         serving = ServingJob.model_validate(
             {**dict(fixtures.tiny_dense_serving_job()), "checkpoint": saved}
@@ -868,12 +889,25 @@ def _check_failures[R: Runner](
         engine = _launched("a serving job", lambda: runner.launch(serving))
         request = fixtures.serving_request()
         engine.submit_request(request)
-        fail(runner, serving.run_id)
+        too_long = ServingRequest.model_validate(
+            {**dict(request), "max_tokens": serving.max_model_len}
+        )
+        failing("an engine about to fail", lambda: engine.alive, serving.run_id)
+        _refuses(
+            "a request past max_model_len to an engine about to fail",
+            lambda: engine.submit_request(too_long),
+            lambda: (engine.alive, files()),
+            who=who,
+        )
         _fails("a request to an engine failing on its own", lambda: engine.submit_request(request))
         if engine.alive:
             raise AssertionError("a failed engine is alive")
         _refuses("a request once failed", lambda: engine.submit_request(request), files, who=who)
-        _launched("a serving job again once failed", lambda: runner.launch(serving)).kill()
+        restarted = _launched("a serving job again once failed", lambda: runner.launch(serving))
+        engine.kill()
+        if not restarted.alive:
+            raise AssertionError("killing a failed engine kills its run's new engine")
+        restarted.kill()
 
 
 def check_runner[R: Runner](
@@ -1004,7 +1038,10 @@ def check_runner[R: Runner](
         at_end.kill()
         _check_evals(runner, lab, end)
         _check_serving(runner, lab, end)
-    _check_failures(make_runner, fail)
+    try:
+        _check_failures(make_runner, fail)
+    except RealJobFailed as error:
+        raise AssertionError(f"a runner fails a call it should take or refuse: {error}") from error
 
 
 def _ratio(tokens: float, parameters: Value) -> float:

@@ -294,12 +294,15 @@ class RealJobFailed(Exception):
     Not a ``ValueError``: a refusal changes nothing, while this ends the job. A handle's
     working call raises it (training ``step`` and ``save``, eval ``step``, serving
     ``submit_request``), only for a call the contract takes; a kill never does (T47-D2).
-    The handle is then dead as if killed, and its runner has freed its run ID; the steps
-    done are as before the call, whose reports are lost, and a save that failed has left
-    no checkpoint it had not saved before (T47-D3).
+    Until that call raises, the handle is alive and holds its run ID, even if its worker
+    has already died; then it is dead as if killed, and its runner has freed the run ID.
+    The steps done are as before the call, whose reports are lost, and a save that failed
+    has left no checkpoint folder it had not saved before, so a checkpoint is written
+    whole or not at all (T47-D3).
     """
 
     def __init__(self, reason: JobFailure, detail: str) -> None:
+        reason = JobFailure(reason)  # a reason box 3 read from its worker, parsed once
         super().__init__(reason, detail)  # both in args, so it pickles across processes
         self.reason = reason
         self.detail = detail
@@ -481,10 +484,10 @@ class ServingHandle(Protocol):
     def submit_request(self, request: ServingRequest) -> RequestResult:
         """Serve ``request`` and return its result, blocking until it is done (T11-D11).
 
-        Refused once killed, and for a request whose prompt and ``max_tokens`` together pass
-        the job's ``max_model_len``, as vLLM's API refuses it. Requests served one after
-        another share the prefix cache: a prompt repeated is read from it in part. Raises
-        ``RealJobFailed`` if the engine fails on its own.
+        Refused once killed or failed, and for a request whose prompt and ``max_tokens``
+        together pass the job's ``max_model_len``, as vLLM's API refuses it. Requests served
+        one after another share the prefix cache: a prompt repeated is read from it in part.
+        Raises ``RealJobFailed`` if the engine fails on its own.
         """
         ...
 

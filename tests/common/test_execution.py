@@ -12,6 +12,7 @@ from orrery.common import (
     EvalJob,
     EvalResult,
     FakeRunner,
+    FakeTrainingHandle,
     FinishReason,
     FrozenMap,
     HfDatasetId,
@@ -250,8 +251,58 @@ def test_a_real_job_failure_is_no_refusal_and_keeps_its_reason_across_processes(
     error = RealJobFailed(JobFailure.OOM, "CUDA out of memory")
     assert not isinstance(error, ValueError)
     again = pickle.loads(pickle.dumps(error))
-    assert (again.reason, again.detail) == (JobFailure.OOM, "CUDA out of memory")
+    assert again.reason is JobFailure.OOM
+    assert again.detail == "CUDA out of memory"
     assert str(again) == "the job failed (oom): CUDA out of memory"
+
+
+def test_a_real_job_failure_parses_the_reason_box_3_read_from_its_worker() -> None:
+    assert RealJobFailed(JobFailure("oom"), "x").reason is JobFailure.OOM
+    assert RealJobFailed("crash", "x").reason is JobFailure.CRASH  # pyright: ignore[reportArgumentType]
+    with pytest.raises(ValueError, match="'hang' is not a valid JobFailure"):
+        RealJobFailed("hang", "x")  # pyright: ignore[reportArgumentType]
+
+
+def test_conformance_catches_a_runner_whose_jobs_never_fail() -> None:
+    with pytest.raises(AssertionError, match="does not fail a step of a job failing on its own"):
+        check_runner(FakeRunner, lambda runner, run_id: None)
+
+
+class _KeepsFailedRunIds(FakeRunner):
+    """A runner that never frees a failed job's run ID for a relaunch."""
+
+    def __init__(self, lab: LabDir) -> None:
+        super().__init__(lab)
+        self.failed: set[RunId] = set()
+
+    def fail(self, run_id: RunId, reason: JobFailure = JobFailure.CRASH) -> None:
+        super().fail(run_id, reason)
+        self.failed.add(run_id)
+
+    def relaunch(self, job: TrainingJob, checkpoint: CheckpointRef) -> FakeTrainingHandle:
+        if job.run_id in self.failed:
+            raise ValueError(f"the run {job.run_id} is already running")
+        return super().relaunch(job, checkpoint)
+
+
+def test_conformance_catches_a_runner_that_keeps_a_failed_jobs_run_id() -> None:
+    with pytest.raises(AssertionError, match="refuses a relaunch once failed"):
+        check_runner(_KeepsFailedRunIds, _KeepsFailedRunIds.fail)
+
+
+def test_conformance_catches_a_runner_failing_a_call_it_should_refuse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    step = FakeTrainingHandle.step
+
+    def failing_on_zero(self: FakeTrainingHandle, n: int) -> tuple[StepReport, ...]:
+        if n == 0:
+            raise RealJobFailed(JobFailure.CRASH, "a step count of 0")
+        return step(self, n)
+
+    monkeypatch.setattr(FakeTrainingHandle, "step", failing_on_zero)
+    with pytest.raises(AssertionError, match="fails 0 steps instead of refusing it"):
+        check_runner(FakeRunner, FakeRunner.fail)
 
 
 def test_a_fake_job_fails_for_the_reason_given_and_frees_its_run_id(tmp_path: Path) -> None:
