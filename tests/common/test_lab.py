@@ -9,11 +9,14 @@ from orrery.common import (
     Bound,
     CheckpointRef,
     ClusterSpec,
+    Component,
     ConfirmedJob,
     DatasetSource,
     EventLog,
+    FailureCause,
     FakeLab,
     FakeRunner,
+    FakeTrainingHandle,
     FrozenMap,
     Infeasible,
     InMemoryRegistry,
@@ -23,8 +26,10 @@ from orrery.common import (
     JobCheckpointed,
     JobEnded,
     JobFailed,
+    JobFailure,
     JobId,
     JobRequest,
+    JobRestarted,
     JobState,
     LabAPI,
     LabDir,
@@ -37,6 +42,7 @@ from orrery.common import (
     NodeStatus,
     Provenance,
     QueuedJob,
+    RealJobFailed,
     ResolvedJob,
     ResultDir,
     RunId,
@@ -526,6 +532,54 @@ class _IgnoresThePast(FakeLab):
             super().run_until(t)
 
 
+class _LetsOwnFailuresOut(FakeLab):
+    """Raises a job's own failure out of ``run_until`` instead of recording it."""
+
+    def run_until(self, t: VirtualTime) -> None:
+        before = len(self.events())
+        super().run_until(t)
+        for event in self.events(before):
+            if isinstance(event, JobFailed) and isinstance(event.cause, JobFailure):
+                raise RealJobFailed(event.cause, "let out")
+
+
+class _BlamesANode(FakeLab):
+    """Records a job's own failure as a node's accelerator failing."""
+
+    def events(self, since: int = 0) -> tuple[LabEvent, ...]:
+        return tuple(
+            e.model_validate(
+                {
+                    **dict(e),
+                    "cause": FailureCause.MTBF,
+                    "component": Component.ACCELERATOR,
+                    "node": 0,
+                }
+            )
+            if isinstance(e, JobFailed) and isinstance(e.cause, JobFailure)
+            else e
+            for e in super().events(since)
+        )
+
+
+class _EndsFailedRunsCancelled(FakeLab):
+    def events(self, since: int = 0) -> tuple[LabEvent, ...]:
+        return tuple(
+            e.model_validate({**dict(e), "state": JobState.CANCELLED})
+            if isinstance(e, JobEnded) and e.state is JobState.FAILED
+            else e
+            for e in super().events(since)
+        )
+
+
+class _UncountsFailedRuns(FakeLab):
+    def accounting(self, job_ids: Iterable[JobId] | None = None) -> tuple[JobAccounting, ...]:
+        return tuple(
+            r.model_validate({**dict(r), "failures": 0}) if r.state is JobState.FAILED else r
+            for r in super().accounting(job_ids)
+        )
+
+
 class _EndsFailedJobs(FakeLab):
     """Ends a job whose node failed instead of restarting it."""
 
@@ -547,6 +601,10 @@ class _EndsFailedJobs(FakeLab):
         (_ChargesNothing, "charges it no accelerator time"),
         (_KeepsCancelledNodes, "free a cancelled running job's nodes"),
         (_EndsFailedJobs, "does not restart a job whose node failed"),
+        (_LetsOwnFailuresOut, "lets a job's own failure out"),
+        (_BlamesANode, "own failure as its reason, naming no node"),
+        (_EndsFailedRunsCancelled, "neither restarts a job failing on its own nor ends it FAILED"),
+        (_UncountsFailedRuns, "miscounts its failures"),
     ],
 )
 def test_conformance_catches_a_lab_that_breaks_the_contract(
@@ -861,3 +919,165 @@ def test_a_promotion_to_its_own_stage_is_refused_before_any_gate_runs(tmp_path: 
     # No gate took a run ID: the next run gets the one after the trained run's.
     _submit(lab, fixtures.host_budget_training_request())
     assert lab.queue()[0].run_id == "run-2"
+
+
+# A Real job failing on its own (T63-D1, T63-D2).
+
+
+def _failing_lab(tmp_path: Path, retries: int = 0) -> tuple[FakeLab, FakeRunner]:
+    runner = FakeRunner(LabDir(tmp_path))
+    lab = FakeLab(
+        fixtures.multi_rack_cluster(),
+        LabDir(tmp_path),
+        runner=runner,
+        tracker=InMemoryTracker(),
+        script=LabScript(real_failure_retries=retries),
+    )
+    return lab, runner
+
+
+def _failure(lab: FakeLab) -> JobFailed:
+    (failed,) = (e for e in lab.events() if isinstance(e, JobFailed))
+    return failed
+
+
+def test_a_run_failing_on_its_own_ends_failed_and_registers_at_its_checkpoint(
+    tmp_path: Path,
+) -> None:
+    lab, runner = _failing_lab(tmp_path)
+    job = _submit(lab, fixtures.proxied_training_request())
+    lab.run_until(VirtualTime(_WORK * 0.35))  # past the first quarterly checkpoint
+    (queued,) = lab.queue()
+    runner.fail(queued.run_id, JobFailure.OOM)
+    lab.run_until(VirtualTime(_WORK * 0.45))  # its next steps fail
+    failed = _failure(lab)
+    assert (failed.cause, failed.component, failed.node) == (JobFailure.OOM, None, None)
+    assert failed.t == VirtualTime(_WORK * 0.45)
+    assert failed.lost_work.magnitude == pytest.approx(_WORK * 0.2 * 128 / 3600)
+    assert _kinds(EventLog(events=lab.events()).of_job(job))[-2:] == ["job_failed", "job_ended"]
+    (ended,) = EventLog(events=lab.events()).ended()
+    (saved,) = _saved(lab)
+    assert (ended.state, ended.checkpoint) == (JobState.FAILED, saved)
+    assert [r.source for r in ended.data] == [_proxy_dataset()]
+    (record,) = lab.accounting()
+    assert (record.state, record.failures, record.restarts) == (JobState.FAILED, 1, 0)
+    assert record.end == failed.t
+    assert lab.queue() == () and {n.state for n in lab.nodes()} == {NodeState.IDLE}
+    version = lab.register(fixtures.CHAT_MODEL, ended.run_id, "dev")
+    assert (version.checkpoint, version.lineage.data) == (saved, ended.data)
+
+
+def test_a_run_failing_on_its_own_restarts_from_its_checkpoint_within_its_retries(
+    tmp_path: Path,
+) -> None:
+    lab, runner = _failing_lab(tmp_path, retries=1)
+    job = _submit(lab, fixtures.proxied_training_request())
+    lab.run_until(VirtualTime(_WORK * 0.35))
+    runner.fail(lab.queue()[0].run_id)  # a crash
+    lab.run_until(VirtualTime(_WORK * 0.45))
+    failed = _failure(lab)
+    assert (failed.cause, failed.component, failed.node) == (JobFailure.CRASH, None, None)
+    restarted = [e for e in lab.events() if isinstance(e, JobRestarted)]
+    assert [(e.t, e.checkpoint) for e in restarted] == [(failed.t, _saved(lab)[0])]
+    lab.run_until(VirtualTime(_WORK * 3))
+    (ended,) = EventLog(events=lab.events()).ended()
+    assert ended.state is JobState.COMPLETED
+    (record,) = lab.accounting([job])
+    assert (record.state, record.failures, record.restarts) == (JobState.COMPLETED, 1, 1)
+    assert record.elapsed == pytest.approx(_WORK * 1.2)  # the 0.25 to 0.45 stretch again
+
+
+def test_a_run_failing_on_its_own_past_its_retries_ends_failed(tmp_path: Path) -> None:
+    lab, runner = _failing_lab(tmp_path, retries=1)
+    _submit(lab, fixtures.proxied_training_request())
+    for t in (0.35, 0.45, 0.55):  # fail, restart from 0.25, then fail again
+        lab.run_until(VirtualTime(_WORK * t))
+        if lab.queue():
+            runner.fail(lab.queue()[0].run_id)
+    (record,) = lab.accounting()
+    assert (record.state, record.failures, record.restarts) == (JobState.FAILED, 2, 1)
+    assert _kinds(lab.events())[-3:] == ["job_restarted", "job_failed", "job_ended"]
+
+
+def test_a_node_failure_restarts_a_job_whatever_its_retries(tmp_path: Path) -> None:
+    lab, _ = _failing_lab(tmp_path, retries=0)
+    _submit(lab, fixtures.proxied_training_request())
+    lab.run_until(VirtualTime(_WORK * 0.35))
+    lab.inject_failure(0)
+    lab.run_until(VirtualTime(_WORK * 0.35 + 3600))  # repaired, restarted
+    (record,) = lab.accounting()
+    assert (record.state, record.failures, record.restarts) == (JobState.RUNNING, 1, 1)
+
+
+def _failing_save(monkeypatch: pytest.MonkeyPatch, runner: FakeRunner, at: int) -> None:
+    """Make the ``at``-th save of a training handle (from 1) fail on its own."""
+    original = FakeTrainingHandle.save
+    saves = 0
+
+    def save(handle: FakeTrainingHandle) -> CheckpointRef:
+        nonlocal saves
+        saves += 1
+        if saves == at:
+            runner.fail(handle.job.run_id, JobFailure.OOM)
+        return original(handle)
+
+    monkeypatch.setattr(FakeTrainingHandle, "save", save)
+
+
+def test_a_failed_checkpoint_save_saves_nothing_and_restarts_from_the_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lab, runner = _failing_lab(tmp_path, retries=1)
+    _failing_save(monkeypatch, runner, at=1)
+    job = _submit(lab, fixtures.proxied_training_request())
+    lab.run_until(VirtualTime(_WORK * 3))
+    story = _kinds(EventLog(events=lab.events()).of_job(job))
+    assert story[:4] == ["job_submitted", "job_started", "job_failed", "job_restarted"]
+    assert story.count("job_checkpointed") == 3  # each quarter, after the restart
+    failed = _failure(lab)
+    assert failed.t == VirtualTime(_WORK * 0.25)
+    assert failed.lost_work.magnitude == pytest.approx(_WORK * 0.25 * 128 / 3600)
+    restarted = next(e for e in lab.events() if isinstance(e, JobRestarted))
+    assert restarted.checkpoint is None
+    (record,) = lab.accounting()
+    assert (record.state, record.elapsed) == (JobState.COMPLETED, pytest.approx(_WORK * 1.25))
+
+
+def test_a_failed_final_save_ends_the_run_failed_at_its_last_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lab, runner = _failing_lab(tmp_path)
+    _failing_save(monkeypatch, runner, at=4)  # three quarterly saves, then the end's
+    _submit(lab, fixtures.proxied_training_request())
+    lab.run_until(VirtualTime(_WORK * 3))
+    (ended,) = EventLog(events=lab.events()).ended()
+    *_, last = _saved(lab)
+    assert (ended.state, ended.checkpoint, ended.t) == (JobState.FAILED, last, _WORK)
+    assert _failure(lab).lost_work.magnitude == pytest.approx(_WORK * 0.25 * 128 / 3600)
+
+
+@pytest.mark.parametrize(
+    ("retries", "state", "elapsed"),
+    [(0, JobState.FAILED, 150.0), (1, JobState.COMPLETED, 150.0 + 240.0)],
+)
+def test_an_eval_failing_on_its_own_is_launched_again_or_ends_failed(
+    tmp_path: Path, retries: int, state: JobState, elapsed: float
+) -> None:
+    _trained_checkpoint(LabDir(tmp_path))
+    lab, runner = _failing_lab(tmp_path, retries)
+    _submit(lab, fixtures.eval_request())
+    lab.run_until(VirtualTime(90))  # one of its four 60 s batches done
+    runner.fail(lab.queue()[0].run_id)
+    lab.run_until(VirtualTime(150))  # its second batch fails
+    failed = _failure(lab)
+    assert failed.lost_work.magnitude == pytest.approx(150 / 3600)  # from its start
+    lab.run_until(VirtualTime(1e4))
+    (ended,) = EventLog(events=lab.events()).ended()
+    (record,) = lab.accounting()
+    assert (ended.state, record.elapsed, record.failures) == (state, elapsed, 1)
+    assert (ended.eval_result is not None) == (state is JobState.COMPLETED)
+
+
+def test_a_script_with_negative_retries_is_refused() -> None:
+    with pytest.raises(ValidationError, match="greater than or equal to 0"):
+        LabScript(real_failure_retries=-1)

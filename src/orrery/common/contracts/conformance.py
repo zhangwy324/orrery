@@ -1492,7 +1492,7 @@ def check_lab_api(
             _check_real_failure(lab, fail, who)
         except RealJobFailed as error:
             raise AssertionError(
-                f"{who} lets a real job's failure out of a call: {error}"
+                f"{who} lets a job's own failure out of a call: {error}"
             ) from error
 
 
