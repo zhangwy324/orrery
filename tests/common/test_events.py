@@ -5,18 +5,22 @@ from pydantic import ValidationError
 
 from orrery.common import (
     CheckpointRef,
+    Component,
     ConfigError,
     Derivation,
     EventLog,
+    FailureCause,
     JobAccounting,
     JobEnded,
     JobFailed,
+    JobFailure,
     JobId,
     JobState,
     JobSubmitted,
     LabDir,
     LabEvent,
     NodeDrained,
+    NodeFailed,
     Provenance,
     ResultDir,
     RunId,
@@ -204,6 +208,56 @@ def test_a_failures_lost_work_is_accelerator_time(lost: Value) -> None:
     assert isinstance(failed, JobFailed)
     with pytest.raises(ValidationError, match="lost work"):
         JobFailed.model_validate({**dict(failed), "lost_work": lost})
+
+
+def _failed_on_its_own(reason: JobFailure, **fields: object) -> LabEvent:
+    return _with(_events()[4], **{"cause": reason, "component": None, "node": None, **fields})
+
+
+@pytest.mark.parametrize("reason", list(JobFailure))
+def test_a_real_job_failing_on_its_own_is_recorded_with_its_reason(
+    tmp_path: Path, reason: JobFailure
+) -> None:
+    events = _events()
+    failed = _failed_on_its_own(reason)
+    check_round_trip(failed)
+    gave_up = _with(events[8], t=VirtualTime(6000), state=JobState.FAILED)
+    log = _log(_renumbered([events[0], events[1], failed, gave_up]))
+    result = ResultDir(tmp_path)
+    result.write_events(log)
+    assert f'"cause":"{reason.value}"'.encode() in result.events.read_bytes()
+    back = result.read_events()
+    assert back == log
+    (read_failed,) = [e for e in back.events if isinstance(e, JobFailed)]
+    assert read_failed.cause is reason
+    assert (read_failed.component, read_failed.node) == (None, None)
+    assert back.ended()[0].state is JobState.FAILED
+
+
+@pytest.mark.parametrize("named", [{"component": Component.ACCELERATOR}, {"node": 0}])
+@pytest.mark.parametrize("reason", list(JobFailure))
+def test_a_real_job_failing_on_its_own_names_no_component_or_node(
+    reason: JobFailure, named: dict[str, object]
+) -> None:
+    with pytest.raises(ValidationError, match=f"on its own \\({reason}\\) names no component"):
+        _failed_on_its_own(reason, **named)
+
+
+@pytest.mark.parametrize("cause", list(FailureCause))
+def test_a_fleet_failure_may_name_its_component_and_node(cause: FailureCause) -> None:
+    failed = _with(_events()[4], cause=cause)
+    assert isinstance(failed, JobFailed)
+    assert (failed.cause, failed.component, failed.node) == (cause, Component.ACCELERATOR, 0)
+
+
+@pytest.mark.parametrize("reason", list(JobFailure))
+def test_a_node_does_not_fail_with_a_real_jobs_reason(reason: JobFailure) -> None:
+    node_failed = _events()[3]
+    with pytest.raises(ValidationError, match="cause"):
+        _with(node_failed, cause=reason)
+    raw = node_failed.model_dump_json().replace('"cause":"mtbf"', f'"cause":"{reason.value}"')
+    with pytest.raises(ValidationError, match="cause"):
+        NodeFailed.model_validate_json(raw)
 
 
 def test_an_event_of_an_unknown_kind_is_refused() -> None:
