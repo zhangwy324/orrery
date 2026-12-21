@@ -12,6 +12,7 @@ from orrery.common import (
     Component,
     ConfirmedJob,
     DatasetSource,
+    Derivation,
     EventLog,
     FailureCause,
     FakeLab,
@@ -32,6 +33,7 @@ from orrery.common import (
     JobRestarted,
     JobStarted,
     JobState,
+    JobSubmitted,
     LabAPI,
     LabDir,
     LabEvent,
@@ -39,6 +41,7 @@ from orrery.common import (
     ModelName,
     ModelVersion,
     ModelVersionRef,
+    NodeFailed,
     NodeState,
     NodeStatus,
     Promotion,
@@ -49,10 +52,13 @@ from orrery.common import (
     ResolvedJob,
     ResultDir,
     RunId,
+    Runner,
     RunRecord,
     ScriptedFailure,
     ScriptedGate,
+    SnapshotRef,
     Stage,
+    Tracker,
     TrainingJob,
     Unit,
     Value,
@@ -737,6 +743,217 @@ class _EndsFailedJobs(FakeLab):
             self.cancel(job_id)
 
 
+# Labs that break one part of a guard, and nothing else the check looks at: each case fails
+# with DID NOT RAISE if that part of its guard is deleted (T66-D3).
+
+
+class _StartsTheClockLate(FakeLab):
+    """A new lab whose clock reads 1 s, everything after it consistent."""
+
+    def __init__(
+        self,
+        cluster: ClusterSpec,
+        lab: LabDir,
+        *,
+        runner: Runner | None = None,
+        tracker: Tracker | None = None,
+        script: LabScript | None = None,
+    ) -> None:
+        super().__init__(cluster, lab, runner=runner, tracker=tracker, script=script)
+        self._now = VirtualTime(1)
+
+
+class _ListsAnEventBeforeAnyJob(FakeLab):
+    """Lists a submission before any job is submitted."""
+
+    def events(self, since: int = 0) -> tuple[LabEvent, ...]:
+        events = super().events(since)
+        if self._jobs:
+            return events
+        return (JobSubmitted(seq=0, t=VirtualTime(0), job_id=JobId(1), run_id=RunId("run-1")),)[
+            since:
+        ]
+
+
+class _QueuesAJobBeforeAnyIsSubmitted(FakeLab):
+    def queue(self) -> tuple[QueuedJob, ...]:
+        if self._jobs:
+            return super().queue()
+        return (
+            QueuedJob(
+                job_id=JobId(1),
+                run_id=RunId("run-1"),
+                kind="training",
+                state=JobState.PENDING,
+                submit=VirtualTime(0),
+            ),
+        )
+
+
+class _AccountsAJobBeforeAnyIsSubmitted(FakeLab):
+    def accounting(self, job_ids: Iterable[JobId] | None = None) -> tuple[JobAccounting, ...]:
+        if self._jobs or job_ids is not None:
+            return super().accounting(job_ids)
+        return (
+            JobAccounting(
+                job_id=JobId(1),
+                run_id=RunId("run-1"),
+                state=JobState.PENDING,
+                submit=VirtualTime(0),
+                accelerator_time=Value(
+                    magnitude=0.0,
+                    unit=Unit.GPU_H,
+                    provenance=Provenance.MODELED,
+                    derivation=Derivation(formula="none ran", source="a test"),
+                ),
+            ),
+        )
+
+
+class _RecordsAnInjectedFailureLate(FakeLab):
+    """Holds back the ``late`` events an injected failure records until the clock moves."""
+
+    late: type[LabEvent]
+    held: frozenset[int] = frozenset()
+
+    def inject_failure(self, node: int) -> None:
+        before = len(super().events())
+        super().inject_failure(node)
+        events = super().events()
+        self.held = frozenset(
+            i for i in range(before, len(events)) if isinstance(events[i], self.late)
+        )
+
+    def run_until(self, t: VirtualTime) -> None:
+        super().run_until(t)
+        self.held = frozenset()
+
+    def events(self, since: int = 0) -> tuple[LabEvent, ...]:
+        super().events(since)  # its refusals
+        shown = [e for i, e in enumerate(super().events()) if i not in self.held]
+        return tuple(e.model_copy(update={"seq": i}) for i, e in enumerate(shown))[since:]
+
+
+class _FailsANodeLate(_RecordsAnInjectedFailureLate):
+    late = NodeFailed
+
+
+class _FailsANodesJobLate(_RecordsAnInjectedFailureLate):
+    late = JobFailed
+
+
+class _SnapshotsAtZero(FakeLab):
+    def snapshot(self) -> SnapshotRef:
+        return super().snapshot().model_copy(update={"t": VirtualTime(0)})
+
+
+class _NumbersEverySnapshot1(FakeLab):
+    def snapshot(self) -> SnapshotRef:
+        return super().snapshot().model_copy(update={"id": 1})
+
+
+_LOST = JobId(3)
+"""The job ``_LosesAJob`` loses: one the check submits first, never cancels nor fails."""
+
+
+class _LosesAJob(FakeLab):
+    """Never ends job 3, nor lists it: its events and accounting have it still running."""
+
+    def events(self, since: int = 0) -> tuple[LabEvent, ...]:
+        super().events(since)  # its refusals
+        shown = [e for e in super().events() if not (isinstance(e, JobEnded) and e.job_id == _LOST)]
+        return tuple(e.model_copy(update={"seq": i}) for i, e in enumerate(shown))[since:]
+
+    def accounting(self, job_ids: Iterable[JobId] | None = None) -> tuple[JobAccounting, ...]:
+        return tuple(
+            r.model_validate({**dict(r), "state": JobState.RUNNING, "end": None})
+            if r.job_id == _LOST and r.state.ended
+            else r
+            for r in super().accounting(job_ids)
+        )
+
+
+def _cancelled_running(events: Iterable[LabEvent]) -> dict[JobId, tuple[int, ...]]:
+    """Each job cancelled once it started, with the nodes it started on."""
+    events = tuple(events)
+    cancelled = {
+        e.job_id for e in events if isinstance(e, JobEnded) and e.state is JobState.CANCELLED
+    }
+    return {
+        e.job_id: e.placement.nodes
+        for e in events
+        if isinstance(e, JobStarted) and e.job_id in cancelled
+    }
+
+
+class _ListsCancelledRunningJobs(FakeLab):
+    """Still lists a job cancelled once it started as pending, its nodes freed."""
+
+    def queue(self) -> tuple[QueuedJob, ...]:
+        return super().queue() + tuple(
+            QueuedJob(
+                job_id=r.job_id,
+                run_id=r.run_id,
+                kind="training",
+                state=JobState.PENDING,
+                submit=r.submit,
+            )
+            for r in super().accounting(_cancelled_running(self.events()))
+        )
+
+
+class _ShowsACancelledJobElsewhere(FakeLab):
+    """Shows a job cancelled once it started on an idle node it did not run on."""
+
+    def nodes(self) -> tuple[NodeStatus, ...]:
+        nodes = list(super().nodes())
+        for job_id, held in _cancelled_running(self.events()).items():
+            free = [n.node for n in nodes if n.state is NodeState.IDLE and n.node not in held]
+            if free:
+                nodes[free[0]] = NodeStatus(node=free[0], state=NodeState.ALLOCATED, job_id=job_id)
+        return tuple(nodes)
+
+
+class _GivesCancelledNodesToAGhost(FakeLab):
+    """Shows the nodes of a job cancelled once it started allocated to a job it never had."""
+
+    def nodes(self) -> tuple[NodeStatus, ...]:
+        held = {n for nodes in _cancelled_running(self.events()).values() for n in nodes}
+        return tuple(
+            NodeStatus(node=n.node, state=NodeState.ALLOCATED, job_id=JobId(99))
+            if n.node in held and n.state is NodeState.IDLE
+            else n
+            for n in super().nodes()
+        )
+
+
+class _AccountsAPhantomJob(FakeLab):
+    """Lists, in all its accounting, a job one past its last, with no events."""
+
+    def accounting(self, job_ids: Iterable[JobId] | None = None) -> tuple[JobAccounting, ...]:
+        records = super().accounting(job_ids)
+        if job_ids is not None or not records:
+            return records
+        last = records[-1]
+        return (*records, last.model_validate({**dict(last), "job_id": JobId(last.job_id + 1)}))
+
+
+class _AccountsEverySubmissionAtZero(FakeLab):
+    def accounting(self, job_ids: Iterable[JobId] | None = None) -> tuple[JobAccounting, ...]:
+        return tuple(
+            r.model_validate({**dict(r), "submit": VirtualTime(0)})
+            for r in super().accounting(job_ids)
+        )
+
+
+class _AccountsAJobUnderAnotherRun(FakeLab):
+    def accounting(self, job_ids: Iterable[JobId] | None = None) -> tuple[JobAccounting, ...]:
+        return tuple(
+            r.model_validate({**dict(r), "run_id": RunId("run-99")}) if r.job_id == _LOST else r
+            for r in super().accounting(job_ids)
+        )
+
+
 @pytest.mark.parametrize(
     ("kind", "match"),
     [
@@ -758,6 +975,21 @@ class _EndsFailedJobs(FakeLab):
         (_UncountsFailedRuns, "miscounts its failures"),
         (_RefusesFailedRuns, "refuses to register a failed run"),
         (_RegistersAFailedRunWithoutData, "does not register a failed run at its checkpoint"),
+        (_StartsTheClockLate, "a new lab has a history"),
+        (_ListsAnEventBeforeAnyJob, "a new lab has a history"),
+        (_QueuesAJobBeforeAnyIsSubmitted, "a new lab has a history"),
+        (_AccountsAJobBeforeAnyIsSubmitted, "a new lab has a history"),
+        (_FailsANodeLate, "does not fail a running job's node and its job"),
+        (_FailsANodesJobLate, "does not fail a running job's node and its job"),
+        (_SnapshotsAtZero, "number its snapshots from 1 at the clock's time"),
+        (_NumbersEverySnapshot1, "number its snapshots from 1 at the clock's time"),
+        (_LosesAJob, "does not end every job once"),
+        (_ListsCancelledRunningJobs, "free a cancelled running job's nodes"),
+        (_ShowsACancelledJobElsewhere, "free a cancelled running job's nodes"),
+        (_GivesCancelledNodesToAGhost, "free a cancelled running job's nodes"),
+        (_AccountsAPhantomJob, "accounting does not match its submission"),
+        (_AccountsEverySubmissionAtZero, "accounting does not match its submission"),
+        (_AccountsAJobUnderAnotherRun, "accounting does not match its submission"),
     ],
 )
 def test_conformance_catches_a_lab_that_breaks_the_contract(
@@ -1307,9 +1539,47 @@ class _RegistersOnlyCompletedRuns(FakeLab):
         return super().register(name, run_id, actor, checkpoint=checkpoint, parent=parent)
 
 
+class _InventsAParent(FakeLab):
+    """Gives a version registered without a parent one."""
+
+    def register(
+        self,
+        name: ModelName,
+        run_id: RunId,
+        actor: str,
+        *,
+        checkpoint: CheckpointRef | None = None,
+        parent: ModelVersionRef | None = None,
+    ) -> ModelVersion:
+        version = super().register(name, run_id, actor, checkpoint=checkpoint, parent=parent)
+        if parent is not None:
+            return version
+        invented = ModelVersionRef(name=ModelName("base-model"), version=1)
+        lineage = version.lineage.model_validate({**dict(version.lineage), "parent": invented})
+        return version.model_validate({**dict(version), "lineage": lineage})
+
+
+class _RegistersAsTheLab(FakeLab):
+    """Records every version as registered by the lab, not by its actor."""
+
+    def register(
+        self,
+        name: ModelName,
+        run_id: RunId,
+        actor: str,
+        *,
+        checkpoint: CheckpointRef | None = None,
+        parent: ModelVersionRef | None = None,
+    ) -> ModelVersion:
+        version = super().register(name, run_id, actor, checkpoint=checkpoint, parent=parent)
+        return version.model_validate({**dict(version), "registered_by": "lab"})
+
+
 @pytest.mark.parametrize(
     ("kind", "match"),
     [
+        (_InventsAParent, "does not register a version as asked"),
+        (_RegistersAsTheLab, "does not register a version as asked"),
         (_DropsTheParent, "register a version with its parent"),
         (_DropsAStoppedRunsData, "without the data it read"),
         (_RegistersOnlyCompletedRuns, "refuses to register a stopped run"),
