@@ -1,4 +1,5 @@
 from collections.abc import Callable, Mapping
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -53,12 +54,13 @@ def test_a_key_may_be_logged_at_its_latest_time_at_a_later_step() -> None:
     assert [(e.step, e.t) for e in run.history("train/loss")] == [(100, 4000.0), (101, 4000.0)]
 
 
-def test_a_tracked_run_keeps_its_record_as_it_was_at_init() -> None:
+def test_a_tracked_run_keeps_its_record_and_the_record_cannot_be_changed() -> None:
     record = fixtures.tiny_dense_run_record()
     run = InMemoryTracker().init(record, "p")
-    assert isinstance(record.config, dict)
-    record.config["tokens"] = 1
-    assert run.record == fixtures.tiny_dense_run_record()
+    config: Any = record.config
+    with pytest.raises(TypeError):
+        config["tokens"] = 1
+    assert run.record is record
 
 
 def test_a_tracked_run_built_directly_still_parses_its_project() -> None:

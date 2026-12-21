@@ -10,7 +10,7 @@ at its next working call, as an OOM or a crash would (T47-D4). It passes
 ``check_runner``.
 """
 
-from typing import ClassVar, overload
+from typing import overload
 
 from orrery.common.contracts.execution import (
     CheckpointRef,
@@ -48,8 +48,6 @@ _STATE_FILE = "fake-state.json"
 
 class _FakeState(Contract):
     """What a fake checkpoint holds: itself, and the job that saved it."""
-
-    __hash__: ClassVar[None]  # for pyright: the job holds a JSON payload (T21-D3)
 
     checkpoint: CheckpointRef
     job: TrainingJob

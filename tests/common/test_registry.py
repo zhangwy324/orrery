@@ -248,13 +248,6 @@ def test_a_versions_lineage_holds_its_run_record_whole() -> None:
 # Registries that break one rule, to show conformance catches it.
 
 
-class _NoCopies(InMemoryRegistry):
-    """Gives back the version it keeps, so a caller can change it."""
-
-    def get(self, ref: ModelVersionRef) -> ModelVersion:
-        return self._versions[ref.name][ref.version - 1]
-
-
 class _NamesInRegistrationOrder(InMemoryRegistry):
     def names(self) -> tuple[ModelName, ...]:
         return tuple(ModelName(n) for n in self._versions)
@@ -381,7 +374,6 @@ class _GetsAVersionWithoutItsStageChanges(InMemoryRegistry):
 @pytest.mark.parametrize(
     ("make_registry", "match"),
     [
-        (_NoCopies, "changed through a version it gave back"),
         (_NamesInRegistrationOrder, "names, sorted"),
         (_TrustsParents, "takes an unregistered parent"),
         (_ReturnsTheVersionBeforeTheMove, "stage change whole"),

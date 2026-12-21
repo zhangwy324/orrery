@@ -1,6 +1,6 @@
 """A preset: a model, how long to train it, the cluster and the plan, each with its source."""
 
-from typing import ClassVar, Self
+from typing import Self
 
 from pydantic import model_validator
 
@@ -23,8 +23,6 @@ class Preset(Contract):
     Whether it really fits (TP within a node, layers per stage, memory) is the performance
     model's call.
     """
-
-    __hash__: ClassVar[None]  # for pyright: its model may be unhashable (T21-D3)
 
     name: NonBlank
     model: ModelSpec

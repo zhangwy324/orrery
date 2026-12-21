@@ -2,6 +2,7 @@
 
 from orrery.common.core.config import ConfigError, load_config
 from orrery.common.core.contract import Contract, NonBlank, escape_json_line_breaks
+from orrery.common.core.frozenjson import FrozenJson, freeze_json, thaw_json
 from orrery.common.core.frozenmap import FrozenMap
 from orrery.common.core.ids import IdMinter, IdsIssued, JobId, RunId
 from orrery.common.core.labdir import LabDir, RunDir
@@ -16,6 +17,7 @@ __all__ = [
     "Contract",
     "Derivation",
     "Dimension",
+    "FrozenJson",
     "FrozenMap",
     "IdMinter",
     "IdsIssued",
@@ -32,5 +34,7 @@ __all__ = [
     "VirtualTime",
     "convert",
     "escape_json_line_breaks",
+    "freeze_json",
     "load_config",
+    "thaw_json",
 ]

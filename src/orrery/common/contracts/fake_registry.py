@@ -15,11 +15,6 @@ from orrery.common.contracts.registry import (
 from orrery.common.core import VirtualTime
 
 
-def _copy(version: ModelVersion) -> ModelVersion:
-    # A run record's config is a JSON payload a caller could change in place.
-    return ModelVersion.model_validate_json(version.model_dump_json())
-
-
 class InMemoryRegistry:
     """A ``ModelRegistry`` that keeps every version in memory. It passes ``check_registry``."""
 
@@ -52,18 +47,17 @@ class InMemoryRegistry:
             )
         except ValidationError as error:
             raise ValueError(f"not a model version: {error}") from error
-        version = _copy(version)
         self._versions.setdefault(name, []).append(version)
-        return _copy(version)
+        return version
 
     def get(self, ref: ModelVersionRef) -> ModelVersion:
         version = self._find(ref)
         if version is None:
             raise KeyError(f"{ref} is not registered")
-        return _copy(version)
+        return version
 
     def versions(self, name: ModelName) -> tuple[ModelVersion, ...]:
-        return tuple(_copy(v) for v in self._versions.get(name, []))
+        return tuple(self._versions.get(name, []))
 
     def names(self) -> tuple[ModelName, ...]:
         return tuple(sorted(ModelName(name) for name in self._versions))
@@ -97,4 +91,4 @@ class InMemoryRegistry:
         except ValidationError as error:
             raise ValueError(f"not a stage change: {error}") from error
         self._versions[ref.name][ref.version - 1] = moved
-        return _copy(moved)
+        return moved

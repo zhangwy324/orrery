@@ -14,6 +14,7 @@ from orrery.common import (
     Value,
     check_round_trip,
     fixtures,
+    freeze_json,
 )
 
 
@@ -96,7 +97,7 @@ def test_a_sequence_longer_than_the_models_context_is_refused() -> None:
 def _factory(knobs: tuple[ScalingKnob, ...]) -> FactoryModel:
     return FactoryModel(
         factory="my_models.dense:build",  # pyright: ignore[reportArgumentType]
-        config={"width": 1024, "context": 2048},
+        config=freeze_json({"width": 1024, "context": 2048}),
         scaling_knobs=knobs,
     )
 
@@ -123,5 +124,5 @@ def test_a_model_stating_no_maximum_context_takes_any_sequence() -> None:
         {"max_position_embeddings": 8192.0},
     )
     for config in configs:
-        model = HuggingFaceModel(config=config)
+        model = HuggingFaceModel(config=freeze_json(config))
         assert _preset(model=model, plan=plan).plan.seq_length == 1 << 20

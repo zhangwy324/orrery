@@ -9,6 +9,7 @@ from orrery.common import (
     FactoryModel,
     FactoryRef,
     FakePerformanceModel,
+    FrozenMap,
     HfModelId,
     HuggingFaceModel,
     KnobRole,
@@ -25,6 +26,7 @@ from orrery.common import (
     Value,
     check_performance_model,
     fixtures,
+    freeze_json,
 )
 
 _FAKE = FakePerformanceModel()
@@ -74,8 +76,8 @@ def test_a_larger_model_takes_longer_per_step() -> None:
 
 def test_moe_compute_counts_only_the_active_experts() -> None:
     config = fixtures.moe_model().config
-    assert isinstance(config, dict)
-    all_active = HuggingFaceModel(config={**config, "num_experts_per_tok": 8})
+    assert isinstance(config, FrozenMap)
+    all_active = HuggingFaceModel(config=freeze_json({**config, "num_experts_per_tok": 8}))
     assert _step(all_active).compute.magnitude > 2 * _step(fixtures.moe_model()).compute.magnitude
 
 
@@ -140,7 +142,7 @@ def test_a_factory_model_is_sized_by_its_scaling_knobs() -> None:
     def factory(width: int) -> FactoryModel:
         return FactoryModel(
             factory=FactoryRef("my_models.attention:build"),
-            config={"d_model": width, "n_layers": 4, "vocab": 32000},
+            config=freeze_json({"d_model": width, "n_layers": 4, "vocab": 32000}),
             scaling_knobs=(
                 ScalingKnob(role=KnobRole.WIDTH, key="d_model"),
                 ScalingKnob(role=KnobRole.DEPTH, key="n_layers"),
@@ -224,13 +226,13 @@ def test_the_fake_cannot_size_a_model_given_by_hub_id() -> None:
 
 def test_the_fake_needs_the_size_keys_of_a_config() -> None:
     with pytest.raises(ValueError, match="'hidden_size'"):
-        _refusal(model=HuggingFaceModel(config={"num_hidden_layers": 2}))
+        _refusal(model=HuggingFaceModel(config=freeze_json({"num_hidden_layers": 2})))
 
 
 def test_the_fake_needs_width_depth_and_vocab_knobs() -> None:
     model = FactoryModel(
         factory=FactoryRef("my_models.attention:build"),
-        config={"d_model": 256},
+        config=freeze_json({"d_model": 256}),
         scaling_knobs=(ScalingKnob(role=KnobRole.WIDTH, key="d_model"),),
     )
     with pytest.raises(ValueError, match="needs a depth scaling knob"):
@@ -319,13 +321,15 @@ def test_the_fake_refuses_experts_it_cannot_read() -> None:
     with pytest.raises(ValueError, match="num_local_experts"):
         _refusal(
             model=HuggingFaceModel(
-                config={
-                    "hidden_size": 256,
-                    "num_hidden_layers": 2,
-                    "num_attention_heads": 4,
-                    "vocab_size": 1000,
-                    "n_routed_experts": 64,
-                }
+                config=freeze_json(
+                    {
+                        "hidden_size": 256,
+                        "num_hidden_layers": 2,
+                        "num_attention_heads": 4,
+                        "vocab_size": 1000,
+                        "n_routed_experts": 64,
+                    }
+                )
             )
         )
 
@@ -374,8 +378,8 @@ def test_a_single_stage_holds_every_parameter_embedding_and_head_included() -> N
     # 4 layers of 4 * 256^2 attention and 3 * 256 * 1024 MLP weights, and a 32,000 x 256
     # embedding and an untied output head of the same size, 2 bytes each.
     config = fixtures.tiny_dense_model().config
-    assert isinstance(config, dict)
-    untied = HuggingFaceModel(config={**config, "tie_word_embeddings": False})
+    assert isinstance(config, FrozenMap)
+    untied = HuggingFaceModel(config=freeze_json({**config, "tie_word_embeddings": False}))
     parameters = 4 * (4 * 256**2 + 3 * 256 * 1024) + 2 * 32000 * 256
     assert _weights(untied) == pytest.approx(2 * parameters, rel=1e-12)
 
@@ -384,14 +388,14 @@ def test_the_fake_counts_a_tied_output_head_apart_from_the_embedding() -> None:
     # The tiny model ties its head to its embedding; the fake ignores that, in its count
     # (20,578,304, the "about 20.6M" of the fixture's docstring) and in its memory alike.
     tiny = fixtures.tiny_dense_model()
-    assert isinstance(tiny.config, dict)
+    assert isinstance(tiny.config, FrozenMap)
     assert tiny.config["tie_word_embeddings"] is True
     resolved = fixtures.default_proxy_training_resolution()
     assert resolved.proxy is not None
     assert resolved.proxy.model == tiny
     assert resolved.proxy_estimate is not None
     assert resolved.proxy_estimate.parameters.magnitude == 20_578_304
-    untied = HuggingFaceModel(config={**tiny.config, "tie_word_embeddings": False})
+    untied = HuggingFaceModel(config=freeze_json({**tiny.config, "tie_word_embeddings": False}))
     assert _weights(tiny) == _weights(untied)
 
 
@@ -434,8 +438,10 @@ def test_zero_shards_expert_state_over_every_data_parallel_rank_whatever_the_ep(
 
 def _without_ffn_width(model: HuggingFaceModel) -> HuggingFaceModel:
     config = model.config
-    assert isinstance(config, dict)
-    return HuggingFaceModel(config={k: v for k, v in config.items() if k != "intermediate_size"})
+    assert isinstance(config, FrozenMap)
+    return HuggingFaceModel(
+        config=freeze_json({k: v for k, v in config.items() if k != "intermediate_size"})
+    )
 
 
 def test_an_ffn_width_not_given_is_four_times_the_hidden_width() -> None:
@@ -445,7 +451,7 @@ def test_an_ffn_width_not_given_is_four_times_the_hidden_width() -> None:
     def factory(*knobs: ScalingKnob, ffn: int = 1024) -> FactoryModel:
         return FactoryModel(
             factory=FactoryRef("my_models.attention:build"),
-            config={"d_model": 256, "n_layers": 4, "vocab": 32000, "d_ff": ffn},
+            config=freeze_json({"d_model": 256, "n_layers": 4, "vocab": 32000, "d_ff": ffn}),
             scaling_knobs=(
                 ScalingKnob(role=KnobRole.WIDTH, key="d_model"),
                 ScalingKnob(role=KnobRole.DEPTH, key="n_layers"),
@@ -477,7 +483,7 @@ def test_a_step_does_six_flop_per_active_parameter_per_token_and_a_run_its_steps
 def _factory_model(*knobs: ScalingKnob, **config: int) -> FactoryModel:
     return FactoryModel(
         factory=FactoryRef("my_models.attention:build"),
-        config={"d_model": 256, "n_layers": 4, "vocab": 32000, **config},
+        config=freeze_json({"d_model": 256, "n_layers": 4, "vocab": 32000, **config}),
         scaling_knobs=(
             ScalingKnob(role=KnobRole.WIDTH, key="d_model"),
             ScalingKnob(role=KnobRole.DEPTH, key="n_layers"),
@@ -502,8 +508,10 @@ def test_a_factory_model_has_full_attention_and_as_many_experts_as_its_knob_sets
 def test_a_config_without_key_value_heads_has_one_per_attention_head() -> None:
     tiny = fixtures.tiny_dense_model()  # 4 key-value heads, one per attention head
     config = tiny.config
-    assert isinstance(config, dict)
-    unset = HuggingFaceModel(config={k: v for k, v in config.items() if k != "num_key_value_heads"})
+    assert isinstance(config, FrozenMap)
+    unset = HuggingFaceModel(
+        config=freeze_json({k: v for k, v in config.items() if k != "num_key_value_heads"})
+    )
     assert _weights(unset) == _weights(tiny)
 
 

@@ -22,9 +22,9 @@ its last checkpoint (FR-RL-2, T47-D1 to T47-D3).
 
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, ClassVar, Literal, Protocol, Self, overload
+from typing import Annotated, Literal, Protocol, Self, overload
 
-from pydantic import Field, JsonValue, field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from orrery.common.contracts.workload import (
     HfDatasetId,
@@ -38,6 +38,7 @@ from orrery.common.contracts.workload import (
 from orrery.common.core import (
     Contract,
     Dimension,
+    FrozenJson,
     FrozenMap,
     LabDir,
     NonBlank,
@@ -104,8 +105,6 @@ class TrainingJob(Contract):
     (T11-D2). Box 3 makes no sizing choice (T1-D7).
     """
 
-    __hash__: ClassVar[None]  # for pyright: a model's config is a JSON payload (T21-D3)
-
     kind: Literal["training"] = "training"
     run_id: RunId
     model: ModelSpec
@@ -155,8 +154,6 @@ class EvalJob(Contract):
     thresholds (FR-MR-3, T11-D10).
     """
 
-    __hash__: ClassVar[None]  # for pyright: a model's config is a JSON payload (T21-D3)
-
     kind: Literal["eval"] = "eval"
     run_id: RunId
     model: ModelSpec
@@ -200,8 +197,6 @@ class ServingJob(Contract):
     ``seed`` seeds sampling for requests that give none.
     """
 
-    __hash__: ClassVar[None]  # for pyright: a model's config is a JSON payload (T21-D3)
-
     kind: Literal["serving"] = "serving"
     run_id: RunId
     model: ModelSpec
@@ -228,14 +223,14 @@ class ServingJob(Contract):
 
 def _serving_context(model: ModelSpec) -> int | None:
     """The model's context as vLLM would at least allow it, or None for no cap."""
-    if isinstance(model, HuggingFaceModel) and isinstance(model.config, dict):
+    if isinstance(model, HuggingFaceModel) and isinstance(model.config, FrozenMap):
         for key in ("rope_scaling", "rope_parameters"):
             if _scales_rope(model.config.get(key)):
                 return None
     return max_context(model)
 
 
-def _scales_rope(rope: JsonValue) -> bool:
+def _scales_rope(rope: FrozenJson) -> bool:
     """Whether rope settings may stretch the context: anything but none or the default type.
 
     Transformers v5 writes ``rope_parameters`` with ``rope_type`` ``default`` on every
@@ -243,7 +238,7 @@ def _scales_rope(rope: JsonValue) -> bool:
     """
     if rope is None:
         return False
-    if isinstance(rope, dict):
+    if isinstance(rope, FrozenMap):
         kind = rope.get("rope_type", rope.get("type"))
         return kind != "default"
     return True
