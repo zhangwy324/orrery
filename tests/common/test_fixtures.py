@@ -112,6 +112,23 @@ def test_every_fixture_hardware_number_is_assumed_with_a_source_and_formula(
         assert value.derivation.formula
 
 
+def test_the_desktop_host_profile_describes_the_wsl2_reference_host() -> None:
+    host = fixtures.desktop_host_profile()
+    assert host.os.startswith("Linux-")
+    assert "-WSL2-" in host.os
+
+
+def test_the_desktop_host_memory_is_the_measured_share_wsl_gives_the_distro() -> None:
+    memory = fixtures.desktop_host_profile().memory
+    pc_memory = fixtures.desktop_cluster().node.host_memory.to(Unit.GIB).magnitude
+    assert memory.provenance is Provenance.MEASURED
+    assert memory.derivation is not None
+    assert memory.derivation.source is not None
+    assert "WSL2" in memory.derivation.source
+    assert "MemTotal" in memory.derivation.formula
+    assert 15 < memory.to(Unit.GIB).magnitude < pc_memory / 2
+
+
 def test_the_desktop_gpu_has_a_cited_peak_for_each_precision_the_host_runs() -> None:
     gpu = fixtures.desktop_cluster().node.accelerator
     host = fixtures.desktop_host_profile().accelerator
