@@ -19,6 +19,21 @@ from orrery.common.contracts.cost import (
     ServingIterationCost,
     StepCost,
 )
+from orrery.common.contracts.events import (
+    EventLog,
+    FailureCause,
+    JobAccounting,
+    JobCheckpointed,
+    JobEnded,
+    JobFailed,
+    JobRestarted,
+    JobStarted,
+    JobState,
+    JobSubmitted,
+    NodeDrained,
+    NodeFailed,
+    NodeResumed,
+)
 from orrery.common.contracts.execution import (
     CheckpointRef,
     DataRecord,
@@ -102,6 +117,7 @@ from orrery.common.contracts.workload import (
 from orrery.common.core import (
     Derivation,
     FrozenMap,
+    JobId,
     Provenance,
     RunId,
     Unit,
@@ -1303,4 +1319,92 @@ def staged_model_version() -> ModelVersion:
                 ),
             ),
         }
+    )
+
+
+# What happened in the lab (GAP-1): one training job on the one-node cluster, run 1, that
+# checkpoints, loses its node, restarts from the checkpoint and completes. Times,
+# lost work and accelerator time are illustrative.
+
+_JOB = JobId(1)
+_ONE_NODE = Placement(cluster="one-node", nodes=(0,), accelerators_per_node=8)
+
+
+def _gpu_hours(hours: float) -> Value:
+    return Value(
+        magnitude=hours,
+        unit=Unit.GPU_H,
+        provenance=Provenance.MODELED,
+        derivation=Derivation(formula="accelerators x virtual hours", source="fixture"),
+    )
+
+
+def training_job_events() -> EventLog:
+    """Run 1 submitted and started at 0, checkpointed at 1 h, its node's accelerator fails at
+    1.5 h (4 GPU-h lost), the node is drained and resumed, the job restarts from the
+    checkpoint at 2 h and completes at 3 h with its checkpoint and data record."""
+    run = RunId("run-1")
+    checkpoint = CheckpointRef(run_id=run, step=5)
+    last = CheckpointRef(run_id=run, step=10)
+    return EventLog(
+        events=(
+            JobSubmitted(seq=0, t=VirtualTime(0), job_id=_JOB, run_id=run),
+            JobStarted(seq=1, t=VirtualTime(0), placement=_ONE_NODE, job_id=_JOB, run_id=run),
+            JobCheckpointed(
+                seq=2, t=VirtualTime(3600), checkpoint=checkpoint, job_id=_JOB, run_id=run
+            ),
+            NodeFailed(
+                seq=3,
+                t=VirtualTime(5400),
+                node=0,
+                cause=FailureCause.MTBF,
+                component=Component.ACCELERATOR,
+            ),
+            JobFailed(
+                seq=4,
+                t=VirtualTime(5400),
+                cause=FailureCause.MTBF,
+                component=Component.ACCELERATOR,
+                node=0,
+                lost_work=_gpu_hours(4.0),
+                job_id=_JOB,
+                run_id=run,
+            ),
+            NodeDrained(seq=5, t=VirtualTime(5400), node=0, reason="accelerator failure"),
+            NodeResumed(seq=6, t=VirtualTime(7200), node=0),
+            JobRestarted(
+                seq=7,
+                t=VirtualTime(7200),
+                placement=_ONE_NODE,
+                checkpoint=checkpoint,
+                job_id=_JOB,
+                run_id=run,
+            ),
+            JobEnded(
+                seq=8,
+                t=VirtualTime(10800),
+                state=JobState.COMPLETED,
+                checkpoint=last,
+                data=(fineweb_edu_data_record(),),
+                job_id=_JOB,
+                run_id=run,
+            ),
+        )
+    )
+
+
+def training_job_accounting() -> JobAccounting:
+    """The training job's accounting: 3 h elapsed on 8 GPUs, less the 30 minutes down: 20
+    GPU-h, the lost 4 included; one failure, one restart."""
+    return JobAccounting(
+        job_id=_JOB,
+        run_id=RunId("run-1"),
+        state=JobState.COMPLETED,
+        submit=VirtualTime(0),
+        start=VirtualTime(0),
+        end=VirtualTime(10800),
+        accelerators=8,
+        accelerator_time=_gpu_hours(20.0),
+        restarts=1,
+        failures=1,
     )

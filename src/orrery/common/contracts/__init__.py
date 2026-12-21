@@ -19,6 +19,22 @@ from orrery.common.contracts.cost import (
     StageMemory,
     StepCost,
 )
+from orrery.common.contracts.events import (
+    EventLog,
+    FailureCause,
+    JobAccounting,
+    JobCheckpointed,
+    JobEnded,
+    JobFailed,
+    JobRestarted,
+    JobStarted,
+    JobState,
+    JobSubmitted,
+    LabEvent,
+    NodeDrained,
+    NodeFailed,
+    NodeResumed,
+)
 from orrery.common.contracts.execution import (
     CheckpointRef,
     DataRecord,
@@ -118,6 +134,7 @@ from orrery.common.contracts.request import (
     TrainingTarget,
     TrainingTargetRequest,
 )
+from orrery.common.contracts.resultdir import ResultDir
 from orrery.common.contracts.runrecord import RunRecord, SoftwareVersions
 from orrery.common.contracts.tracking import ArtifactRef, LoggedValue, TrackedRun, Tracker
 from orrery.common.contracts.workload import (
@@ -159,8 +176,10 @@ __all__ = [
     "EvalJob",
     "EvalJobRequest",
     "EvalResult",
+    "EventLog",
     "FactoryModel",
     "FactoryRef",
+    "FailureCause",
     "FailureSpec",
     "FakeEvalHandle",
     "FakePerformanceModel",
@@ -182,8 +201,17 @@ __all__ = [
     "InMemoryTrackedRun",
     "InMemoryTracker",
     "Infeasible",
+    "JobAccounting",
+    "JobCheckpointed",
+    "JobEnded",
+    "JobFailed",
     "JobRequest",
+    "JobRestarted",
+    "JobStarted",
+    "JobState",
+    "JobSubmitted",
     "KnobRole",
+    "LabEvent",
     "LabelName",
     "Lineage",
     "LinkSpec",
@@ -201,6 +229,9 @@ __all__ = [
     "ModelVersion",
     "ModelVersionRef",
     "NetworkTier",
+    "NodeDrained",
+    "NodeFailed",
+    "NodeResumed",
     "NodeSpec",
     "OpKind",
     "Origin",
@@ -220,6 +251,7 @@ __all__ = [
     "ResolvedTrainingJob",
     "Resolver",
     "Resources",
+    "ResultDir",
     "RuleApplication",
     "RunEstimate",
     "RunRecord",
