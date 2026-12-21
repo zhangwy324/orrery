@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import TypeAdapter, ValidationError
+from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from orrery.common import (
     CheckpointRef,
@@ -16,6 +16,7 @@ from orrery.common import (
     FinishReason,
     FrozenMap,
     HfDatasetId,
+    HuggingFaceModel,
     Hyperparameters,
     JobFailure,
     LabDir,
@@ -458,6 +459,44 @@ def test_a_serving_job_runs_on_one_device_and_serves_another_runs_checkpoint() -
     for limits in ({"max_model_len": 0}, {"max_num_seqs": 0}, {"max_num_seqs": True}):
         with pytest.raises(ValidationError):
             _serving(**limits)
+
+
+def test_a_serving_job_serves_no_longer_context_than_its_model_states() -> None:
+    # The tiny dense model's config states a 1024-token context, as vLLM would read it.
+    assert _serving(max_model_len=1024).max_model_len == 1024
+    with pytest.raises(ValidationError, match="1025 exceeds the model's context of 1024"):
+        _serving(max_model_len=1025)
+    with pytest.raises(ValidationError, match="exceeds the model's context of 1024"):
+        _serving(max_model_len=10**6)
+
+
+def test_a_serving_job_on_a_model_stating_no_context_takes_any_length() -> None:
+    by_id = HuggingFaceModel.model_validate_json('{"model_id": "meta-llama/Meta-Llama-3-70B"}')
+    assert _serving(model=by_id, max_model_len=10**6).max_model_len == 10**6
+
+
+def _rope_model(key: str, rope: JsonValue) -> HuggingFaceModel:
+    return HuggingFaceModel(config={"max_position_embeddings": 1024, key: rope})
+
+
+@pytest.mark.parametrize("key", ["rope_scaling", "rope_parameters"])
+def test_a_serving_job_on_a_model_with_rope_scaling_is_not_capped(key: str) -> None:
+    # vLLM stretches a context by its rope scaling, which the cap does not read.
+    model = _rope_model(key, {"rope_type": "yarn", "factor": 4.0})
+    assert _serving(model=model, max_model_len=4096).max_model_len == 4096
+    # A shape the cap cannot read lifts it, as only vLLM knows what it stretches.
+    unread = _rope_model(key, "yarn")
+    assert _serving(model=unread, max_model_len=4096).max_model_len == 4096
+
+
+def test_a_serving_job_on_a_model_with_default_rope_is_capped() -> None:
+    # Transformers v5 writes default rope parameters on unscaled models.
+    model = _rope_model("rope_parameters", {"rope_type": "default", "rope_theta": 10000.0})
+    with pytest.raises(ValidationError, match="exceeds the model's context of 1024"):
+        _serving(model=model, max_model_len=4096)
+    legacy = _rope_model("rope_scaling", {"type": "default"})
+    with pytest.raises(ValidationError, match="exceeds the model's context of 1024"):
+        _serving(model=legacy, max_model_len=4096)
 
 
 def test_a_serving_request_refuses_invalid_sampling() -> None:

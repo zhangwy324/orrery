@@ -24,14 +24,16 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, ClassVar, Literal, Protocol, Self, overload
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, JsonValue, field_validator, model_validator
 
 from orrery.common.contracts.workload import (
     HfDatasetId,
     HfModelId,
+    HuggingFaceModel,
     ModelSpec,
     ParallelPlan,
     ServingLayout,
+    max_context,
 )
 from orrery.common.core import (
     Contract,
@@ -187,8 +189,14 @@ class ServingJob(Contract):
     ``tokenizer`` it was trained with. ``layout`` is a one-device ``ServingLayout``, its
     precisions the weights' and KV cache's (FR-SV-4); ``max_model_len`` (prompt and output
     tokens of one request) and ``max_num_seqs`` (sequences batched at once) are vLLM's
-    engine limits, set by box 4 as box 3 makes no sizing choice (T1-D7); requests come one
-    at a time for now (T11-D11), so ``max_num_seqs`` matters once they come concurrently.
+    engine limits, set by box 4 as box 3 makes no sizing choice (T1-D7); ``max_model_len``
+    is at most the model's context where the model states one (as ``Preset`` reads it:
+    a Hugging Face config's ``max_position_embeddings``, or a factory config's value under
+    its context knob), as vLLM refuses a longer one. That reads less than vLLM does, so for
+    a Hugging Face config it refuses only what vLLM would by default: a config whose
+    ``rope_scaling`` or ``rope_parameters`` names a rope type other than ``default``, which
+    vLLM stretches the context by, is not capped (T52-D3). Requests come one at a time for
+    now (T11-D11), so ``max_num_seqs`` matters once they come concurrently.
     ``seed`` seeds sampling for requests that give none.
     """
 
@@ -210,7 +218,35 @@ class ServingJob(Contract):
             raise ValueError(f"a real job runs on one device, not {self.layout.accelerators}")
         if self.checkpoint.run_id == self.run_id:
             raise ValueError(f"a serving run {self.run_id} serves another run's checkpoint")
+        context = _serving_context(self.model)
+        if context is not None and self.max_model_len > context:
+            raise ValueError(
+                f"max_model_len {self.max_model_len} exceeds the model's context of {context}"
+            )
         return self
+
+
+def _serving_context(model: ModelSpec) -> int | None:
+    """The model's context as vLLM would at least allow it, or None for no cap."""
+    if isinstance(model, HuggingFaceModel) and isinstance(model.config, dict):
+        for key in ("rope_scaling", "rope_parameters"):
+            if _scales_rope(model.config.get(key)):
+                return None
+    return max_context(model)
+
+
+def _scales_rope(rope: JsonValue) -> bool:
+    """Whether rope settings may stretch the context: anything but none or the default type.
+
+    Transformers v5 writes ``rope_parameters`` with ``rope_type`` ``default`` on every
+    unscaled model, which stretches nothing.
+    """
+    if rope is None:
+        return False
+    if isinstance(rope, dict):
+        kind = rope.get("rope_type", rope.get("type"))
+        return kind != "default"
+    return True
 
 
 RealJob = Annotated[TrainingJob | EvalJob | ServingJob, Field(discriminator="kind")]

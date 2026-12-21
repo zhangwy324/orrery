@@ -1126,10 +1126,9 @@ def check_resolver(resolver: Resolver) -> None:
     the target's tokens per parameter (20 when that is a default) unless the request sets
     its tokens or the rule is relaxed, any conflict on it giving the ratio used. An eval
     or serving job must run the model and tokenizer its checkpoint was trained with, and
-    a serving job up to the context the fixture gives, as the fixture does. The types
-    themselves hold the rest: user values kept and marked,
-    every field marked, derived proxy fields set by rules, memory that fits, and a time
-    budget that limits.
+    a serving job up to the fixture's context, its model's (``ServingJob`` refuses more).
+    The types themselves hold the rest: user values kept and marked, every field marked,
+    derived proxy fields set by rules, memory that fits, and a time budget that limits.
     It checks the rules, not box 2's numbers (T12-D8). The fake passes it; box 4 must too.
     """
     for request, expected in fixtures.resolutions():
@@ -1169,14 +1168,19 @@ def check_resolver(resolver: Resolver) -> None:
             _check_training(request, result, expected)
             continue
         assert not isinstance(expected, ResolvedTrainingJob)
-        fields = ["model", "tokenizer"]
-        if isinstance(result.proxy, ServingJob):
-            fields.append("max_model_len")
-        for field in fields:
+        for field in ("model", "tokenizer"):
             if getattr(result.proxy, field) != getattr(expected.proxy, field):
                 raise AssertionError(
                     f"the resolution of {request!r} does not take its {field} from the "
                     "checkpoint's run"
+                )
+        if isinstance(result.proxy, ServingJob):
+            assert isinstance(expected.proxy, ServingJob)
+            if result.proxy.max_model_len != expected.proxy.max_model_len:
+                raise AssertionError(
+                    f"the resolution of {request!r} sets max_model_len to "
+                    f"{result.proxy.max_model_len}, not {expected.proxy.max_model_len}, "
+                    "its model's context"
                 )
 
 
