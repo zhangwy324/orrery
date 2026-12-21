@@ -276,3 +276,146 @@ def test_main_without_changed_functions_does_not_run_mutmut(
         "Changed, but mutmut made no mutants (check by hand):\n"
         "  src/orrery/mod.py: line 1\n"
     )
+
+
+def test_changed_lines_drops_hunks_under_a_header_it_cannot_read() -> None:
+    # git quotes a non-ASCII path unless core.quotePath is off; its hunks are not m.py's.
+    diff = (
+        '+++ b/src/m.py\n@@ -2 +2 @@\n-x\n+y\n+++ "b/src/\\303\\251.py"\n@@ -0,0 +1,2 @@\n+a\n+b\n'
+    )
+    assert mc.changed_lines(diff) == {"src/m.py": frozenset({2})}
+
+
+def test_changed_lines_splits_only_on_newlines() -> None:
+    # A line holding U+2028 is one diff line; splitting on it would throw the hunk count off.
+    diff = "+++ b/src/a.py\n@@ -1 +1 @@\n-x\n+s = 'a\u2028++ b/src/other.py'\n@@ -5 +5 @@\n-p\n+q\n"
+    assert mc.changed_lines(diff) == {"src/a.py": frozenset({1, 5})}
+
+
+OVERLOADED = """\
+from typing import overload
+
+
+class C:
+    @overload
+    def m(self, x: int) -> int: ...
+    @overload
+    def m(self, x: str) -> str: ...
+    def m(self, x: int | str) -> int | str:
+        return x
+"""
+
+
+def test_overloads_of_a_method_count_once() -> None:
+    changes = mc.changed_code(PATH, OVERLOADED, frozenset({6, 10}))
+    sep = mc.CLASS_SEPARATOR
+    assert [f.key for f in changes.functions] == [f"orrery.box.mod.x{sep}C{sep}m"]
+
+
+FUNCTION_V1 = "def f(x: int) -> int:\n    return x + 1\n"
+FUNCTION_V2 = "def f(x: int) -> int:\n    return x + 2\n"
+
+
+@pytest.fixture
+def changed_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A repository whose ``f`` in ``src/orrery/mod.py`` changed after ``main``."""
+    _init(tmp_path)
+    module = tmp_path / "src" / "orrery" / "mod.py"
+    module.parent.mkdir(parents=True)
+    module.write_text(FUNCTION_V1, encoding="utf-8")
+    _commit(tmp_path)
+    module.write_text(FUNCTION_V2, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def _completed(code: int, out: str = "", err: str = "") -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess([], code, out, err)
+
+
+class FakeMutmut:
+    """Stands in for mutmut: records each call and answers from a script of results."""
+
+    def __init__(self, run: subprocess.CompletedProcess[str], results: str = "") -> None:
+        self.calls: list[tuple[str, ...]] = []
+        self.answers = {"run": run, "results": _completed(0, results)}
+
+    def __call__(self, *args: str) -> subprocess.CompletedProcess[str]:
+        self.calls.append(args)
+        return self.answers[args[0]]
+
+
+def test_main_runs_only_the_changed_functions_and_reports_survivors(
+    changed_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    results = (
+        "    orrery.mod.x_f__mutmut_1: killed\n"
+        "    orrery.mod.x_f__mutmut_2: survived\n"
+        "    orrery.other.x_g__mutmut_1: survived\n"
+    )
+    fake = FakeMutmut(_completed(0), results)
+    monkeypatch.setattr(mc, "_mutmut", fake)
+    assert mc.main(["--base", "main", "--max-children", "3"]) == 0
+    assert fake.calls == [
+        ("run", "--max-children", "3", "orrery.mod.x_f__mutmut_*"),
+        ("results", "--all", "true"),
+    ]
+    assert capsys.readouterr().out == (
+        "Running mutmut on 1 changed function...\n"
+        "Not killed in the changed functions (1):\n"
+        "  orrery.mod.x_f__mutmut_2: survived\n"
+        "Show one with: uv run mutmut show <mutant>\n"
+    )
+
+
+def test_main_reads_the_diff_whatever_the_git_prefix_settings(
+    changed_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _git(changed_repo, "config", "diff.noprefix", "true")
+    _git(changed_repo, "config", "diff.mnemonicPrefix", "true")
+    fake = FakeMutmut(_completed(0))
+    monkeypatch.setattr(mc, "_mutmut", fake)
+    assert mc.main(["--base", "main"]) == 0
+    assert fake.calls[0] == ("run", "orrery.mod.x_f__mutmut_*")
+
+
+def test_main_reports_a_mutmut_failure_with_its_output(
+    changed_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeMutmut(_completed(2, "collecting\n", "failed to collect stats"))
+    monkeypatch.setattr(mc, "_mutmut", fake)
+    assert mc.main(["--base", "main"]) == 2
+    assert [c[0] for c in fake.calls] == ["run"]
+    assert "failed to collect stats" in capsys.readouterr().err
+
+
+def test_main_goes_on_when_no_changed_function_has_mutants(
+    changed_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeMutmut(_completed(1, "", f"AssertionError: {mc.NOTHING_MATCHES}"))
+    monkeypatch.setattr(mc, "_mutmut", fake)
+    assert mc.main(["--base", "main"]) == 0
+    assert capsys.readouterr().out == (
+        "Running mutmut on 1 changed function...\n"
+        "No changed function has mutants.\n"
+        "Changed, but mutmut made no mutants (check by hand):\n"
+        "  src/orrery/mod.py:1 orrery.mod.x_f\n"
+    )
+
+
+def test_main_reports_a_results_failure(
+    changed_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeMutmut(_completed(0))
+    fake.answers["results"] = _completed(3, "", "no mutants directory")
+    monkeypatch.setattr(mc, "_mutmut", fake)
+    assert mc.main(["--base", "main"]) == 3
+    assert "no mutants directory" in capsys.readouterr().err
+
+
+def test_main_shows_gits_error_for_a_bad_base(
+    changed_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(mc, "_mutmut", FakeMutmut(_completed(0)))
+    assert mc.main(["--base", "no-such-branch"]) != 0
+    assert "no-such-branch" in capsys.readouterr().err

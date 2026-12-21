@@ -41,7 +41,7 @@ def changed_lines(diff: str) -> dict[str, frozenset[int]]:
     lines: dict[str, set[int]] = {}
     current: set[int] | None = None
     body = 0  # lines left in the current hunk, which are content, never headers
-    for line in diff.splitlines():
+    for line in diff.split("\n"):  # not splitlines(): source may hold form feeds or U+2028
         if body:
             if not line.startswith("\\"):  # "\ No newline at end of file" is not counted
                 body -= 1
@@ -50,6 +50,9 @@ def changed_lines(diff: str) -> dict[str, frozenset[int]]:
         if header:
             path = header.group("path")
             current = lines.setdefault(path, set()) if path and path.endswith(".py") else None
+            continue
+        if line.startswith("+++ "):  # a header for a path this cannot read: drop its hunks
+            current = None
             continue
         hunk = _HUNK_HEADER.match(line)
         if hunk:
@@ -133,7 +136,10 @@ def changed_code(path: str, source: str, lines: frozenset[int]) -> Changes:
     for name, line, span in _units(ast.parse(source, filename=path)):
         touched = lines.intersection(span)
         if touched:
-            functions.append(Function(f"{module}.{name}", path, line))
+            key = f"{module}.{name}"
+            # Overload stubs share their implementation's name, and so its mutants.
+            if all(f.key != key for f in functions):
+                functions.append(Function(key, path, line))
             held.update(touched)
     rest = tuple(sorted(lines - held))
     return Changes(tuple(functions), (Outside(path, rest),) if rest else ())
@@ -209,7 +215,12 @@ def _ranges(lines: Sequence[int]) -> str:
 
 
 def _git(*args: str) -> str:
-    return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
+    return subprocess.run(
+        ["git", "-c", "core.quotePath=false", *args],
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+    ).stdout
 
 
 def _mutmut(*args: str) -> subprocess.CompletedProcess[str]:
@@ -226,7 +237,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     base: str = args.base
     max_children: int | None = args.max_children
 
-    diff = _git("diff", "-U0", "--no-color", "--no-ext-diff", "--merge-base", base, "--", "src/")
+    try:
+        # The prefixes override diff.noprefix and diff.mnemonicPrefix, which changed_lines
+        # could not read.
+        diff = _git(
+            "diff", "-U0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/",
+            "--merge-base", base, "--", "src/",
+        )  # fmt: skip
+    except subprocess.CalledProcessError as error:
+        print(error.stderr, file=sys.stderr, end="")
+        return error.returncode
     functions: list[Function] = []
     outside: list[Outside] = []
     for path, lines in sorted(changed_lines(diff).items()):
