@@ -288,7 +288,9 @@ def test_changed_lines_drops_hunks_under_a_header_it_cannot_read() -> None:
 
 def test_changed_lines_splits_only_on_newlines() -> None:
     # A line holding U+2028 is one diff line; splitting on it would throw the hunk count off.
-    diff = "+++ b/src/a.py\n@@ -1 +1 @@\n-x\n+s = 'a\u2028++ b/src/other.py'\n@@ -5 +5 @@\n-p\n+q\n"
+    diff = (
+        "+++ b/src/a.py\n@@ -1 +1 @@\n-x\n+s = 'a\u2028+++ b/src/other.py'\n@@ -5 +5 @@\n-p\n+q\n"
+    )
     assert mc.changed_lines(diff) == {"src/a.py": frozenset({1, 5})}
 
 
@@ -419,3 +421,16 @@ def test_main_shows_gits_error_for_a_bad_base(
     monkeypatch.setattr(mc, "_mutmut", FakeMutmut(_completed(0)))
     assert mc.main(["--base", "no-such-branch"]) != 0
     assert "no-such-branch" in capsys.readouterr().err
+
+
+def test_main_reads_a_non_ascii_path(changed_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    other = changed_repo / "src" / "orrery" / "caf\u00e9.py"
+    other.write_text(FUNCTION_V1, encoding="utf-8")
+    _commit(changed_repo)  # main now holds both modules, at v2 and v1
+    _git(changed_repo, "tag", "base", "HEAD")
+    (changed_repo / "src" / "orrery" / "mod.py").write_text(FUNCTION_V1, encoding="utf-8")
+    other.write_text(FUNCTION_V2, encoding="utf-8")
+    fake = FakeMutmut(_completed(0))
+    monkeypatch.setattr(mc, "_mutmut", fake)
+    assert mc.main(["--base", "base"]) == 0
+    assert fake.calls[0] == ("run", "orrery.caf\u00e9.x_f__mutmut_*", "orrery.mod.x_f__mutmut_*")
