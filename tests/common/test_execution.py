@@ -685,12 +685,12 @@ def _relaunched_one_step_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _relaunched_as_another_job(monkeypatch: pytest.MonkeyPatch) -> None:
-    relaunched: set[int] = set()
+    relaunched: list[FakeTrainingHandle] = []
 
     def wrap(relaunch: Callable[..., FakeTrainingHandle]) -> Callable[..., FakeTrainingHandle]:
         def marked(runner: FakeRunner, job: TrainingJob, at: CheckpointRef) -> FakeTrainingHandle:
             handle = relaunch(runner, job, at)
-            relaunched.add(id(handle))
+            relaunched.append(handle)
             return handle
 
         return marked
@@ -698,7 +698,7 @@ def _relaunched_as_another_job(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_method(monkeypatch, FakeRunner, "relaunch", wrap)
 
     def job(handle: FakeTrainingHandle, job: TrainingJob) -> TrainingJob:
-        return _job(seed=job.seed + 1) if id(handle) in relaunched else job
+        return _job(seed=job.seed + 1) if any(h is handle for h in relaunched) else job
 
     _patch_property(monkeypatch, FakeTrainingHandle, "job", job)
 
@@ -732,20 +732,24 @@ def _counting_the_failed_call(
     monkeypatch: pytest.MonkeyPatch, cls: type, name: str, counted: Callable[[tuple[int, ...]], int]
 ) -> None:
     """``cls.name`` counts ``counted(its arguments)`` more steps done once it fails on its own."""
-    extra: dict[int, int] = {}
+    extra: list[tuple[object, int]] = []  # each handle that failed, and the steps it adds
 
     def wrap(call: Callable[..., Any]) -> Callable[..., Any]:
         def counting(handle: object, *args: int) -> object:
             try:
                 return call(handle, *args)
             except RealJobFailed:
-                extra[id(handle)] = counted(args)
+                extra.append((handle, counted(args)))
                 raise
 
         return counting
 
     _patch_method(monkeypatch, cls, name, wrap)
-    _patch_property(monkeypatch, cls, "steps_done", lambda h, done: done + extra.get(id(h), 0))
+
+    def done(handle: object, done: int) -> int:
+        return done + sum(n for failed, n in extra if failed is handle)
+
+    _patch_property(monkeypatch, cls, "steps_done", done)
 
 
 def _a_failed_step_counts_its_steps(monkeypatch: pytest.MonkeyPatch) -> None:
