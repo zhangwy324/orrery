@@ -589,6 +589,13 @@ def _run(model: Any, plan: ParallelPlan, cluster: Any, tokens: float) -> Any:
     )
 
 
+def _target_off_the_host(result: ResolvedTrainingJob) -> ResolvedTrainingJob:
+    cluster = fixtures.one_node_cluster()
+    return _rebuilt(
+        result, target=TrainingTarget.model_validate({**dict(result.target), "cluster": cluster})
+    )
+
+
 def _off_default_ratio(result: ResolvedTrainingJob) -> ResolvedTrainingJob:
     estimate = result.target_estimate
     count = 30 * estimate.parameters.magnitude
@@ -722,6 +729,11 @@ _BROKEN: list[tuple[str, Resolver, str]] = [
     ("fixed run ID", _FixedRunId(), "under the ID given"),
     ("infeasible by run ID", _RunIdSensitive(refuse=True), "by its run ID"),
     ("changed by run ID", _RunIdSensitive(refuse=False), "otherwise by its run ID"),
+    (
+        "target off the host",
+        _Broken(_on(fixtures.host_budget_training_request(), _target_off_the_host)),
+        "target is not the proxy",
+    ),
     (
         "preset not applied",
         _Broken(_on(fixtures.preset_training_request(), _derived_preset_plan)),
