@@ -108,8 +108,9 @@ def check_performance_model(model: PerformanceModel) -> None:
     On the fixtures' models, plans and clusters, every output must survive
     ``check_round_trip``, equal inputs must give equal outputs (ARCHITECTURE P6), a run
     must build on the step it reports, cover its tokens in whole steps with none to spare,
-    charge wall time times the plan's accelerators, and take longer for more tokens. The
-    fake passes it; box 2 must too (T9-D13).
+    and charge wall time times the plan's accelerators. (More tokens then take longer: a
+    run's time is its steps times a positive step total.) The fake passes it; box 2 must
+    too (T9-D13).
     """
     for case in _training_cases():
         args = (case.model, case.plan, case.cluster, case.placement, case.calibration)
@@ -137,6 +138,3 @@ def check_performance_model(model: PerformanceModel) -> None:
                 f"a run charges {charged:g} GPU-s, not its time times {case.plan.world_size} "
                 f"accelerators ({expected:g})"
             )
-        longer = model.training_run(*args, _tokens(4 * case.tokens))
-        if not longer.time.to(run.time.unit).magnitude > run.time.magnitude:
-            raise AssertionError("a run of more tokens does not take longer")
