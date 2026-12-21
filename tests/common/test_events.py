@@ -205,8 +205,8 @@ def _accounting(**fields: object) -> JobAccounting:
 
 
 def test_accounting_gives_queue_wait_and_elapsed_from_its_times() -> None:
-    record = _accounting(submit=VirtualTime(0), start=VirtualTime(60))
-    assert record.queue_wait == 60
+    record = _accounting(submit=VirtualTime(10), start=VirtualTime(60))
+    assert record.queue_wait == 50
     assert record.elapsed == 10740
     pending = _accounting(state=JobState.PENDING, start=None, end=None, accelerators=0)
     assert (pending.queue_wait, pending.elapsed) == (None, None)
