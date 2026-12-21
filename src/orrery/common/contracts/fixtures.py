@@ -2,7 +2,7 @@
 
 Each function builds a fresh instance. Published model shapes name the config they copy;
 published hardware numbers cite their source, and the rest are labelled illustrative. All
-hardware numbers are Assumed Values.
+hardware numbers are Assumed Values, and so is the calibration.
 """
 
 from orrery.common.contracts.hardware import (
@@ -18,8 +18,12 @@ from orrery.common.contracts.hardware import (
     StorageSpec,
 )
 from orrery.common.contracts.host import (
+    Calibration,
+    EfficiencyCurve,
+    EfficiencyPoint,
     HostAccelerator,
     HostProfile,
+    OpKind,
 )
 from orrery.common.contracts.preset import Preset
 from orrery.common.contracts.workload import HuggingFaceModel, ParallelPlan, Precision
@@ -348,4 +352,40 @@ def large_dense_preset() -> Preset:
             seq_length=8192,
         ),
         plan_source=_ILLUSTRATIVE,
+    )
+
+
+def _curve(
+    op: OpKind, precision: Precision, unit: Unit, points: tuple[tuple[float, float], ...]
+) -> EfficiencyCurve:
+    return EfficiencyCurve(
+        op=op,
+        precision=precision,
+        size_unit=unit,
+        points=tuple(EfficiencyPoint(size=s, efficiency=e) for s, e in points),
+    )
+
+
+_COMPUTE_BOUND = ((1e9, 0.15), (1e11, 0.5), (1e13, 0.75))
+_MEMORY_BOUND = ((1e6, 0.2), (1e8, 0.7), (1e10, 0.85))
+
+
+def h100_calibration() -> Calibration:
+    """Assumed efficiency curves for the H100, as a catalogue would hold them (T27-D3).
+
+    Illustrative: efficiency rises with op size, compute-bound ops sized in FLOP against
+    peak compute, memory-bound ones in bytes against memory bandwidth. BF16 for every op
+    kind, and FP8 for GEMMs.
+    """
+    memory_bound = (OpKind.ELEMENTWISE, OpKind.NORM, OpKind.REDUCTION, OpKind.MEMCPY)
+    return Calibration(
+        accelerator=h100_accelerator().name,
+        provenance=Provenance.ASSUMED,
+        source=_ILLUSTRATIVE,
+        curves=(
+            _curve(OpKind.GEMM, Precision.BF16, Unit.FLOP, _COMPUTE_BOUND),
+            _curve(OpKind.GEMM, Precision.FP8, Unit.FLOP, _COMPUTE_BOUND),
+            _curve(OpKind.ATTENTION, Precision.BF16, Unit.FLOP, _COMPUTE_BOUND),
+            *(_curve(op, Precision.BF16, Unit.B, _MEMORY_BOUND) for op in memory_bound),
+        ),
     )
