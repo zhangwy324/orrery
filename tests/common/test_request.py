@@ -1,0 +1,668 @@
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from orrery.common import (
+    DEFAULT_TOKENS_PER_PARAMETER,
+    Conflict,
+    Estimate,
+    FakePerformanceModel,
+    FakeResolver,
+    Fidelity,
+    FrozenMap,
+    Infeasible,
+    JobRequest,
+    Origin,
+    ParallelPlan,
+    Provenance,
+    ProxyRule,
+    ResolvedJob,
+    ResolvedTrainingJob,
+    Resolver,
+    Resources,
+    RuleApplication,
+    RunId,
+    TrainingJob,
+    TrainingJobRequest,
+    TrainingProxyRequest,
+    TrainingTarget,
+    TrainingTargetRequest,
+    Unit,
+    Value,
+    check_resolver,
+    check_round_trip,
+    fixtures,
+)
+
+
+def _tokens(count: float) -> Value:
+    return Value(magnitude=count, unit=Unit.TOKENS, provenance=Provenance.ASSUMED)
+
+
+def _hours(hours: float) -> Value:
+    return Value(magnitude=hours, unit=Unit.H, provenance=Provenance.ASSUMED)
+
+
+def _rebuilt(resolved: ResolvedTrainingJob, **changes: Any) -> ResolvedTrainingJob:
+    return ResolvedTrainingJob.model_validate({**dict(resolved), **changes})
+
+
+def _marks(resolved: ResolvedTrainingJob, **changes: Origin | None) -> FrozenMap[Origin]:
+    """``resolved``'s marks with the paths in ``changes`` (``__`` for ``.``) changed or dropped."""
+    origins = dict(resolved.origins)
+    for key, origin in changes.items():
+        path = key.replace("__", ".")
+        if origin is None:
+            del origins[path]
+        else:
+            origins[path] = origin
+    return FrozenMap(origins)
+
+
+def _proxy_of(resolved: ResolvedTrainingJob) -> TrainingJob:
+    assert resolved.proxy is not None
+    return resolved.proxy
+
+
+# Requests
+
+
+def test_every_request_fixture_and_its_resolution_round_trip() -> None:
+    for request, result in fixtures.resolutions():
+        check_round_trip(request)
+        check_round_trip(result)
+
+
+def test_an_empty_request_sets_nothing_on_either_side() -> None:
+    request = TrainingJobRequest()
+    assert request.target == TrainingTargetRequest()
+    assert request.proxy.is_empty
+    assert (request.fidelity, request.seed) == (None, None)
+
+
+def test_a_request_round_trips_through_json_by_its_kind() -> None:
+    request = fixtures.proxied_training_request()
+    text = request.model_dump_json()
+    assert '"kind":"training"' in text
+    assert TrainingJobRequest.model_validate_json(text) == request
+
+
+@pytest.mark.parametrize("side", [TrainingTargetRequest, TrainingProxyRequest])
+def test_a_request_side_refuses_tokens_given_both_ways(side: type[Any]) -> None:
+    with pytest.raises(ValidationError, match="not both"):
+        side(training_tokens=_tokens(1e9), tokens_per_parameter=20.0)
+
+
+@pytest.mark.parametrize("side", [TrainingTargetRequest, TrainingProxyRequest])
+def test_a_request_side_refuses_tokens_that_are_not_a_positive_token_count(
+    side: type[Any],
+) -> None:
+    with pytest.raises(ValidationError, match="tokens"):
+        side(training_tokens=_hours(1))
+    with pytest.raises(ValidationError, match="positive"):
+        side(training_tokens=_tokens(0))
+
+
+@pytest.mark.parametrize("ratio", [0.0, -1.0, float("inf"), "20"])
+def test_a_request_refuses_a_tokens_per_parameter_ratio_that_is_not_a_positive_number(
+    ratio: object,
+) -> None:
+    with pytest.raises(ValidationError, match="tokens_per_parameter"):
+        TrainingProxyRequest.model_validate({"tokens_per_parameter": ratio})
+
+
+def test_a_proxy_request_refuses_a_plan_for_more_than_one_device() -> None:
+    plan = ParallelPlan(data_parallel_size=2, micro_batch_size=1, global_batch_size=2, seq_length=8)
+    with pytest.raises(ValidationError, match="one device"):
+        TrainingProxyRequest(plan=plan)
+
+
+def test_a_proxy_request_refuses_a_time_budget_that_is_not_a_positive_time() -> None:
+    with pytest.raises(ValidationError, match="time budget"):
+        TrainingProxyRequest(time_budget=_tokens(5))
+    with pytest.raises(ValidationError, match="positive"):
+        TrainingProxyRequest(time_budget=_hours(0))
+
+
+def test_a_target_request_refuses_a_time_limit_that_is_not_a_time() -> None:
+    with pytest.raises(ValidationError, match="time limit"):
+        TrainingTargetRequest(time_limit=_tokens(5))
+
+
+def test_a_target_request_refuses_more_nodes_or_accelerators_than_its_cluster_has() -> None:
+    cluster = fixtures.multi_rack_cluster()
+    TrainingTargetRequest(cluster=cluster, nodes=16, accelerators_per_node=8)
+    with pytest.raises(ValidationError, match="17 nodes"):
+        TrainingTargetRequest(cluster=cluster, nodes=17)
+    with pytest.raises(ValidationError, match="9 accelerators per node"):
+        TrainingTargetRequest(cluster=cluster, accelerators_per_node=9)
+
+
+def test_a_target_request_refuses_a_node_count_below_one() -> None:
+    with pytest.raises(ValidationError, match="nodes"):
+        TrainingTargetRequest(nodes=0)
+
+
+def test_a_modeled_request_sets_nothing_on_the_proxy() -> None:
+    TrainingJobRequest(fidelity=Fidelity.MODELED)
+    with pytest.raises(ValidationError, match="no proxy"):
+        TrainingJobRequest(
+            fidelity=Fidelity.MODELED, proxy=TrainingProxyRequest(time_budget=_hours(1))
+        )
+    with pytest.raises(ValidationError, match="no proxy"):
+        TrainingJobRequest(fidelity=Fidelity.MODELED, seed=3)
+
+
+def test_a_request_refuses_a_seed_that_is_not_an_integer() -> None:
+    with pytest.raises(ValidationError, match="seed"):
+        TrainingJobRequest.model_validate_json('{"seed": "3"}')
+
+
+# Resolved jobs
+
+
+def test_a_resolved_job_marks_every_field_once() -> None:
+    resolved = fixtures.proxied_training_resolution()
+    assert tuple(resolved.origins) == resolved.marked_fields
+    assert "proxy.run_id" not in resolved.origins
+    assert "proxy.kind" not in resolved.origins
+    assert {"time_budget", "fidelity", "resources.nodes"} <= set(resolved.origins)
+
+
+def test_a_modeled_resolution_marks_no_proxy_field() -> None:
+    resolved = fixtures.modeled_training_resolution()
+    assert not any(p.startswith("proxy.") for p in resolved.origins)
+    assert "time_budget" not in resolved.origins
+
+
+def test_a_resolved_job_refuses_a_missing_mark() -> None:
+    resolved = fixtures.proxied_training_resolution()
+    with pytest.raises(ValidationError, match="marks missing"):
+        _rebuilt(resolved, origins=_marks(resolved, proxy__seed=None))
+
+
+def test_a_resolved_job_refuses_a_mark_for_no_field() -> None:
+    resolved = fixtures.modeled_training_resolution()
+    with pytest.raises(ValidationError, match="marks for no field"):
+        _rebuilt(resolved, origins=_marks(resolved, proxy__seed=Origin.DEFAULT))
+
+
+def test_a_resolved_job_refuses_a_derived_proxy_value_no_rule_sets() -> None:
+    resolved = fixtures.proxied_training_resolution()
+    with pytest.raises(ValidationError, match="no rule"):
+        _rebuilt(resolved, origins=_marks(resolved, proxy__seed=Origin.DERIVED))
+
+
+def test_a_resolved_job_refuses_a_rule_setting_a_field_that_is_not_derived() -> None:
+    resolved = fixtures.proxied_training_resolution()
+    extra = RuleApplication(rule=ProxyRule.SAME_AS_TARGET, fields=("proxy.seed",), note="n")
+    with pytest.raises(ValidationError, match="not a derived field"):
+        _rebuilt(resolved, proxy_plan=(*resolved.proxy_plan, extra))
+
+
+def test_a_resolved_job_refuses_a_preset_mark_when_the_request_names_no_preset() -> None:
+    resolved = fixtures.proxied_training_resolution()
+    with pytest.raises(ValidationError, match="names no preset"):
+        _rebuilt(resolved, origins=_marks(resolved, target__plan=Origin.PRESET))
+
+
+def test_a_resolved_job_keeps_a_value_the_request_sets_and_marks_it_user() -> None:
+    resolved = fixtures.proxied_training_resolution()
+    assert resolved.origin("target", "model") is Origin.USER
+    assert resolved.target.model == fixtures.large_dense_model()
+    with pytest.raises(ValidationError, match=r"target\.model"):
+        _rebuilt(resolved, origins=_marks(resolved, target__model=Origin.DERIVED))
+
+
+def test_a_resolved_job_refuses_a_time_budget_other_than_the_requests() -> None:
+    resolved = fixtures.proxied_training_resolution()
+    with pytest.raises(ValidationError, match="time_budget"):
+        _rebuilt(resolved, time_budget=_hours(11))
+
+
+def test_a_resolved_job_refuses_a_seed_other_than_the_requests() -> None:
+    resolved = fixtures.proxied_training_resolution()
+    proxy = _proxy_of(resolved)
+    request = TrainingJobRequest.model_validate({**dict(resolved.request), "seed": proxy.seed})
+    seeded = _rebuilt(resolved, request=request, origins=_marks(resolved, proxy__seed=Origin.USER))
+    other = TrainingJob.model_validate({**dict(proxy), "seed": proxy.seed + 1})
+    with pytest.raises(ValidationError, match=r"proxy\.seed"):
+        _rebuilt(seeded, proxy=other)
+
+
+def test_a_real_job_has_a_proxy_and_a_modeled_one_has_none() -> None:
+    real = fixtures.proxied_training_resolution()
+    modeled = fixtures.modeled_training_resolution()
+    with pytest.raises(ValidationError, match="only if, it is Modeled"):
+        _rebuilt(real, fidelity=Fidelity.MODELED)
+    with pytest.raises(ValidationError, match="only if, it is Modeled"):
+        _rebuilt(modeled, fidelity=Fidelity.SAMPLED)
+
+
+def test_a_resolved_job_gives_a_proxy_estimate_and_time_budget_with_a_proxy_only() -> None:
+    real = fixtures.proxied_training_resolution()
+    modeled = fixtures.modeled_training_resolution()
+    with pytest.raises(ValidationError, match="proxy estimate"):
+        _rebuilt(real, proxy_estimate=None)
+    with pytest.raises(ValidationError, match="proxy estimate"):
+        _rebuilt(modeled, proxy_estimate=real.proxy_estimate)
+    with pytest.raises(ValidationError, match="time budget is given"):
+        _rebuilt(modeled, time_budget=_hours(1))
+
+
+def test_a_proxy_never_passes_its_time_budget() -> None:
+    resolved = fixtures.conflicting_budget_training_resolution()
+    estimate = resolved.proxy_estimate
+    assert estimate is not None and resolved.time_budget is not None
+    assert estimate.run.time.magnitude <= resolved.time_budget.to(Unit.S).magnitude
+    request = TrainingJobRequest.model_validate(
+        {
+            **dict(resolved.request),
+            "proxy": TrainingProxyRequest.model_validate(
+                {**dict(resolved.request.proxy), "time_budget": _hours(0.1)}
+            ),
+        }
+    )
+    with pytest.raises(ValidationError, match="passes its time budget"):
+        _rebuilt(resolved, request=request, time_budget=_hours(0.1))
+
+
+def test_a_proxy_estimate_runs_the_proxy_jobs_steps() -> None:
+    resolved = fixtures.proxied_training_resolution()
+    proxy = _proxy_of(resolved)
+    fewer = TrainingJob.model_validate({**dict(proxy), "steps": proxy.steps - 1})
+    with pytest.raises(ValidationError, match="steps"):
+        _rebuilt(resolved, proxy=fewer)
+
+
+def test_a_resolved_job_holds_exactly_the_accelerators_its_plan_uses() -> None:
+    resolved = fixtures.proxied_training_resolution()
+    with pytest.raises(ValidationError, match="holds 64 accelerators"):
+        _rebuilt(
+            resolved,
+            resources=Resources(nodes=8, accelerators_per_node=8),
+            request=TrainingJobRequest.model_validate(
+                {
+                    **dict(resolved.request),
+                    "target": TrainingTargetRequest.model_validate(
+                        {**dict(resolved.request.target), "nodes": 8}
+                    ),
+                }
+            ),
+        )
+    assert resolved.resources.accelerators == resolved.target.plan.world_size == 128
+
+
+def test_a_resolved_job_asks_for_no_more_than_its_cluster_has() -> None:
+    resolved = fixtures.modeled_training_resolution()
+    with pytest.raises(ValidationError, match="more than its cluster"):
+        _rebuilt(resolved, resources=Resources(nodes=8, accelerators_per_node=16))
+
+
+def test_a_resolved_target_plan_fits_its_cluster() -> None:
+    target = fixtures.proxied_training_resolution().target
+    with pytest.raises(ValidationError, match="the cluster has 8"):
+        TrainingTarget.model_validate({**dict(target), "cluster": fixtures.one_node_cluster()})
+
+
+def test_a_resolved_job_trains_the_target_on_the_ratio_the_request_sets() -> None:
+    resolved = fixtures.proxied_training_resolution()
+    target = dict(resolved.request.target)
+    request = TrainingJobRequest.model_validate(
+        {
+            **dict(resolved.request),
+            "target": TrainingTargetRequest.model_validate(
+                {**target, "tokens_per_parameter": DEFAULT_TOKENS_PER_PARAMETER}
+            ),
+        }
+    )
+    _rebuilt(resolved, request=request)  # the fixture trains it on 20
+    off = TrainingTargetRequest.model_validate({**target, "tokens_per_parameter": 25.0})
+    with pytest.raises(ValidationError, match="25 target tokens per parameter"):
+        _rebuilt(
+            resolved, request=TrainingJobRequest.model_validate({**dict(request), "target": off})
+        )
+
+
+def _with_proxy_request(resolved: ResolvedTrainingJob, **proxy: Any) -> TrainingJobRequest:
+    request = resolved.request
+    side = TrainingProxyRequest.model_validate({**dict(request.proxy), **proxy})
+    return TrainingJobRequest.model_validate({**dict(request), "proxy": side})
+
+
+def test_a_resolved_job_trains_the_proxy_on_the_ratio_the_request_sets() -> None:
+    resolved = fixtures.proxied_training_resolution()
+    _rebuilt(resolved, request=_with_proxy_request(resolved, tokens_per_parameter=20.0))
+    with pytest.raises(ValidationError, match="30 proxy tokens per parameter"):
+        _rebuilt(resolved, request=_with_proxy_request(resolved, tokens_per_parameter=30.0))
+
+
+def test_a_resolved_job_trains_the_proxy_on_the_tokens_the_request_sets() -> None:
+    resolved = fixtures.proxied_training_resolution()
+    proxy = _proxy_of(resolved)
+    step = proxy.plan.tokens_per_step
+    rules = tuple(r for r in resolved.proxy_plan if r.rule is not ProxyRule.TOKENS_PER_PARAMETER)
+
+    def given(tokens: float, steps: Origin = Origin.USER) -> ResolvedTrainingJob:
+        return _rebuilt(
+            resolved,
+            request=_with_proxy_request(resolved, training_tokens=_tokens(tokens)),
+            proxy_plan=rules,
+            origins=_marks(resolved, proxy__steps=steps),
+        )
+
+    given(proxy.steps * step)
+    given(proxy.steps * step - step / 2)  # rounded up to a whole step
+    with pytest.raises(ValidationError, match="proxy tokens"):
+        given((proxy.steps - 1) * step)
+    with pytest.raises(ValidationError, match="steps are user"):
+        given(proxy.steps * step, steps=Origin.DEFAULT)
+
+
+def test_a_resolved_job_marks_user_only_what_the_request_sets() -> None:
+    resolved = fixtures.proxied_training_resolution()
+    with pytest.raises(ValidationError, match="does not set it"):
+        _rebuilt(resolved, origins=_marks(resolved, proxy__dataset=Origin.USER))
+    with pytest.raises(ValidationError, match="does not set it"):
+        _rebuilt(resolved, origins=_marks(resolved, resources__time_limit=Origin.USER))
+
+
+def test_an_estimate_must_fit_its_accelerators() -> None:
+    estimate = fixtures.proxied_training_resolution().target_estimate
+    tight = fixtures.multi_rack_cluster()
+    preset = fixtures.large_dense_preset()
+    no_split = ParallelPlan(
+        data_parallel_size=128, micro_batch_size=1, global_batch_size=128, seq_length=8192
+    )
+    memory = FakePerformanceModel().memory(preset.model, no_split, tight)
+    assert not memory.fits
+    with pytest.raises(ValidationError, match="must fit"):
+        Estimate(parameters=estimate.parameters, run=estimate.run, memory=memory)
+
+
+@pytest.mark.parametrize(
+    "parameters",
+    [
+        Value(magnitude=1e6, unit=Unit.ONE, provenance=Provenance.ASSUMED),
+        Value(magnitude=1e6, unit=Unit.PERCENT, provenance=Provenance.MODELED),
+        Value(magnitude=0.5, unit=Unit.ONE, provenance=Provenance.MODELED),
+    ],
+)
+def test_an_estimate_counts_parameters_as_a_modeled_count(parameters: Value) -> None:
+    estimate = fixtures.proxied_training_resolution().target_estimate
+    with pytest.raises(ValidationError, match="parameter count"):
+        Estimate(parameters=parameters, run=estimate.run, memory=estimate.memory)
+
+
+def _ratio(magnitude: float) -> Value:
+    return Value(magnitude=magnitude, unit=Unit.ONE, provenance=Provenance.MODELED)
+
+
+def test_a_conflict_uses_another_value_than_the_rules_in_the_same_dimension() -> None:
+    Conflict(rule=ProxyRule.TOKENS_PER_PARAMETER, default=_ratio(20), used=_ratio(5), reason="r")
+    with pytest.raises(ValidationError, match="the rule's own"):
+        Conflict(
+            rule=ProxyRule.TOKENS_PER_PARAMETER, default=_ratio(20), used=_ratio(20), reason="r"
+        )
+    with pytest.raises(ValidationError, match="the rule's own"):
+        Conflict(
+            rule=ProxyRule.TIME_BUDGET,
+            default=_hours(1),
+            used=Value(magnitude=60, unit=Unit.MIN, provenance=Provenance.MODELED),
+            reason="r",
+        )
+    with pytest.raises(ValidationError, match="different things"):
+        Conflict(rule=ProxyRule.TIME_BUDGET, default=_hours(1), used=_ratio(5), reason="r")
+
+
+def test_a_rule_application_sets_at_least_one_non_blank_field() -> None:
+    with pytest.raises(ValidationError, match="fields"):
+        RuleApplication(rule=ProxyRule.FIT_HOST, fields=(), note="n")
+    with pytest.raises(ValidationError, match="fields"):
+        RuleApplication(rule=ProxyRule.FIT_HOST, fields=(" ",), note="n")
+
+
+def test_an_infeasible_request_names_another_as_the_nearest() -> None:
+    request = fixtures.oversized_proxy_training_request()
+    with pytest.raises(ValidationError, match="nearest"):
+        Infeasible(request=request, reason="too big", nearest=request)
+
+
+# The fixtures
+
+
+def test_the_fixtures_follow_architecture_section_8() -> None:
+    preset = fixtures.preset_training_resolution()
+    assert preset.origin("target", "model") is Origin.PRESET
+    assert {c.rule for c in preset.conflicts} == {ProxyRule.TOKENS_PER_PARAMETER}
+    host = fixtures.host_budget_training_resolution()
+    assert host.target.model == _proxy_of(host).model
+    proxied = fixtures.proxied_training_resolution()
+    estimate = proxied.proxy_estimate
+    assert estimate is not None and estimate.run.time.to(Unit.H).magnitude < 1
+    assert proxied.origin("target", "training_tokens") is Origin.DEFAULT
+    assert not proxied.conflicts
+    conflicting = fixtures.conflicting_budget_training_resolution()
+    assert {c.rule for c in conflicting.conflicts} == {ProxyRule.TOKENS_PER_PARAMETER}
+
+
+# The fake resolver and its conformance
+
+
+def test_the_fake_resolver_passes_conformance() -> None:
+    check_resolver(FakeResolver())
+
+
+def test_the_fake_resolver_satisfies_the_protocol() -> None:
+    resolver: Resolver = FakeResolver()
+    result = resolver.resolve(fixtures.proxied_training_request(), RunId("run-9"))
+    assert isinstance(result, ResolvedTrainingJob)
+    assert _proxy_of(result).run_id == RunId("run-9")
+
+
+def test_the_fake_resolver_refuses_a_request_it_does_not_know() -> None:
+    with pytest.raises(ValueError, match="only the request fixtures"):
+        FakeResolver().resolve(TrainingJobRequest(seed=99), RunId("run-1"))
+
+
+type _Change = Callable[[JobRequest, ResolvedJob | Infeasible], ResolvedJob | Infeasible]
+
+
+class _Broken:
+    """The fake resolver, with each result passed through ``change``."""
+
+    def __init__(self, change: _Change) -> None:
+        self._fake = FakeResolver()
+        self._change = change
+
+    def resolve(self, request: JobRequest, run_id: RunId) -> ResolvedJob | Infeasible:
+        return self._change(request, self._fake.resolve(request, run_id))
+
+
+def _on(
+    fixture: JobRequest, change: Callable[[ResolvedTrainingJob], ResolvedJob | Infeasible]
+) -> _Change:
+    def changed(request: JobRequest, result: ResolvedJob | Infeasible) -> ResolvedJob | Infeasible:
+        if request != fixture or isinstance(result, Infeasible):
+            return result
+        return change(result)
+
+    return changed
+
+
+def _infeasible(result: ResolvedTrainingJob) -> Infeasible:
+    return Infeasible(
+        request=result.request, reason="no", nearest=fixtures.default_proxy_training_request()
+    )
+
+
+def _other_request(result: ResolvedTrainingJob) -> ResolvedTrainingJob:
+    request = TrainingJobRequest.model_validate({**dict(result.request), "seed": 42})
+    seed = _marks(result, proxy__seed=Origin.USER)
+    proxy = TrainingJob.model_validate({**dict(_proxy_of(result)), "seed": 42})
+    return _rebuilt(result, request=request, proxy=proxy, origins=seed)
+
+
+def _another_preset_plan(result: ResolvedTrainingJob) -> ResolvedTrainingJob:
+    plan = ParallelPlan.model_validate(
+        {**dict(result.target.plan), "pipeline_model_parallel_size": 2, "data_parallel_size": 8}
+    )
+    return _rebuilt(
+        result, target=TrainingTarget.model_validate({**dict(result.target), "plan": plan})
+    )
+
+
+def _target_unlike_proxy(result: ResolvedTrainingJob) -> ResolvedTrainingJob:
+    plan = ParallelPlan(micro_batch_size=4, global_batch_size=32, seq_length=512)
+    return _rebuilt(
+        result, target=TrainingTarget.model_validate({**dict(result.target), "plan": plan})
+    )
+
+
+def _off_default_ratio(result: ResolvedTrainingJob) -> ResolvedTrainingJob:
+    tokens = Value(
+        magnitude=30 * result.target_estimate.parameters.magnitude,
+        unit=Unit.TOKENS,
+        provenance=Provenance.MODELED,
+    )
+    return _rebuilt(
+        result,
+        target=TrainingTarget.model_validate({**dict(result.target), "training_tokens": tokens}),
+    )
+
+
+def _half_the_proxy_steps(result: ResolvedTrainingJob) -> ResolvedTrainingJob:
+    proxy = _proxy_of(result)
+    estimate = result.proxy_estimate
+    assert estimate is not None
+    steps = proxy.steps // 2
+    host = fixtures.desktop_cluster()
+    run = FakePerformanceModel().training_run(
+        proxy.model,
+        proxy.plan,
+        host,
+        host.placement(nodes=(0,), accelerators_per_node=1),
+        fixtures.h100_calibration(),
+        Value(
+            magnitude=steps * proxy.plan.tokens_per_step,
+            unit=Unit.TOKENS,
+            provenance=Provenance.MODELED,
+        ),
+    )
+    return _rebuilt(
+        result,
+        proxy=TrainingJob.model_validate({**dict(proxy), "steps": steps}),
+        proxy_estimate=Estimate(parameters=estimate.parameters, run=run, memory=estimate.memory),
+    )
+
+
+def _misreported_conflict(result: ResolvedTrainingJob) -> ResolvedTrainingJob:
+    conflict = Conflict.model_validate({**dict(result.conflicts[0]), "used": _ratio(30)})
+    return _rebuilt(result, conflicts=(conflict,))
+
+
+def _unreported_conflict(result: ResolvedTrainingJob) -> ResolvedTrainingJob:
+    return _rebuilt(result, conflicts=())
+
+
+class _Unstable:
+    """A resolver whose seed changes each time it resolves."""
+
+    def __init__(self) -> None:
+        self._fake = FakeResolver()
+        self._calls = 0
+
+    def resolve(self, request: JobRequest, run_id: RunId) -> ResolvedJob | Infeasible:
+        self._calls += 1
+        result = self._fake.resolve(request, run_id)
+        if isinstance(result, Infeasible) or result.proxy is None:
+            return result
+        proxy = TrainingJob.model_validate({**dict(result.proxy), "seed": self._calls})
+        return _rebuilt(result, proxy=proxy)
+
+
+class _FixedRunId:
+    def __init__(self) -> None:
+        self._fake = FakeResolver()
+
+    def resolve(self, request: JobRequest, run_id: RunId) -> ResolvedJob | Infeasible:
+        return self._fake.resolve(request, RunId("run-1"))
+
+
+class _InfeasibleNearest:
+    """Gives the oversized request a nearest one it also finds infeasible."""
+
+    def __init__(self) -> None:
+        self._fake = FakeResolver()
+        self._dead_end = TrainingJobRequest.model_validate(
+            {**dict(fixtures.oversized_proxy_training_request()), "seed": 5}
+        )
+
+    def resolve(self, request: JobRequest, run_id: RunId) -> ResolvedJob | Infeasible:
+        if request == self._dead_end:
+            return Infeasible(
+                request=request, reason="no", nearest=fixtures.oversized_proxy_training_request()
+            )
+        result = self._fake.resolve(request, run_id)
+        if isinstance(result, Infeasible):
+            return Infeasible(request=request, reason=result.reason, nearest=self._dead_end)
+        return result
+
+
+_BROKEN: list[tuple[str, Resolver, str]] = [
+    (
+        "another request",
+        _Broken(_on(fixtures.proxied_training_request(), _other_request)),
+        "another request",
+    ),
+    (
+        "infeasible",
+        _Broken(_on(fixtures.proxied_training_request(), _infeasible)),
+        "gives a Infeasible",
+    ),
+    ("unstable", _Unstable(), "differently twice"),
+    ("fixed run ID", _FixedRunId(), "under the ID given"),
+    ("dead-end nearest", _InfeasibleNearest(), "infeasible too"),
+    (
+        "another preset",
+        _Broken(_on(fixtures.preset_training_request(), _another_preset_plan)),
+        "another preset",
+    ),
+    (
+        "target unlike proxy",
+        _Broken(_on(fixtures.host_budget_training_request(), _target_unlike_proxy)),
+        "target is not the proxy",
+    ),
+    (
+        "off default ratio",
+        _Broken(_on(fixtures.proxied_training_request(), _off_default_ratio)),
+        "30 tokens per parameter",
+    ),
+    (
+        "proxy ratio not kept",
+        _Broken(_on(fixtures.proxied_training_request(), _half_the_proxy_steps)),
+        "trains the proxy on",
+    ),
+    (
+        "misreported conflict",
+        _Broken(_on(fixtures.preset_training_request(), _misreported_conflict)),
+        "does not train",
+    ),
+    (
+        "unreported conflict",
+        _Broken(_on(fixtures.conflicting_budget_training_request(), _unreported_conflict)),
+        "relaxes",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("resolver", "message"), [(r, m) for _, r, m in _BROKEN], ids=[n for n, _, _ in _BROKEN]
+)
+def test_check_resolver_catches_a_resolver_breaking_a_rule(
+    resolver: Resolver, message: str
+) -> None:
+    with pytest.raises(AssertionError, match=message):
+        check_resolver(resolver)

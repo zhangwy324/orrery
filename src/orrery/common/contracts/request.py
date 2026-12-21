@@ -420,6 +420,34 @@ class ResolvedTrainingJob(Contract):
             raise ValueError(f"the request sets {path!r}, so it is kept and marked user")
 
     def _check_user_values(self) -> None:
+        self._check_user_marks()
+        self._check_kept_values()
+
+    def _check_user_marks(self) -> None:
+        t, p = self.request.target, self.request.proxy
+        given = {
+            "target.model": t.model,
+            "target.cluster": t.cluster,
+            "target.plan": t.plan,
+            "target.training_tokens": t.training_tokens or t.tokens_per_parameter,
+            "resources.nodes": t.nodes,
+            "resources.accelerators_per_node": t.accelerators_per_node,
+            "resources.time_limit": t.time_limit,
+            "fidelity": self.request.fidelity,
+            "proxy.model": p.model,
+            "proxy.plan": p.plan,
+            "proxy.dataset": p.dataset,
+            "proxy.tokenizer": p.tokenizer,
+            "proxy.hyperparameters": p.hyperparameters,
+            "proxy.seed": self.request.seed,
+            "proxy.steps": p.training_tokens or p.tokens_per_parameter,
+            "time_budget": p.time_budget,
+        }
+        for path, origin in self.origins.items():
+            if origin is Origin.USER and given.get(path) is None:
+                raise ValueError(f"{path!r} is marked user, but the request does not set it")
+
+    def _check_kept_values(self) -> None:
         t, p = self.request.target, self.request.proxy
         self._kept("target.model", t.model, self.target.model)
         self._kept("target.cluster", t.cluster, self.target.cluster)
