@@ -5,28 +5,8 @@ from typing import ClassVar, Self
 from pydantic import model_validator
 
 from orrery.common.contracts.hardware import ClusterSpec, check_measure
-from orrery.common.contracts.workload import (
-    FactoryModel,
-    HuggingFaceModel,
-    KnobRole,
-    ModelSpec,
-    ParallelPlan,
-)
+from orrery.common.contracts.workload import ModelSpec, ParallelPlan, max_context
 from orrery.common.core import Contract, Dimension, NonBlank, Provenance, Value
-
-
-def _max_context(model: ModelSpec) -> int | None:
-    """The longest sequence the model's contract states it takes, or None if it states none."""
-    match model:
-        case HuggingFaceModel(config=dict() as config):
-            value = config.get("max_position_embeddings")
-        case FactoryModel(config=dict() as config, scaling_knobs=knobs):
-            keys = [knob.key for knob in knobs if knob.role is KnobRole.CONTEXT]
-            value = config.get(keys[0]) if keys else None
-        case _:
-            value = None
-    # Only an integer states a maximum: a float or a bool is not parsed as one (P9).
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 class Preset(Contract):
@@ -68,10 +48,10 @@ class Preset(Contract):
                 f"the plan needs {self.plan.world_size} accelerators, but the cluster has "
                 f"{self.cluster.accelerator_count}"
             )
-        max_context = _max_context(self.model)
-        if max_context is not None and self.plan.seq_length > max_context:
+        context = max_context(self.model)
+        if context is not None and self.plan.seq_length > context:
             raise ValueError(
                 f"the plan's sequence length {self.plan.seq_length} exceeds the model's "
-                f"maximum of {max_context}"
+                f"maximum of {context}"
             )
         return self

@@ -194,6 +194,20 @@ ModelSpec = Annotated[HuggingFaceModel | FactoryModel, Field(discriminator="kind
 """A model, as a Hugging Face model or a factory model; JSON tells them apart by ``kind``."""
 
 
+def max_context(model: ModelSpec) -> int | None:
+    """The longest sequence the model's contract states it takes, or None if it states none."""
+    match model:
+        case HuggingFaceModel(config=dict() as config):
+            value = config.get("max_position_embeddings")
+        case FactoryModel(config=dict() as config, scaling_knobs=knobs):
+            keys = [knob.key for knob in knobs if knob.role is KnobRole.CONTEXT]
+            value = config.get(keys[0]) if keys else None
+        case _:
+            value = None
+    # Only an integer states a maximum: a float or a bool is not parsed as one (P9).
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 class Recompute(StrEnum):
     """Activation recomputation, as Megatron-LM's ``--recompute-granularity`` names it."""
 
