@@ -1470,7 +1470,8 @@ def check_lab_api(
       to cancel;
     - cancel a pending and a running job, freeing its nodes;
     - fail a running job's node, and restart the job;
-    - end every job, once, by the time its work is long done;
+    - end every job, once, by the time its work is long done, completing the restarted job
+      and each it never cancels or fails;
     - keep accounting that agrees with its events and charges every job that ran
       accelerator time;
     - number snapshots from 1 at the clock's time;
@@ -1618,6 +1619,8 @@ def _check_lab(lab: LabAPI, who: str) -> None:
         raise AssertionError("a lab does not restart a job whose node failed")
     if ended[first] is not JobState.COMPLETED:
         raise AssertionError("a lab does not complete a restarted job")
+    if any(ended[j] is not JobState.COMPLETED for j in ended if j not in (first, pending[0])):
+        raise AssertionError("a lab does not complete a job nobody cancelled or failed")
     late = lab.submit(
         lab.confirm(_resolved(lab, fixtures.host_budget_training_request()), accept_defaults=True)
     )
