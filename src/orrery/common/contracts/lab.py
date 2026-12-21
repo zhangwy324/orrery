@@ -292,13 +292,14 @@ class LabAPI(Protocol):
 
         Gives the promotion as it is now; ``promotion`` reads it as the clock runs on. It
         ends promoted, the move recording the gate results, unless a gate failed and there
-        is no ``override``; with every gate passed nothing is overridden (FR-MR-2, 3).
+        is no ``override``, or the registry refuses the move as it ends; with every gate
+        passed nothing is overridden (FR-MR-2, 3).
         Refused, before any gate runs, for a version not registered, the stage it is in, a
         blank actor or reason, and a version with a promotion running (T58-D1 to T58-D3).
         Box 4's release module runs the gates as eval jobs on the clock (T2-D9).
         """
         ...
 
-    def promotion(self, id: int) -> Promotion:
-        """The promotion numbered ``id``, as of now. Refused for one the lab did not start."""
+    def promotion(self, number: int) -> Promotion:
+        """The promotion numbered ``number``, as of now. Refused for one the lab did not start."""
         ...

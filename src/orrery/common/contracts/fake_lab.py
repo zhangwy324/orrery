@@ -471,16 +471,16 @@ class FakeLab:
             self._end_promotion(promotion.id)
         return self._promotions[-1]
 
-    def promotion(self, id: int) -> Promotion:
-        if isinstance(id, bool) or not isinstance(id, int):  # pyright: ignore[reportUnnecessaryIsInstance]
-            raise ValueError(f"not a promotion number: {id!r}")
-        if not 1 <= id <= len(self._promotions):
-            raise ValueError(f"the lab started no promotion {id}")
-        return self._promotions[id - 1]
+    def promotion(self, number: int) -> Promotion:
+        if isinstance(number, bool) or not isinstance(number, int):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise ValueError(f"not a promotion number: {number!r}")
+        if not 1 <= number <= len(self._promotions):
+            raise ValueError(f"the lab started no promotion {number}")
+        return self._promotions[number - 1]
 
-    def _end_promotion(self, id: int) -> None:
-        promotion = self._promotions[id - 1]
-        gates = self._gating.pop(id)
+    def _end_promotion(self, number: int) -> None:
+        promotion = self._promotions[number - 1]
+        gates = self._gating[number]
         ended: dict[str, object] = {"ended": self._now, "gates": gates}
         failed = any(not gate.passed for gate in gates)
         if failed and not promotion.override:
@@ -503,7 +503,8 @@ class FakeLab:
                 ended |= {"state": PromotionState.REFUSED, "refusal": str(error)}
             else:
                 ended |= {"state": PromotionState.PROMOTED, "version": version}
-        self._promotions[id - 1] = Promotion.model_validate({**dict(promotion), **ended})
+        self._promotions[number - 1] = Promotion.model_validate({**dict(promotion), **ended})
+        del self._gating[number]
 
     def _gate(self, spec: ScriptedGate, checkpoint: CheckpointRef) -> GateResult:
         score = Value(magnitude=spec.score, unit=Unit.ONE, provenance=Provenance.MEASURED)
@@ -571,12 +572,12 @@ class FakeLab:
         times.extend(n.down_until for n in self._nodes if n.down_until is not None)
         if self._pending_failures:
             times.append(self._pending_failures[0].t)
-        times.extend(self._promotion_end(id) for id in self._gating)
+        times.extend(self._promotion_end(number) for number in self._gating)
         finite = [t for t in times if math.isfinite(t)]
         return max(min(finite), float(self._now)) if finite else None
 
-    def _promotion_end(self, id: int) -> float:
-        return self._promotions[id - 1].started + self._script.promotion_time
+    def _promotion_end(self, number: int) -> float:
+        return self._promotions[number - 1].started + self._script.promotion_time
 
     def _advance(self, t: float) -> None:
         span = t - self._now
@@ -647,9 +648,9 @@ class FakeLab:
             elif job.time_limit is not None and job.start is not None:
                 if now >= job.start + job.time_limit:
                     self._end(job, JobState.TIMEOUT)
-        for id in sorted(self._gating):
-            if self._promotion_end(id) <= now:
-                self._end_promotion(id)
+        for number in sorted(self._gating):
+            if self._promotion_end(number) <= now:
+                self._end_promotion(number)
         self._schedule()
 
     def _reached(self, remaining: float) -> bool:

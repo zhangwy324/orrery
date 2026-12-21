@@ -676,13 +676,16 @@ def test_a_promotion_with_a_failed_gate_ends_refused_at_its_end(tmp_path: Path) 
 
 
 def test_a_version_with_a_promotion_running_cannot_start_another(tmp_path: Path) -> None:
-    lab = _timed(tmp_path)
-    run = _trained(lab)
+    lab = _timed(tmp_path, _loss_gate(3.4))
+    run = _trained(lab)  # run-1
     version = lab.register(fixtures.CHAT_MODEL, run, "dev")
     other = lab.register(fixtures.CHAT_MODEL, run, "dev")
-    lab.promote(version.ref, Stage.STAGING, "dev", "ready")
-    with pytest.raises(ValueError, match="is running"):
-        lab.promote(version.ref, Stage.ARCHIVED, "dev", "changed my mind")
+    lab.promote(version.ref, Stage.STAGING, "dev", "ready")  # its gate is run-2
+    for stage in (Stage.STAGING, Stage.ARCHIVED):
+        with pytest.raises(ValueError, match="is running"):
+            lab.promote(version.ref, stage, "dev", "changed my mind")
+    _submit(lab, fixtures.host_budget_training_request())
+    assert lab.queue()[-1].run_id == "run-3"  # no refused promotion's gate took a run ID
     assert lab.promote(other.ref, Stage.STAGING, "dev", "ready").id == 2  # another version may
     lab.run_until(VirtualTime(lab.now() + 600))
     assert lab.promote(version.ref, Stage.ARCHIVED, "dev", "superseded").id == 3  # once ended
@@ -713,13 +716,13 @@ def test_a_promotion_with_a_blank_reason_is_refused_before_any_gate_runs(
     assert lab.queue()[0].run_id == "run-2"  # no gate took a run ID
 
 
-@pytest.mark.parametrize("id", [0, 2, True, "1"])
-def test_a_promotion_the_lab_did_not_start_cannot_be_read(tmp_path: Path, id: object) -> None:
+@pytest.mark.parametrize("number", [0, 2, True, "1"])
+def test_a_promotion_the_lab_did_not_start_cannot_be_read(tmp_path: Path, number: object) -> None:
     lab = _timed(tmp_path)
     version = lab.register(fixtures.CHAT_MODEL, _trained(lab), "dev")
     lab.promote(version.ref, Stage.STAGING, "dev", "ready")
     with pytest.raises(ValueError, match="promotion"):
-        lab.promotion(id)  # pyright: ignore[reportArgumentType]
+        lab.promotion(number)  # pyright: ignore[reportArgumentType]
 
 
 def test_a_script_with_a_negative_promotion_time_is_refused() -> None:
@@ -760,6 +763,7 @@ def test_a_promotion_round_trips(tmp_path: Path) -> None:
     [
         ("started", {"ended": VirtualTime(1)}, "running promotion has no end"),
         ("started", {"refusal": "no"}, "running promotion has no end"),
+        ("started", {"version": "ended"}, "running promotion has no end"),
         ("ended", {"ended": None}, "no earlier than it started"),
         ("ended", {"ended": VirtualTime(0)}, "no earlier than it started"),
         ("ended", {"state": PromotionState.REFUSED}, "a refusal and no version"),
@@ -784,11 +788,21 @@ def test_a_promotion_holds_together(
 ) -> None:
     started, ended = _promotion_of(tmp_path)
     base = dict(started if which == "started" else ended)
+    fields = {k: ended.version if v == "ended" else v for k, v in fields.items()}
     if match is None:
         Promotion.model_validate({**base, **fields})
         return
     with pytest.raises(ValidationError, match=match):
         Promotion.model_validate({**base, **fields})
+
+
+def test_an_overridden_move_is_a_promotion_with_an_override(tmp_path: Path) -> None:
+    lab = _gated(tmp_path, _loss_gate(3.6))
+    version = lab.register(fixtures.CHAT_MODEL, _trained(lab), "dev")
+    overridden = lab.promote(version.ref, Stage.STAGING, "lead", "known flake", override=True)
+    assert _moved(overridden).history[-1].overridden
+    with pytest.raises(ValidationError, match="not this promotion"):
+        Promotion.model_validate({**dict(overridden), "override": False})
 
 
 def test_a_promoted_version_must_have_moved(tmp_path: Path) -> None:
@@ -859,6 +873,8 @@ class _PromotesWithoutAReason(FakeLab):
 
 
 class _NeverEndsAPromotion(FakeLab):
+    """Shows every promotion running, so refuses another of a version it promoted."""
+
     def promote(
         self,
         ref: ModelVersionRef,
@@ -868,10 +884,18 @@ class _NeverEndsAPromotion(FakeLab):
         *,
         override: bool = False,
     ) -> Promotion:
+        promoted: list[ModelVersionRef] = []
+        while True:
+            try:
+                promoted.append(self.promotion(len(promoted) + 1).ref)
+            except ValueError:
+                break
+        if ref in promoted:
+            raise ValueError(f"a promotion of {ref} is running")
         return self.promotion(super().promote(ref, stage, actor, reason, override=override).id)
 
-    def promotion(self, id: int) -> Promotion:
-        promotion = super().promotion(id)
+    def promotion(self, number: int) -> Promotion:
+        promotion = super().promotion(number)
         running = {"state": PromotionState.RUNNING, "ended": None, "gates": ()}
         return Promotion.model_validate({**dict(promotion), **running, "version": None})
 
@@ -896,11 +920,49 @@ class _StartsASecondPromotion(FakeLab):
             return self.promotion(1)
 
 
+class _StartsAnotherStagesPromotion(FakeLab):
+    """A promotion of a version to another stage while one runs gives back the first."""
+
+    def promote(
+        self,
+        ref: ModelVersionRef,
+        stage: Stage,
+        actor: str,
+        reason: str,
+        *,
+        override: bool = False,
+    ) -> Promotion:
+        try:
+            return super().promote(ref, stage, actor, reason, override=override)
+        except ValueError as error:
+            running = self.promotion(1)
+            if "is running" not in str(error) or stage is running.stage:
+                raise
+            return running
+
+
+class _EndsAPromotionLater(FakeLab):
+    """Reports an ended promotion as ending an hour after the clock's time."""
+
+    def promotion(self, number: int) -> Promotion:
+        promotion = super().promotion(number)
+        if promotion.version is None or promotion.ended is None:
+            return promotion
+        later = VirtualTime(promotion.ended + 3600)
+        version = promotion.version
+        change = version.history[-1]
+        moved = change.model_validate({**dict(change), "t": later})
+        version = version.model_validate(
+            {**dict(version), "history": (*version.history[:-1], moved)}
+        )
+        return Promotion.model_validate({**dict(promotion), "ended": later, "version": version})
+
+
 class _ShiftsAnEndedPromotionsStart(FakeLab):
     shifts = PromotionState.PROMOTED
 
-    def promotion(self, id: int) -> Promotion:
-        promotion = super().promotion(id)
+    def promotion(self, number: int) -> Promotion:
+        promotion = super().promotion(number)
         if promotion.state is not self.shifts:
             return promotion
         return Promotion.model_validate({**dict(promotion), "started": VirtualTime(0)})
@@ -923,15 +985,15 @@ class _NumbersPromotionsFromTwo(FakeLab):
         promotion = super().promote(ref, stage, actor, reason, override=override)
         return self.promotion(promotion.id + 1)
 
-    def promotion(self, id: int) -> Promotion:
-        promotion = super().promotion(id - 1)
-        return Promotion.model_validate({**dict(promotion), "id": id})
+    def promotion(self, number: int) -> Promotion:
+        promotion = super().promotion(number - 1)
+        return Promotion.model_validate({**dict(promotion), "id": number})
 
 
 class _ReadsAnyPromotion(FakeLab):
-    def promotion(self, id: int) -> Promotion:
+    def promotion(self, number: int) -> Promotion:
         try:
-            return super().promotion(id)
+            return super().promotion(number)
         except ValueError:
             return super().promotion(1)
 
@@ -1022,6 +1084,8 @@ _TIMED = LabScript(promotion_time=600)
         (_StartsASecondPromotion, _TIMED, "takes a second promotion of a version while one runs"),
         (_ShiftsAnEndedPromotionsStart, _TIMED, "record a promotion as made"),
         (_ShiftsARunningPromotionsStart, _TIMED, "read a promotion back as it started"),
+        (_StartsAnotherStagesPromotion, _TIMED, "takes a second promotion of a version"),
+        (_EndsAPromotionLater, _TIMED, "ends a promotion after the clock's time"),
         (
             FakeLab,
             LabScript(gates=FrozenMap({"staging": (_loss_gate(3.4),)})),

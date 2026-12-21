@@ -1753,12 +1753,13 @@ def _promoted(
         promotion = lab.promotion(started.id)
         if promotion.state is not PromotionState.RUNNING:
             break
-        _refuses(
-            "a second promotion of a version while one runs",
-            lambda: lab.promote(ref, stage, actor, reason),
-            lab.events,
-            who=who,
-        )
+        for other in Stage:  # to any stage: one promotion of a version at a time
+            _refuses(
+                "a second promotion of a version while one runs",
+                lambda other=other: lab.promote(ref, other, actor, reason),
+                lab.events,
+                who=who,
+            )
         lab.run_until(VirtualTime(begin + step))
         step *= 2
     promotion = lab.promotion(started.id)
@@ -1766,6 +1767,8 @@ def _promoted(
         raise AssertionError(f"{who} never ends a promotion")
     if promotion.state is not PromotionState.PROMOTED:
         raise AssertionError(f"{who} refuses a promotion with no gates: {promotion.refusal}")
+    if promotion.ended is None or promotion.ended > lab.now():
+        raise AssertionError(f"{who} ends a promotion after the clock's time")
     fields = ("id", "ref", "stage", "actor", "reason", "override", "started")
     if any(getattr(promotion, f) != getattr(started, f) for f in fields):
         raise AssertionError(f"{who} does not record a promotion as made")
