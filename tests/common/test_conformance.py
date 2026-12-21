@@ -330,6 +330,14 @@ class _RoomyServing(_ServingMemoryEdit):
         return memory.model_copy(update={"capacity": _modeled(memory.capacity, 1e15)})
 
 
+class _AssumedServingMemory(_ServingMemoryEdit):
+    """Its KV tokens are labelled Assumed, built without validation."""
+
+    def edit(self, memory: ServingMemory, layout: ServingLayout) -> ServingMemory:
+        assumed = memory.kv_tokens.model_copy(update={"provenance": Provenance.ASSUMED})
+        return ServingMemory.model_construct(**{**dict(memory), "kv_tokens": assumed})
+
+
 class _UnsettledServingMemory(_ServingMemoryEdit):
     def __init__(self) -> None:
         self.calls = 0
@@ -391,6 +399,7 @@ class _Flat(FakePerformanceModel):
         (_UnsettledServing(), "serving_iteration gives different costs"),
         (_RoomyServing(), "serving memory offers more than the accelerator's memory"),
         (_UnsettledServingMemory(), "serving_memory gives different reports"),
+        (_AssumedServingMemory(), "ServingMemory does not read back from its JSON"),
         (
             _FewerTokens("kv_cache_precision", Precision.FP8),
             "an FP8 KV cache holds fewer tokens than a BF16 one",

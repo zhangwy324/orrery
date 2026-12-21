@@ -154,7 +154,7 @@ def test_serving_memory_is_exact_and_derived_from_its_parts() -> None:
     assert set(inputs) == {"capacity", "weights", "kv_cache_per_token"}
 
 
-def test_weights_that_fill_the_usable_memory_leave_no_kv_tokens_or_are_refused() -> None:
+def test_weights_beyond_the_usable_memory_are_refused() -> None:
     preset = fixtures.large_dense_preset()
     config = preset.model.config
     assert isinstance(config, dict)
