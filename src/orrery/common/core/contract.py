@@ -127,8 +127,9 @@ class Contract(BaseModel, metaclass=_ContractMeta):
         super().__pydantic_on_complete__()
         cls._check_field_types()
 
+    # Not mutated: pydantic calls it while defining Contract itself, before mutmut can route it.
     @classmethod
-    def _check_field_types(cls) -> None:
+    def _check_field_types(cls) -> None:  # pragma: no mutate block
         if not isinstance(cls.mutable_fields, frozenset):  # pyright: ignore[reportUnnecessaryIsInstance]
             raise TypeError(f"{cls.__name__}.mutable_fields must be a frozenset of field names")
         unknown = cls.mutable_fields - set(cls.model_fields)

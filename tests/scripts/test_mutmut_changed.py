@@ -1,0 +1,272 @@
+"""The helper that runs mutmut on the functions a branch changed (``scripts/mutmut_changed.py``)."""
+
+import subprocess
+from pathlib import Path
+
+import mutmut_changed as mc
+import pytest
+
+PATH = "src/orrery/box/mod.py"
+SOURCE = '''\
+"""A module."""
+
+LIMIT = 3
+
+
+def top(x: int) -> int:
+    def inner(y: int) -> int:
+        return y + 1
+
+    return inner(x) * LIMIT
+
+
+@staticmethod
+def decorated() -> int:
+    return 1
+
+
+class Thing:
+    size = 2
+
+    def method(self) -> int:
+        return self.size + 1
+
+    @classmethod
+    def build(cls) -> "Thing":
+        return cls()
+
+    class Inner:
+        def deep(self) -> int:
+            return 0
+
+
+async def later() -> int:
+    return 2
+'''
+
+
+def test_changed_lines_reads_added_and_modified_hunks() -> None:
+    diff = (
+        "diff --git a/src/a.py b/src/a.py\n"
+        "--- a/src/a.py\n"
+        "+++ b/src/a.py\n"
+        "@@ -3,2 +3,3 @@ def f():\n"
+        "-old\n-old\n+new\n+new\n+new\n"
+        "@@ -10 +11 @@ def g():\n"
+        "-old\n+new\n"
+    )
+    assert mc.changed_lines(diff) == {"src/a.py": frozenset({3, 4, 5, 11})}
+
+
+def test_changed_lines_marks_the_line_before_a_pure_deletion() -> None:
+    diff = "+++ b/src/a.py\n@@ -7,2 +6,0 @@\n-gone\n-gone\n"
+    assert mc.changed_lines(diff) == {"src/a.py": frozenset({6})}
+
+
+def test_changed_lines_ignores_a_deletion_at_the_top_of_a_file() -> None:
+    assert mc.changed_lines("+++ b/src/a.py\n@@ -1,2 +0,0 @@\n-x\n-y\n") == {}
+
+
+def test_changed_lines_skips_deleted_and_non_python_files() -> None:
+    diff = (
+        "--- a/src/gone.py\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-x\n-y\n"
+        "--- a/src/data.yaml\n+++ b/src/data.yaml\n@@ -1 +1 @@\n-a: 1\n+a: 2\n"
+        "--- a/src/kept.py\n+++ b/src/kept.py\n@@ -2 +2 @@\n-x = 1\n+x = 2\n"
+    )
+    assert mc.changed_lines(diff) == {"src/kept.py": frozenset({2})}
+
+
+def test_changed_lines_never_reads_hunk_content_as_headers() -> None:
+    # Added lines whose text is "++ b/src/other.py" and "@@ -9 +9 @@".
+    diff = "+++ b/src/a.py\n@@ -1 +1,3 @@\n-x\n+++ b/src/other.py\n+@@ -9 +9 @@\n+y\n"
+    assert mc.changed_lines(diff) == {"src/a.py": frozenset({1, 2, 3})}
+
+
+def test_changed_lines_skips_no_newline_markers() -> None:
+    diff = (
+        "+++ b/src/a.py\n@@ -1 +1 @@\n-x\n\\ No newline at end of file\n+++ b/src/b.py\n"
+        "\\ No newline at end of file\n"
+        "+++ b/src/c.py\n@@ -4 +4 @@\n-x\n+y\n"
+    )
+    assert mc.changed_lines(diff) == {"src/a.py": frozenset({1}), "src/c.py": frozenset({4})}
+
+
+def test_changed_lines_from_a_real_git_diff(tmp_path: Path) -> None:
+    _init(tmp_path)
+    module = tmp_path / "src" / "m.py"
+    module.parent.mkdir()
+    module.write_text("a = 1\nb = 2\nc = 3\nd = 4\n", encoding="utf-8")
+    _commit(tmp_path)
+    module.write_text("a = 1\nB = 2\nc = 3\nd = 4\ne = 5\n", encoding="utf-8")
+    diff = subprocess.run(
+        ["git", "-C", str(tmp_path), "diff", "-U0", "--no-color"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert mc.changed_lines(diff) == {"src/m.py": frozenset({2, 5})}
+
+
+def test_module_name_follows_mutmut() -> None:
+    assert mc.module_name("src/orrery/a/b.py") == "orrery.a.b"
+    assert mc.module_name("src/orrery/a/__init__.py") == "orrery.a"
+
+
+def _keys(lines: set[int], path: str = PATH) -> list[str]:
+    return [f.key for f in mc.changed_code(path, SOURCE, frozenset(lines)).functions]
+
+
+def test_a_change_in_a_function_names_that_function() -> None:
+    assert _keys({10}) == ["orrery.box.mod.x_top"]
+
+
+def test_a_change_in_a_nested_function_names_the_enclosing_one() -> None:
+    assert _keys({8}) == ["orrery.box.mod.x_top"]
+
+
+def test_a_change_in_a_method_names_it_with_its_class() -> None:
+    sep = mc.CLASS_SEPARATOR
+    assert _keys({22}) == [f"orrery.box.mod.x{sep}Thing{sep}method"]
+
+
+def test_a_change_to_a_decorator_counts_as_a_change_to_its_function() -> None:
+    sep = mc.CLASS_SEPARATOR
+    assert _keys({13, 24}) == [
+        "orrery.box.mod.x_decorated",
+        f"orrery.box.mod.x{sep}Thing{sep}build",
+    ]
+
+
+def test_async_functions_count() -> None:
+    assert _keys({34}) == ["orrery.box.mod.x_later"]
+
+
+def test_a_package_init_drops_init_from_the_name() -> None:
+    assert _keys({10}, "src/orrery/box/__init__.py") == ["orrery.box.x_top"]
+
+
+def test_changes_outside_functions_are_listed_apart() -> None:
+    changes = mc.changed_code(PATH, SOURCE, frozenset({3, 10, 19, 28, 29}))
+    assert [f.key for f in changes.functions] == ["orrery.box.mod.x_top"]
+    # Module and class-body lines, and a nested class's methods, which mutmut does not mutate.
+    assert changes.outside == (mc.Outside(PATH, (3, 19, 28, 29)),)
+
+
+def test_a_function_records_its_def_line() -> None:
+    (function,) = mc.changed_code(PATH, SOURCE, frozenset({15})).functions
+    assert (function.path, function.line) == (PATH, 14)
+
+
+def test_parse_results_reads_each_mutant_status() -> None:
+    sep = mc.CLASS_SEPARATOR
+    text = (
+        "    orrery.a.x_f__mutmut_1: killed\n"
+        f"    orrery.a.x{sep}C{sep}m__mutmut_2: survived\n"
+        "    orrery.a.x_f__mutmut_3: no tests\n"
+        "some other line: here\n"
+    )
+    assert mc.parse_results(text) == {
+        "orrery.a.x_f__mutmut_1": "killed",
+        f"orrery.a.x{sep}C{sep}m__mutmut_2": "survived",
+        "orrery.a.x_f__mutmut_3": "no tests",
+    }
+
+
+def test_report_keeps_only_the_changed_functions_mutants_not_killed() -> None:
+    f = mc.Function("orrery.a.x_f", "src/orrery/a.py", 1)
+    statuses = {
+        "orrery.a.x_f__mutmut_1": "killed",
+        "orrery.a.x_f__mutmut_2": "survived",
+        "orrery.a.x_f__mutmut_10": "timeout",
+        "orrery.a.x_fg__mutmut_1": "survived",  # another function sharing the prefix
+        "orrery.a.x_g__mutmut_1": "survived",
+    }
+    result = mc.report(mc.Changes((f,), ()), statuses)
+    assert result.tested == 1
+    assert result.not_killed == (
+        ("orrery.a.x_f__mutmut_10", "timeout"),
+        ("orrery.a.x_f__mutmut_2", "survived"),
+    )
+    assert result.no_mutants == ()
+
+
+def test_report_lists_changed_functions_mutmut_made_no_mutants_for() -> None:
+    f = mc.Function("orrery.a.x_f", "src/orrery/a.py", 1)
+    g = mc.Function("orrery.a.x_g", "src/orrery/a.py", 5)
+    outside = (mc.Outside("src/orrery/a.py", (9,)),)
+    result = mc.report(mc.Changes((f, g), outside), {"orrery.a.x_g__mutmut_1": "killed"})
+    assert result.tested == 1
+    assert result.not_killed == ()
+    assert result.no_mutants == (f,)
+    assert result.outside == outside
+
+
+def test_render_lists_survivors_and_what_to_check_by_hand() -> None:
+    result = mc.Report(
+        tested=2,
+        not_killed=(("orrery.a.x_f__mutmut_2", "survived"),),
+        no_mutants=(mc.Function("orrery.a.x_g", "src/orrery/a.py", 5),),
+        outside=(mc.Outside("src/orrery/a.py", (1, 2, 3, 7, 9, 10)),),
+    )
+    assert mc.render(result) == (
+        "Not killed in the changed functions (1):\n"
+        "  orrery.a.x_f__mutmut_2: survived\n"
+        "Show one with: uv run mutmut show <mutant>\n"
+        "Changed, but mutmut made no mutants (check by hand):\n"
+        "  src/orrery/a.py:5 orrery.a.x_g\n"
+        "  src/orrery/a.py: lines 1-3, 7, 9-10"
+    )
+
+
+def test_render_says_when_everything_was_killed() -> None:
+    result = mc.Report(3, (), (), ())
+    assert mc.render(result) == "Every mutant in the 3 changed functions was killed."
+
+
+def test_render_says_when_no_changed_function_has_mutants() -> None:
+    result = mc.Report(0, (), (), (mc.Outside("src/a.py", (4,)),))
+    assert mc.render(result) == (
+        "No changed function has mutants.\n"
+        "Changed, but mutmut made no mutants (check by hand):\n"
+        "  src/a.py: line 4"
+    )
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+
+def _init(repo: Path) -> None:
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test")
+    _git(repo, "config", "core.autocrlf", "false")
+
+
+def _commit(repo: Path) -> None:
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "base")
+
+
+def test_main_without_changed_functions_does_not_run_mutmut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _init(tmp_path)
+    module = tmp_path / "src" / "orrery" / "mod.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("LIMIT = 1\n\n\ndef f() -> int:\n    return LIMIT\n", encoding="utf-8")
+    _commit(tmp_path)
+    # Changed after the base: a module-level line, uncommitted.
+    module.write_text("LIMIT = 2\n\n\ndef f() -> int:\n    return LIMIT\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    def no_mutmut(*args: str) -> subprocess.CompletedProcess[str]:
+        raise AssertionError(f"mutmut ran: {args}")
+
+    monkeypatch.setattr(mc, "_mutmut", no_mutmut)
+    assert mc.main(["--base", "main"]) == 0
+    assert capsys.readouterr().out == (
+        "No changed function has mutants.\n"
+        "Changed, but mutmut made no mutants (check by hand):\n"
+        "  src/orrery/mod.py: line 1\n"
+    )
