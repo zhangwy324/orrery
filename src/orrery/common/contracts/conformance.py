@@ -408,11 +408,17 @@ def check_tracker(make_tracker: Callable[[], Tracker]) -> None:
     )
     step_time = Value(magnitude=1.5, unit=Unit.S, provenance=Provenance.MODELED)
     lower = Value(magnitude=2.9, unit=Unit.ONE, provenance=Provenance.MEASURED)
-    run.log({"train/loss": loss, "perf/step_time": step_time}, 0, VirtualTime(0))
-    run.log({"eval/loss": loss}, 0, VirtualTime(0))
-    run.log({"train/loss": lower}, 5, VirtualTime(90))
+    _takes(
+        "a first log",
+        lambda: run.log({"train/loss": loss, "perf/step_time": step_time}, 0, VirtualTime(0)),
+    )
+    _takes("a second log at one step", lambda: run.log({"eval/loss": loss}, 0, VirtualTime(0)))
+    _takes("a later log", lambda: run.log({"train/loss": lower}, 5, VirtualTime(90)))
     # Box 4 stamps Measured values ahead of the clock (T10-D5), its own at the clock's time.
-    run.log({"perf/step_time": step_time}, 5, VirtualTime(80))
+    _takes(
+        "an earlier time under another key",
+        lambda: run.log({"perf/step_time": step_time}, 5, VirtualTime(80)),
+    )
     expected = {
         "train/loss": (
             LoggedValue(step=0, t=VirtualTime(0), value=loss),
@@ -435,7 +441,12 @@ def check_tracker(make_tracker: Callable[[], Tracker]) -> None:
     def history() -> object:
         return {key: run.history(key) for key in (*expected, "x", "y")}
 
-    _refuses("a second run with the same ID", lambda: tracker.init(record, "other"), history)
+    _refuses(
+        "a second run with the same ID",
+        lambda: tracker.init(record, "other"),
+        history,
+        lambda: (run.record, run.project),
+    )
     other = RunRecord.model_validate({**dict(record), "run_id": RunId("run-2")})
     _refuses("a blank project", lambda: tracker.init(other, " "), history)
     t91 = VirtualTime(91)
@@ -465,8 +476,8 @@ def check_tracker(make_tracker: Callable[[], Tracker]) -> None:
     if run.history("x") != (LoggedValue(step=5, t=t91, value=loss),):
         raise AssertionError("a run does not take a valid log after refusing others")
 
-    run.log_artifact("loss-curve", "plots/loss.png")
-    run.log_artifact("config", "config.yaml")
+    _takes("an artifact", lambda: run.log_artifact("loss-curve", "plots/loss.png"))
+    _takes("a second artifact", lambda: run.log_artifact("config", "config.yaml"))
     refs = (
         ArtifactRef(name="loss-curve", path="plots/loss.png"),
         ArtifactRef(name="config", path="config.yaml"),
@@ -489,6 +500,8 @@ def check_tracker(make_tracker: Callable[[], Tracker]) -> None:
         "a/b ",
         "NUL",
         "x/com1.txt",
+        "NUL .txt",
+        "lpt0",
     )
     for path in outside:
         _refuses(
@@ -506,8 +519,8 @@ def check_tracker(make_tracker: Callable[[], Tracker]) -> None:
     detached = tracker.init(
         RunRecord.model_validate({**dict(record), "run_id": RunId("run-3")}), "p"
     )
-    detached.log({"train/loss": loss}, 0, None)
-    detached.log({"train/loss": lower}, 1, None)
+    _takes("a detached log", lambda: detached.log({"train/loss": loss}, 0, None))
+    _takes("a later detached log", lambda: detached.log({"train/loss": lower}, 1, None))
     if detached.history("train/loss") != (
         LoggedValue(step=0, t=None, value=loss),
         LoggedValue(step=1, t=None, value=lower),

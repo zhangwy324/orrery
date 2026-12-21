@@ -37,7 +37,8 @@ class ArtifactRef(Contract):
     folder on Windows and POSIX: each part is ASCII letters, digits, ``_``, ``-``, ``.`` and
     spaces, starting and ending with a letter, digit, ``_`` or ``-`` (so no ``.``, ``..``,
     empty part, absolute path, drive, colon or backslash, and nothing Windows trims), and
-    is no Windows device name (``NUL``, ``com1.txt``) (T10-D21). The file itself is at
+    is no Windows device name (``NUL``, ``com1.txt``) (T10-D21). Paths differing only in
+    case name one file on Windows. The file itself is at
     ``LabDir(lab).run(run_id).artifacts / path``; the tracker keeps only the reference.
     """
 
@@ -55,7 +56,7 @@ class ArtifactRef(Contract):
 
 _PATH_PART = re.compile(r"[A-Za-z0-9_-]([A-Za-z0-9_. -]*[A-Za-z0-9_-])?")
 _DEVICES = frozenset(
-    {"CON", "PRN", "AUX", "NUL"} | {f"{port}{n}" for port in ("COM", "LPT") for n in range(1, 10)}
+    {"CON", "PRN", "AUX", "NUL"} | {f"{port}{n}" for port in ("COM", "LPT") for n in range(10)}
 )
 
 

@@ -113,6 +113,8 @@ def test_an_artifact_path_outside_the_folder_is_refused(path: str) -> None:
         "x/com1.txt",
         "aux.log",
         "Lpt9",
+        "NUL .txt",
+        "COM0",
         "loss:v2.png",
     ],
 )
