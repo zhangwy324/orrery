@@ -74,6 +74,7 @@ _CASES: list[tuple[Contract, str]] = [
     (fixtures.staged_model_version().history[0], "actor"),
     (fixtures.staged_model_version().history[0], "reason"),
     (fixtures.tiny_dense_model_version(), "registered_by"),
+    (fixtures.training_job_events().events[5], "reason"),
 ]
 
 # NonBlank fields _CASES cannot blank whole: label values, checked in test_metrics, and a
