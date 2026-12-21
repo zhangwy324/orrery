@@ -168,6 +168,15 @@ def test_the_fake_lab_runs_jobs_first_in_first_out(tmp_path: Path) -> None:
     assert second.start == first.end
 
 
+def test_a_job_waits_behind_an_earlier_one_even_when_it_would_fit(tmp_path: Path) -> None:
+    lab = _fake(fixtures.multi_rack_cluster(), LabDir(tmp_path))
+    small = fixtures.host_budget_training_request()  # one node
+    jobs = [_submit(lab, r) for r in (small, fixtures.modeled_training_request(), small)]
+    # 15 nodes are free, enough for the third job, but the second, asking for 16, is first.
+    assert [q.state for q in lab.queue()] == [JobState.RUNNING, JobState.PENDING, JobState.PENDING]
+    assert [q.job_id for q in lab.queue()] == jobs
+
+
 def test_a_modeled_job_runs_for_its_target_estimate(tmp_path: Path) -> None:
     lab = FakeLab(fixtures.multi_rack_cluster(), LabDir(tmp_path))  # no runner needed
     job = _submit(lab, fixtures.modeled_training_request())
@@ -209,6 +218,9 @@ def test_a_real_job_trains_its_proxy_and_logs_it_on_the_clock(tmp_path: Path) ->
     assert [e.step for e in curve] == list(range(1, proxy.steps + 1))
     times = [float(e.t) for e in curve if e.t is not None]
     assert times == sorted(times) and times[-1] == pytest.approx(float(ended.t))
+    # Each step at the time the job's work reached it: a third of the way, a third of the time.
+    third = proxy.steps // 3
+    assert times[third - 1] == pytest.approx(float(ended.t) * third / proxy.steps)
     assert run.finished
     record = RunRecord.model_validate_json(LabDir(tmp_path).run(RunId("run-1")).record.read_text())
     assert record.resolved_request == fixtures.proxied_training_resolution()
