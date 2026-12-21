@@ -100,6 +100,29 @@ class HfModelId(str):
         )
 
 
+class HfDatasetId(str):
+    """A Hugging Face Hub dataset id, ``"org/name"`` or ``"name"``, by the Hub's naming rules.
+
+    The rules are a model id's (``HfModelId``). In JSON it is a plain string.
+    """
+
+    __slots__ = ()
+
+    def __new__(cls, value: str) -> Self:
+        parts = value.split("/") if isinstance(value, str) else []  # pyright: ignore[reportUnnecessaryIsInstance]
+        if not 1 <= len(parts) <= 2 or not all(_HF_PART_RE.fullmatch(p) for p in parts):
+            raise ValueError(f"not a Hugging Face dataset id: {value!r}")
+        return super().__new__(cls, value)
+
+    @classmethod
+    def __get_pydantic_core_schema__(cls, source: Any, handler: GetCoreSchemaHandler) -> CoreSchema:
+        return core_schema.no_info_after_validator_function(
+            cls,
+            core_schema.str_schema(strict=True),
+            serialization=core_schema.plain_serializer_function_ser_schema(str, when_used="json"),
+        )
+
+
 def _config_object(config: JsonValue, what: str) -> dict[str, JsonValue]:
     if not isinstance(config, dict):
         raise ValueError(f"{what} must be a JSON object")

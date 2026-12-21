@@ -14,6 +14,13 @@ from orrery.common.contracts.cost import (
     ServingIterationCost,
     StepCost,
 )
+from orrery.common.contracts.execution import (
+    DataRecord,
+    DatasetSource,
+    HfDatasetId,
+    Hyperparameters,
+    TrainingJob,
+)
 from orrery.common.contracts.fake import FakePerformanceModel
 from orrery.common.contracts.hardware import (
     AcceleratorSpec,
@@ -42,6 +49,7 @@ from orrery.common.contracts.runrecord import RunRecord, SoftwareVersions
 from orrery.common.contracts.standard_metrics import GPU_UTILIZATION, TIME_TO_FIRST_TOKEN
 from orrery.common.contracts.workload import (
     BatchState,
+    HfModelId,
     HuggingFaceModel,
     ParallelPlan,
     Precision,
@@ -532,4 +540,37 @@ def tiny_dense_run_record() -> RunRecord:
         ),
         config={"model": "tiny-dense", "tokens": 240_000_000},
         host_profile=desktop_host_profile(),
+    )
+
+
+def fineweb_edu_source() -> DatasetSource:
+    """FineWeb-Edu's 10B-token sample on the Hugging Face Hub: the default proxy data."""
+    return DatasetSource(
+        dataset=HfDatasetId("HuggingFaceFW/fineweb-edu"), subset="sample-10BT", split="train"
+    )
+
+
+def fineweb_edu_data_record() -> DataRecord:
+    """FineWeb-Edu's sample, used as published, under its ODC-By 1.0 licence (FR-DP-1).
+
+    The tokenizer is an illustrative public Llama tokenizer of the tiny model's vocabulary.
+    """
+    return DataRecord(
+        source=fineweb_edu_source(),
+        licence="ODC-By-1.0",
+        tokenizer=HfModelId("hf-internal-testing/llama-tokenizer"),
+    )
+
+
+def tiny_dense_training_job() -> TrainingJob:
+    """Ten steps of the tiny dense model on FineWeb-Edu, on one device: illustrative settings."""
+    return TrainingJob(
+        run_id=RunId("run-1"),
+        model=tiny_dense_model(),
+        plan=ParallelPlan(micro_batch_size=8, global_batch_size=32, seq_length=512),
+        dataset=fineweb_edu_source(),
+        tokenizer=HfModelId("hf-internal-testing/llama-tokenizer"),
+        steps=10,
+        seed=1234,
+        hyperparameters=Hyperparameters(learning_rate=3e-4, warmup_steps=2, weight_decay=0.1),
     )
