@@ -42,9 +42,10 @@ class HostAccelerator(Contract):
 class HostProfile(Contract):
     """Facts about the host (NFR-1): CPU, memory, OS, GPU if any, and the torch build.
 
-    ``cpu_cores`` counts logical CPUs, as ``os.cpu_count()`` reports them: every hardware
-    thread the OS schedules on, not physical cores, and not the share a process's affinity
-    allows (T56-D1). ``accelerator`` is None on a CPU-only host.
+    ``cpu_cores`` counts logical CPUs, as ``os.cpu_count()`` reports them with no
+    ``PYTHON_CPU_COUNT`` override: every hardware thread the OS schedules on, not physical
+    cores, and not the share a process's affinity allows (T56-D1). ``accelerator`` is None
+    on a CPU-only host.
     """
 
     cpu: NonBlank
