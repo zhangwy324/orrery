@@ -247,6 +247,12 @@ class _StartsWithAnArtifact(_Wrapped):
         return self.inner.artifacts() or (ArtifactRef(name="config", path="config.yaml"),)
 
 
+class _StartsFinished(_Wrapped):
+    @property
+    def finished(self) -> bool:
+        return True
+
+
 def _tracker_of(wrap: Callable[[InMemoryTrackedRun], TrackedRun]) -> Callable[[], Tracker]:
     class _Tracker:
         def __init__(self) -> None:
@@ -280,6 +286,7 @@ class _ReturnsTheTrackedRun:
         (_tracker_of(_ForgetsItsProject), "does not keep its record and project"),
         (_tracker_of(_KeepsAnotherRecord), "does not keep its record and project"),
         (_tracker_of(_StartsWithAnArtifact), "a new run has history"),
+        (_tracker_of(_StartsFinished), "does not keep its record and project"),
         (_tracker_of(_IgnoresFinish), "does not say it is finished"),
         (_tracker_of(_ReversesHistory), "give back what it logged"),
         (_ReturnsTheTrackedRun, "second run with the same ID"),

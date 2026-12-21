@@ -752,7 +752,9 @@ def _check_evals(runner: Runner, lab: LabDir, end: CheckpointRef) -> None:
         raise AssertionError("an eval result does not score each of its job's tasks")
     sources = tuple(record.source for record in result.data)
     if sources != job.datasets or any(r.tokenizer != job.tokenizer for r in result.data):
-        raise AssertionError("an eval result does not record its job's datasets in order")
+        raise AssertionError(
+            "an eval result does not record its job's datasets in order with its tokenizer"
+        )
     handle.kill()
     if handle.alive or handle.result() != result:
         raise AssertionError("a killed eval run to its end does not keep its result")
@@ -1071,25 +1073,25 @@ def check_runner[R: Runner](
     after a relaunch (T11-D13). Then, on the tiny dense eval of that job's last checkpoint,
     an eval must start at step 0, report each batch as a ``StepReport``, and once done give
     a result of its run, checkpoint and suite scoring each task and recording each of its
-    datasets in order, kept after a kill; run beside a live training job whose checkpoint it
-    evaluates, holding its run ID against a training job; it must refuse a result before it
-    is done (killed part way included), steps as a training job does, a second launch while
-    live, and an eval of a checkpoint never saved or of another model or tokenizer; and it
-    must take a launch again once killed. Then, serving that checkpoint, an engine must
-    answer a request with at most ``max_tokens`` tokens, ``length`` only when it gives
-    ``max_tokens``, read a repeated prompt in part from its prefix cache, and give no tpot
-    for one token; it must refuse a request past ``max_model_len``, a request once killed, a
-    second launch while live, and serving a checkpoint never saved or of another model or
-    tokenizer; and it must take a launch again once killed. Then, with ``fail``, a training
-    step or save, an eval step and a request must raise ``RealJobFailed`` with a
-    ``JobFailure`` reason, after refusing a call the contract refuses, the handle alive and
-    holding its run ID until then; afterwards the handle is not alive, its steps done as
-    before the call and every later call refused, and a kill of it does nothing, even to the
-    job its run starts again; a job of another run ID runs on; a save that failed leaves no
-    checkpoint folder; and the run ID is free, so a training job relaunches from its last
-    checkpoint and every kind launches again. A ``RealJobFailed`` where the check expects a
-    refusal or a result fails it with ``AssertionError``. The fake passes it; box 3 must
-    too.
+    datasets in order, each with the job's tokenizer, kept after a kill; run beside a live
+    training job whose checkpoint it evaluates, holding its run ID against a training job;
+    it must refuse a result before it is done (killed part way included), steps as a
+    training job does, a second launch while live, and an eval of a checkpoint never saved
+    or of another model or tokenizer; and it must take a launch again once killed. Then,
+    serving that checkpoint, an engine must answer a request with at most ``max_tokens``
+    tokens, ``length`` only when it gives ``max_tokens``, read a repeated prompt in part
+    from its prefix cache, and give no tpot for one token; it must refuse a request past
+    ``max_model_len``, a request once killed, a second launch while live, and serving a
+    checkpoint never saved or of another model or tokenizer; and it must take a launch again
+    once killed. Then, with ``fail``, a training step or save, an eval step and a request
+    must raise ``RealJobFailed`` with a ``JobFailure`` reason, after refusing a call the
+    contract refuses, the handle alive and holding its run ID until then; afterwards the
+    handle is not alive, its steps done as before the call and every later call refused, and
+    a kill of it does nothing, even to the job its run starts again; a job of another run ID
+    runs on; a save that failed leaves no checkpoint folder; and the run ID is free, so a
+    training job relaunches from its last checkpoint and every kind launches again. A
+    ``RealJobFailed`` where the check expects a refusal or a result fails it with
+    ``AssertionError``. The fake passes it; box 3 must too.
     """
     try:
         _check_runs(make_runner)

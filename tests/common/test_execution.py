@@ -835,6 +835,76 @@ def _a_cached_prompt_counted_again(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_method(monkeypatch, FakeServingHandle, "submit_request", wrap)
 
 
+def _not_alive_at_launch(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_property(
+        monkeypatch, FakeTrainingHandle, "alive", lambda h, alive: alive and h.steps_done > 0
+    )
+
+
+def _a_data_record_of_another_tokenizer(monkeypatch: pytest.MonkeyPatch) -> None:
+    def record(_: FakeTrainingHandle, record: DataRecord) -> DataRecord:
+        return record.model_copy(update={"tokenizer": HfModelId("gpt2")})
+
+    _patch_property(monkeypatch, FakeTrainingHandle, "data_record", record)
+
+
+def _not_alive_at_the_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    def alive(handle: FakeTrainingHandle, alive: bool) -> bool:
+        return alive and handle.steps_done < handle.job.steps
+
+    _patch_property(monkeypatch, FakeTrainingHandle, "alive", alive)
+
+
+def _relaunched_after_a_failure_not_alive(monkeypatch: pytest.MonkeyPatch) -> None:
+    failed: set[RunId] = set()
+    relaunched: list[FakeTrainingHandle] = []
+
+    def wrap_fail(fail: Callable[..., None]) -> Callable[..., None]:
+        def failing(runner: FakeRunner, run_id: RunId) -> None:
+            failed.add(run_id)
+            fail(runner, run_id)
+
+        return failing
+
+    def wrap(relaunch: Callable[..., FakeTrainingHandle]) -> Callable[..., FakeTrainingHandle]:
+        def marked(runner: FakeRunner, job: TrainingJob, at: CheckpointRef) -> FakeTrainingHandle:
+            handle = relaunch(runner, job, at)
+            if job.run_id in failed:
+                relaunched.append(handle)
+            return handle
+
+        return marked
+
+    _patch_method(monkeypatch, FakeRunner, "fail", wrap_fail)
+    _patch_method(monkeypatch, FakeRunner, "relaunch", wrap)
+
+    def alive(handle: FakeTrainingHandle, alive: bool) -> bool:
+        return alive and not any(h is handle for h in relaunched)
+
+    _patch_property(monkeypatch, FakeTrainingHandle, "alive", alive)
+
+
+def _a_done_eval_of_another_suite_once_killed(monkeypatch: pytest.MonkeyPatch) -> None:
+    def wrap(result: Callable[..., EvalResult]) -> Callable[..., EvalResult]:
+        def resuited(handle: FakeEvalHandle) -> EvalResult:
+            given = result(handle)
+            return given if handle.alive else given.model_copy(update={"suite": "other"})
+
+        return resuited
+
+    _patch_method(monkeypatch, FakeEvalHandle, "result", wrap)
+
+
+def _a_repeated_prompt_not_cached(monkeypatch: pytest.MonkeyPatch) -> None:
+    def wrap(submit: Callable[..., RequestResult]) -> Callable[..., RequestResult]:
+        def uncached(handle: FakeServingHandle, request: ServingRequest) -> RequestResult:
+            return submit(handle, request).model_copy(update={"cached_prompt_tokens": 0})
+
+        return uncached
+
+    _patch_method(monkeypatch, FakeServingHandle, "submit_request", wrap)
+
+
 @pytest.mark.parametrize(
     ("breaks", "match"),
     [
@@ -857,10 +927,16 @@ def _a_cached_prompt_counted_again(monkeypatch: pytest.MonkeyPatch) -> None:
         (_eval_progress_at_launch, "a launched eval does not start at step 0"),
         (_eval_steps_as_a_list, "does not report 4 eval steps as tuples"),
         (_eval_steps_numbered_from_0, "does not report eval step 1 as a StepReport"),
-        (_eval_data_of_another_tokenizer, "does not record its job's datasets in order"),
+        (_eval_data_of_another_tokenizer, "datasets in order with its tokenizer"),
         (_a_done_eval_alive_once_killed, "a killed eval run to its end does not keep its result"),
         (_another_serving_job, "does not keep its job, alive"),
         (_a_cached_prompt_counted_again, "not read in part from the prefix cache"),
+        (_not_alive_at_launch, "a launched job does not start at step 0"),
+        (_a_data_record_of_another_tokenizer, "not of the job's dataset and tokenizer"),
+        (_not_alive_at_the_end, "a job run to its end is not done and alive"),
+        (_relaunched_after_a_failure_not_alive, "relaunched once failed does not resume"),
+        (_a_done_eval_of_another_suite_once_killed, "killed eval run to its end does not keep"),
+        (_a_repeated_prompt_not_cached, "not read in part from the prefix cache"),
     ],
 )
 def test_conformance_catches_a_runner_breaking_one_rule(
