@@ -484,8 +484,8 @@ def test_a_second_run_with_the_real_mutmut_tests_only_what_changed(
     header = "from orrery.mod import f\n\n\ndef test_f() -> None:\n"
     test_file.write_text(f"{header}    f(1)\n", encoding="utf-8")
 
-    def run() -> str:
-        assert mc.main(["--base", "main", "--max-children", "2"]) == 0
+    def run(*options: str) -> str:
+        assert mc.main(["--base", "main", "--max-children", "2", *options]) == 0
         return capsys.readouterr().out
 
     first = run()
@@ -495,6 +495,8 @@ def test_a_second_run_with_the_real_mutmut_tests_only_what_changed(
     second = run()
     assert "Testing 0 mutants in 1 changed function (2 keep an earlier result;" in second
     assert "Not killed in the changed functions (2):" in second
+
+    assert "Testing 2 mutants in 1 changed function...\n" in run("--retest")
 
     test_file.write_text(f"{header}    assert f(1) == 3\n", encoding="utf-8")
     edited_test = run()
