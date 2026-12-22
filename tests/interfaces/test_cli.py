@@ -135,12 +135,18 @@ def test_command_can_print_to_a_stream_without_an_encoding(monkeypatch: pytest.M
     assert out.getvalue() == _plan_of_the_preset() + "\n"
 
 
-def _orrery(*args: str) -> subprocess.CompletedProcess[bytes]:
-    """Run the installed command, as a shell would find it, with its output piped."""
+def _command() -> str:
     command = shutil.which("orrery", path=str(Path(sys.executable).parent))
     assert command is not None, "the orrery command is not installed: run `uv sync`"
+    return command
+
+
+def _orrery(*args: str) -> subprocess.CompletedProcess[bytes]:
+    """Run the installed command, as a shell would find it, with its output piped."""
     env = {name: v for name, v in os.environ.items() if not name.startswith("PYTHON")}
-    return subprocess.run([command, *args], capture_output=True, env=env, timeout=60, check=False)
+    return subprocess.run(
+        [_command(), *args], capture_output=True, env=env, timeout=60, check=False
+    )
 
 
 def test_installed_command_plans_the_preset() -> None:
@@ -161,14 +167,16 @@ def test_installed_command_exits_with_the_code_of_each_outcome() -> None:
 
 
 @pytest.mark.skipif(not Path("/dev/full").exists(), reason="needs /dev/full")
-def test_output_that_cannot_be_written_is_an_error() -> None:
-    command = shutil.which("orrery", path=str(Path(sys.executable).parent))
-    assert command is not None
-    with open("/dev/full", "wb") as full:
+def test_output_that_cannot_be_written_is_an_error(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _file(PRESET)
+    problem = "orrery plan: error: [Errno 28] No space left on device"
+    with open("/dev/full", "w") as full:
         done = subprocess.run(
-            [command, "plan", _file(PRESET)], stdout=full, stderr=subprocess.PIPE, check=False
+            [_command(), "plan", path], stdout=full, stderr=subprocess.PIPE, check=False
         )
-    assert done.returncode == 2
-    assert done.stderr.splitlines() == [
-        b"orrery plan: error: cannot write the output: No space left on device"
-    ]
+        assert (done.returncode, done.stderr.decode().splitlines()) == (2, [problem])
+        monkeypatch.setattr(sys, "stdout", full)
+        assert main(["plan", path]) == 2
+        assert capsys.readouterr().err.splitlines() == [problem]

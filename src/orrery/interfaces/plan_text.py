@@ -117,7 +117,9 @@ class _RequestDumper(yaml.SafeDumper):
 
 def _represent_str(dumper: yaml.SafeDumper, text: str) -> yaml.ScalarNode:
     style = "'" if text.startswith(tuple("+-.0123456789")) else None
-    return dumper.represent_scalar("tag:yaml.org,2002:str", text, style)
+    return dumper.represent_scalar(  # pyright: ignore[reportUnknownMemberType]
+        "tag:yaml.org,2002:str", text, style
+    )
 
 
 _RequestDumper.add_representer(str, _represent_str)

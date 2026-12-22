@@ -15,12 +15,11 @@ from orrery.common import (
     ConfigError,
     Infeasible,
     ResolvedTrainingJob,
-    RunId,
     TrainingJobRequest,
     load_config,
 )
 from orrery.interfaces.plan_text import infeasible_text, plan_text
-from orrery.lab import PresetResolver
+from orrery.lab import FIRST_RUN_ID, PresetResolver
 
 _INFEASIBLE = 1
 """``plan``'s answer is no. Apart from ``_ERROR``, so that a script can tell them apart."""
@@ -31,20 +30,24 @@ _ERROR = 2
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the ``orrery`` command on ``argv`` (by default the process's), and return its exit
     code. Wrong usage and ``--help`` raise ``SystemExit``, as argparse does."""
-    # A name the output's encoding lacks, such as on a Windows pipe, is escaped, not a crash.
-    if isinstance(sys.stdout, io.TextIOWrapper):
-        sys.stdout.reconfigure(  # pyright: ignore[reportUnknownMemberType]
-            errors="backslashreplace"
-        )
+    _escape_what_the_encoding_lacks()
     args = _parser().parse_args(argv)
     try:
         code: int = args.run(args)
         sys.stdout.flush()
-    except OSError as e:  # a full disk, or a reader that left
+    except OSError as e:  # the output cannot be written: a full disk, a reader that left
         # What is still buffered would fail again, with a traceback, as Python exits.
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-        return _fail(args.command, f"cannot write the output: {e.strerror or e}")
+        return _fail(args.command, str(e))
     return code
+
+
+def _escape_what_the_encoding_lacks() -> None:
+    """Print a name that standard output cannot encode, as on a Windows pipe, with escapes."""
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(  # pyright: ignore[reportUnknownMemberType]
+            errors="backslashreplace"
+        )
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -75,8 +78,7 @@ def _plan(args: argparse.Namespace) -> int:
     except ConfigError as e:
         return _fail("plan", str(e))
     try:
-        # Nothing runs, so the ID only fills its field; the plan does not show it.
-        resolved = PresetResolver().resolve(request, RunId("run-1"))
+        resolved = PresetResolver().resolve(request, FIRST_RUN_ID)
     except ValueError as e:
         return _fail("plan", f"{path}: {e}")
     if isinstance(resolved, Infeasible):
