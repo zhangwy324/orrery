@@ -6,6 +6,7 @@ user asked for goes to standard output, errors to standard error.
 
 import argparse
 import io
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -36,14 +37,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             errors="backslashreplace"
         )
     args = _parser().parse_args(argv)
-    return args.run(args)
+    try:
+        code: int = args.run(args)
+        sys.stdout.flush()
+    except OSError as e:  # a full disk, or a reader that left
+        # What is still buffered would fail again, with a traceback, as Python exits.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return _fail(args.command, f"cannot write the output: {e.strerror or e}")
+    return code
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="orrery", description="Simulate a frontier AI lab on one machine."
     )
-    commands = parser.add_subparsers(title="commands", metavar="<command>", required=True)
+    commands = parser.add_subparsers(
+        title="commands", dest="command", metavar="<command>", required=True
+    )
     plan = commands.add_parser(
         "plan",
         help="show how a training request would be completed, and what it would cost",

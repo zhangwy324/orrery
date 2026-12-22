@@ -158,3 +158,17 @@ def test_installed_command_exits_with_the_code_of_each_outcome() -> None:
     assert missing.stderr.startswith(b"orrery plan: error: ")
     assert b"Traceback" not in missing.stderr
     assert _orrery().returncode == 2
+
+
+@pytest.mark.skipif(not Path("/dev/full").exists(), reason="needs /dev/full")
+def test_output_that_cannot_be_written_is_an_error() -> None:
+    command = shutil.which("orrery", path=str(Path(sys.executable).parent))
+    assert command is not None
+    with open("/dev/full", "wb") as full:
+        done = subprocess.run(
+            [command, "plan", _file(PRESET)], stdout=full, stderr=subprocess.PIPE, check=False
+        )
+    assert done.returncode == 2
+    assert done.stderr.splitlines() == [
+        b"orrery plan: error: cannot write the output: No space left on device"
+    ]

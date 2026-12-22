@@ -102,9 +102,25 @@ def infeasible_text(answer: Infeasible) -> str:
             "",
             "The nearest request that can be met, as a request file:",
             "",
-            yaml.safe_dump(nearest, sort_keys=False).rstrip("\n"),
+            yaml.dump(nearest, Dumper=_RequestDumper, sort_keys=False).rstrip("\n"),
         ]
     )
+
+
+class _RequestDumper(yaml.SafeDumper):
+    """Quotes every string that starts as a number may.
+
+    PyYAML leaves unquoted what YAML 1.1 reads as a string, but ``load_config`` reads YAML 1.2,
+    where ``1e5`` and ``0o17`` are numbers.
+    """
+
+
+def _represent_str(dumper: yaml.SafeDumper, text: str) -> yaml.ScalarNode:
+    style = "'" if text.startswith(tuple("+-.0123456789")) else None
+    return dumper.represent_scalar("tag:yaml.org,2002:str", text, style)
+
+
+_RequestDumper.add_representer(str, _represent_str)
 
 
 # Layout: a name, where its value came from, and the value, wrapped under itself.

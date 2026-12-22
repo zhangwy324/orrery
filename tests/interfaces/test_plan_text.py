@@ -465,6 +465,14 @@ def test_infeasible_shows_the_reason_and_the_nearest_request_as_a_file() -> None
     )
 
 
+# Strings that YAML 1.1 or 1.2 reads as something else unless they are quoted.
+_LOOKALIKES = (
+    *("1e5", "12e4567", "+1e5", "-1E5", ".5", ".inf", "0o17", "017", "0x1f", "7", "1.5"),
+    *("1:30", "2026-12-21", "true", "null", "~", "yes", "<<", "", "- a", "a: b", "# a", "it's"),
+)
+_YAML_LOOKALIKES = {text: text for text in _LOOKALIKES}
+
+
 @pytest.mark.parametrize(
     "nearest",
     [
@@ -472,7 +480,9 @@ def test_infeasible_shows_the_reason_and_the_nearest_request_as_a_file() -> None
         TrainingJobRequest(
             target=TrainingTargetRequest(
                 model=HuggingFaceModel(
-                    config=freeze_json({"pad": None, "no": {}, "name": "\u6a21\u578b"})
+                    config=freeze_json(
+                        {"pad": None, "no": {}, "name": "\u6a21\u578b", **_YAML_LOOKALIKES}
+                    )
                 ),
                 time_limit=_value(1e-5, Unit.D),
             ),
