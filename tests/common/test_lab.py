@@ -1,3 +1,5 @@
+import io
+import platform
 import random
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -275,7 +277,9 @@ def test_a_real_job_trains_its_proxy_and_logs_it_on_the_clock(tmp_path: Path) ->
     third = proxy.steps // 3
     assert times[third - 1] == pytest.approx(float(ended.t) * third / proxy.steps)
     assert run.finished
-    record = RunRecord.model_validate_json(LabDir(tmp_path).run(RunId("run-1")).record.read_text())
+    record = RunRecord.model_validate_json(
+        LabDir(tmp_path).run(RunId("run-1")).record.read_text(encoding="utf-8")
+    )
     assert record.resolved_request == fixtures.proxied_training_resolution()
     assert job == 1
 
@@ -1529,8 +1533,32 @@ def test_the_lab_registers_into_the_registry_it_was_given(tmp_path: Path) -> Non
     version = lab.register(fixtures.CHAT_MODEL, _trained(lab), "dev")
     assert registry.versions(fixtures.CHAT_MODEL) == (version,)
     assert version.lineage.record == RunRecord.model_validate_json(
-        LabDir(tmp_path).run(version.run_id).record.read_text()
+        LabDir(tmp_path).run(version.run_id).record.read_text(encoding="utf-8")
     )
+
+
+def test_the_lab_reads_a_run_record_as_utf_8_whatever_the_default_encoding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def windows_default(encoding: str | None, _stacklevel: int = 2) -> str:
+        return encoding or "cp1252"
+
+    # What pathlib asks for the encoding of a file opened without one.
+    monkeypatch.setattr(io, "text_encoding", windows_default)
+    monkeypatch.setattr(platform, "platform", lambda: "Línux")  # recorded as the run's platform
+    tracker = _KeepingTracker()
+    lab = FakeLab(
+        fixtures.multi_rack_cluster(),
+        LabDir(tmp_path),
+        runner=FakeRunner(LabDir(tmp_path)),
+        tracker=tracker,
+    )
+    version = lab.register(fixtures.CHAT_MODEL, _trained(lab), "dev")
+    file = LabDir(tmp_path).run(version.run_id).record
+    assert "Línux" in file.read_text(encoding="utf-8")
+    assert "Línux" not in file.read_text()  # the default encoding does misread it
+    assert tracker.runs[version.run_id].record.versions.platform == "Línux"
+    assert version.lineage.record.versions.platform == "Línux"
 
 
 def test_a_script_gating_a_stage_that_does_not_exist_is_refused() -> None:
