@@ -173,6 +173,8 @@ from orrery.common.core import (
     Rng,
     RunDir,
     RunId,
+    TimeValue,
+    TokensValue,
     Unit,
     UnitError,
     Value,
@@ -181,6 +183,7 @@ from orrery.common.core import (
     escape_json_line_breaks,
     freeze_json,
     load_config,
+    short_form,
     thaw_json,
 )
 
@@ -333,6 +336,8 @@ __all__ = [
     "StepCost",
     "StepReport",
     "StorageSpec",
+    "TimeValue",
+    "TokensValue",
     "TrackedRun",
     "Tracker",
     "TrainingHandle",
@@ -359,6 +364,7 @@ __all__ = [
     "freeze_json",
     "load_config",
     "parse_labels",
+    "short_form",
     "standard_metrics",
     "thaw_json",
 ]

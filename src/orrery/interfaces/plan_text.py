@@ -28,9 +28,11 @@ from orrery.common import (
     ProxyRule,
     ResolvedTrainingJob,
     RuleApplication,
+    TrainingJobRequest,
     Unit,
     Value,
     convert,
+    short_form,
     thaw_json,
 )
 
@@ -96,6 +98,11 @@ def infeasible_text(answer: Infeasible) -> str:
     # What is left out reads back as the default. A default ``kind`` is kept: it tells models apart.
     fields = answer.nearest.model_dump(mode="json", exclude_none=True)
     nearest = {name: value for name, value in fields.items() if value != {}}
+    if isinstance(answer.nearest, TrainingJobRequest):
+        for side in ("target", "proxy"):
+            for name, value in getattr(answer.nearest, side):
+                if isinstance(value, Value) and (short := short_form(value)) is not None:
+                    nearest[side][name] = short
     return "\n".join(
         [
             *_wrap(f"This request cannot be met: {answer.reason}"),
@@ -108,7 +115,7 @@ def infeasible_text(answer: Infeasible) -> str:
 
 
 class _RequestDumper(yaml.SafeDumper):
-    """Quotes every string that starts as a number may.
+    """Quotes every string that starts as a number may, unless it holds a space, as no number does.
 
     PyYAML leaves unquoted what YAML 1.1 reads as a string, but ``load_config`` reads YAML 1.2,
     where ``1e5`` and ``0o17`` are numbers.
@@ -116,7 +123,8 @@ class _RequestDumper(yaml.SafeDumper):
 
 
 def _represent_str(dumper: yaml.SafeDumper, text: str) -> yaml.ScalarNode:
-    style = "'" if text.startswith(tuple("+-.0123456789")) else None
+    numeric = text.startswith(tuple("+-.0123456789")) and " " not in text
+    style = "'" if numeric else None
     return dumper.represent_scalar(  # pyright: ignore[reportUnknownMemberType]
         "tag:yaml.org,2002:str", text, style
     )

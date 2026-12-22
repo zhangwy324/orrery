@@ -79,7 +79,7 @@ Arrows point from a box to what it may import. `lab` and `interfaces` may also i
 - **`core`** is the vocabulary: `Value`, units, `VirtualTime`, job and run IDs, `Rng`, strict YAML loading (`load_config`), the directory layout (`LabDir`), and `Contract`.
 - **`contracts`** is every type that crosses a box boundary.
 
-`Contract` is the base class of all of those records. It is a frozen pydantic model that parses strictly, hashes, and survives a round trip through JSON unchanged. Its fields must be immutable, so JSON payloads such as a model's config are held as `FrozenJson`.
+`Contract` is the base class of all of those records. It is a frozen pydantic model that parses strictly, hashes, and survives a round trip through JSON unchanged. Its fields must be immutable, so JSON payloads such as a model's config are held as `FrozenJson`. A request's times and token counts may also be given as text, such as `24 h`, which means a `Value` marked assumed; it is held and written as the `Value`.
 
 Data crosses a boundary as a `Contract`. Behaviour crosses it as a `Protocol`, and each protocol comes with a fake and a conformance check.
 

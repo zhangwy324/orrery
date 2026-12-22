@@ -19,13 +19,13 @@ and, with [uv](https://docs.astral.sh/uv/) installed, run this in a clone of the
 uv run orrery plan request.yaml
 ```
 
-It prints every value of the job, with where it came from, then the estimated time, memory and cost, the rules it applied, and any it had to relax. For now it knows this one preset. Beside it, a request may set `nodes`, `accelerators_per_node` and `time_limit` under `target`, and `fidelity: modeled`. A quantity such as a time limit is written with its unit and where the number comes from, which is `assumed` for one you choose:
+It prints every value of the job, with where it came from, then the estimated time, memory and cost, the rules it applied, and any it had to relax. For now it knows this one preset. Beside it, a request may set `nodes`, `accelerators_per_node` and `time_limit` under `target`, and `fidelity: modeled`. A time limit is a number and its unit, such as `90 min`, `24 h` or `2 d`:
 
 ```yaml
 target:
   preset: large-dense-multi-rack
   nodes: 16
-  time_limit: {magnitude: 1400, unit: d, provenance: assumed}
+  time_limit: 1400 d
 ```
 
 ## Run a job in the simulated lab

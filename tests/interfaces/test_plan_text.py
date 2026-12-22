@@ -25,6 +25,7 @@ from orrery.common import (
     RunId,
     ScalingKnob,
     TrainingJobRequest,
+    TrainingProxyRequest,
     TrainingTargetRequest,
     Unit,
     Value,
@@ -465,10 +466,36 @@ def test_infeasible_shows_the_reason_and_the_nearest_request_as_a_file() -> None
     )
 
 
+def test_nearest_request_gives_quantities_in_short_unless_that_loses_something() -> None:
+    nearest = TrainingJobRequest(
+        target=TrainingTargetRequest(
+            training_tokens=_value(1.5e13, Unit.TOKENS), time_limit=_value(24, Unit.H)
+        ),
+        proxy=TrainingProxyRequest(
+            training_tokens=_value(2e6, Unit.TOKENS),
+            time_budget=Value(magnitude=2, unit=Unit.H, provenance=Provenance.MODELED),
+        ),
+    )
+    answer = Infeasible(request=TrainingJobRequest(seed=99), reason="a test", nearest=nearest)
+    assert infeasible_text(answer).split("as a request file:\n\n")[1] == (
+        "kind: training\n"
+        "target:\n"
+        "  training_tokens: 1.5e13 tokens\n"
+        "  time_limit: 24 h\n"
+        "proxy:\n"
+        "  training_tokens: 2e6 tokens\n"
+        "  time_budget:\n"
+        "    magnitude: 2.0\n"
+        "    unit: h\n"
+        "    provenance: modeled"
+    )
+
+
 # Strings that YAML 1.1 or 1.2 reads as something else unless they are quoted.
 _LOOKALIKES = (
     *("1e5", "12e4567", "+1e5", "-1E5", ".5", ".inf", "0o17", "017", "0x1f", "7", "1.5"),
     *("1:30", "2026-12-21", "true", "null", "~", "yes", "<<", "", "- a", "a: b", "# a", "it's"),
+    *("2001-12-14 21:59:43", "-1 # a", "1 : 2", "- 1", "1 ", "0x1f "),
 )
 _YAML_LOOKALIKES = {text: text for text in _LOOKALIKES}
 
