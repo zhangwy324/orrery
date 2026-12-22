@@ -174,8 +174,8 @@ def test_every_str_field_is_a_name_or_source_or_a_version() -> None:
     # names) needs no check.
     found: dict[str, set[tuple[str, str]]] = {"NonBlank": set(), "str": set()}
     for cls in _all_contracts():
-        if not cls.__module__.startswith("orrery."):
-            continue  # contracts defined by tests
+        if not cls.__module__.startswith("orrery.common."):
+            continue  # defined by a test, or by another box, whose own tests cover it
         for name, info in cls.model_fields.items():
             for kind in _strings(info.rebuild_annotation()):
                 found[kind].add((cls.__name__, name))
