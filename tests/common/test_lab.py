@@ -42,6 +42,7 @@ from orrery.common import (
     ModelVersion,
     ModelVersionRef,
     NodeFailed,
+    NodeResumed,
     NodeState,
     NodeStatus,
     Promotion,
@@ -593,6 +594,28 @@ class _LosesNothing(FakeLab):
         )
 
 
+class _LosesALittle(FakeLab):
+    """Records a job's own failure as losing half an accelerator-hour: a lab that keeps the
+    contract, which asks only for some lost work."""
+
+    def events(self, since: int = 0) -> tuple[LabEvent, ...]:
+        lost = Value(
+            magnitude=0.5,
+            unit=Unit.GPU_H,
+            provenance=Provenance.MODELED,
+            derivation=Derivation(formula="half an hour", source="a test"),
+        )
+        return _rewrite(super().events(since), _own, lost_work=lost)
+
+
+class _NeverEndsFailedRuns(FakeLab):
+    """Records nothing about a job it gives up on after its own failure."""
+
+    def events(self, since: int = 0) -> tuple[LabEvent, ...]:
+        super().events(since)  # its refusals
+        return _shown([e for e in super().events() if not _failed_end(e)], since)
+
+
 class _EndsFailedRunsCancelled(FakeLab):
     """Ends a job it gives up on after its own failure ``CANCELLED``."""
 
@@ -608,10 +631,10 @@ class _DropsAFailedRunsData(FakeLab):
 
 
 class _ListsFailedRuns(FakeLab):
-    """Still lists a job it ended ``FAILED`` as pending."""
+    """Lists a job it ended ``FAILED`` as pending until the clock moves."""
 
     def queue(self) -> tuple[QueuedJob, ...]:
-        ended = [e for e in self.events() if _failed_end(e)]
+        ended = [e for e in self.events() if _failed_end(e) and e.t == self.now()]
         return super().queue() + tuple(
             QueuedJob(
                 job_id=e.job_id,
@@ -1149,6 +1172,7 @@ class _AccountsAJobUnderAnotherRun(FakeLab):
         (_BlamesTheFleet, "own failure as its reason"),
         (_LosesNothing, "loses no work"),
         (_EndsFailedRunsCancelled, "neither restarts a job failing on its own nor ends it FAILED"),
+        (_NeverEndsFailedRuns, "neither restarts a job failing on its own nor ends it FAILED"),
         (_DropsAFailedRunsData, "failed run without its last checkpoint and data"),
         (_ListsFailedRuns, "keeps a job it ended FAILED in its queue"),
         (_KeepsFailedNodes, "keeps a job it ended FAILED in its queue or nodes"),
@@ -1202,6 +1226,10 @@ def test_conformance_catches_a_lab_that_restarts_a_failed_run_wrongly(
 ) -> None:
     with pytest.raises(AssertionError, match=match):
         _check(kind, LabScript(real_failure_retries=1))
+
+
+def test_conformance_takes_a_lab_whose_own_failure_loses_a_little_work() -> None:
+    _check(_LosesALittle)
 
 
 def test_conformance_takes_a_lab_whose_restart_after_a_failure_waits() -> None:
@@ -1666,12 +1694,67 @@ class _NumbersPromotionsFromTwo(FakeLab):
         return Promotion.model_validate({**dict(promotion), "id": number})
 
 
-class _ReadsAnyPromotion(FakeLab):
+class _ReadsOnePromotionTooMany(FakeLab):
+    """Reads the number after its last promotion's as that promotion."""
+
     def promotion(self, number: int) -> Promotion:
         try:
             return super().promotion(number)
         except ValueError:
-            return super().promotion(1)
+            return super().promotion(number - 1)
+
+
+class _RecordsAnUnknownPromotionRead(FakeLab):
+    """Refuses to read an unknown promotion, but records an event."""
+
+    def promotion(self, number: int) -> Promotion:
+        try:
+            return super().promotion(number)
+        except ValueError:
+            self._emit(NodeResumed, node=0)
+            raise
+
+
+class _RecordsAPromotionToItsOwnStage(FakeLab):
+    """Refuses to promote a version to the stage it is in, but records an event."""
+
+    def promote(
+        self,
+        ref: ModelVersionRef,
+        stage: Stage,
+        actor: str,
+        reason: str,
+        *,
+        override: bool = False,
+    ) -> Promotion:
+        try:
+            return super().promote(ref, stage, actor, reason, override=override)
+        except ValueError as error:
+            if "is already in" in str(error):
+                self._emit(NodeResumed, node=0)
+            raise
+
+
+class _PromotesToItsOwnStage(FakeLab):
+    """Starts a promotion of a version to the stage it is in."""
+
+    def promote(
+        self,
+        ref: ModelVersionRef,
+        stage: Stage,
+        actor: str,
+        reason: str,
+        *,
+        override: bool = False,
+    ) -> Promotion:
+        try:
+            return super().promote(ref, stage, actor, reason, override=override)
+        except ValueError as error:
+            if "is already in" not in str(error):
+                raise
+            return Promotion(
+                id=99, ref=ref, stage=stage, actor=actor, reason=reason, started=self.now()
+            )
 
 
 class _TakesABlankReason(FakeLab):
@@ -1688,7 +1771,9 @@ class _TakesABlankReason(FakeLab):
         return super().promote(ref, stage, actor, given, override=override)
 
 
-class _RegistersAnyCheckpoint(FakeLab):
+class _RegistersACheckpointPastTheEnd(FakeLab):
+    """Registers a run at the step after its end's checkpoint, which it did not save."""
+
     def register(
         self,
         name: ModelName,
@@ -1698,10 +1783,81 @@ class _RegistersAnyCheckpoint(FakeLab):
         checkpoint: CheckpointRef | None = None,
         parent: ModelVersionRef | None = None,
     ) -> ModelVersion:
+        past = [
+            CheckpointRef(run_id=run_id, step=e.checkpoint.step + 1)
+            for e in self.events()
+            if isinstance(e, JobEnded) and e.run_id == run_id and e.checkpoint is not None
+        ]
+        if checkpoint not in past:
+            return super().register(name, run_id, actor, checkpoint=checkpoint, parent=parent)
         version = super().register(name, run_id, actor, parent=parent)
-        if checkpoint is not None and checkpoint != version.checkpoint:
-            return version.model_validate({**dict(version), "checkpoint": checkpoint})
-        return version
+        return version.model_validate({**dict(version), "checkpoint": checkpoint})
+
+
+class _RegistersAtTheEndAnyway(FakeLab):
+    """Registers a run at its end's checkpoint when asked for an earlier one it saved."""
+
+    def register(
+        self,
+        name: ModelName,
+        run_id: RunId,
+        actor: str,
+        *,
+        checkpoint: CheckpointRef | None = None,
+        parent: ModelVersionRef | None = None,
+    ) -> ModelVersion:
+        version = super().register(name, run_id, actor, checkpoint=checkpoint, parent=parent)
+        (end,) = [e for e in self.events() if isinstance(e, JobEnded) and e.run_id == run_id]
+        return version.model_validate({**dict(version), "checkpoint": end.checkpoint})
+
+
+class _RegistersARefusedRun(FakeLab):
+    """Registers its first job's run in place of one it should refuse for ``refusal``."""
+
+    refusal: str
+
+    def register(
+        self,
+        name: ModelName,
+        run_id: RunId,
+        actor: str,
+        *,
+        checkpoint: CheckpointRef | None = None,
+        parent: ModelVersionRef | None = None,
+    ) -> ModelVersion:
+        try:
+            return super().register(name, run_id, actor, checkpoint=checkpoint, parent=parent)
+        except ValueError as error:
+            if self.refusal not in str(error):
+                raise
+            return super().register(name, self.accounting()[0].run_id, actor, parent=parent)
+
+
+class _RegistersAnUnknownRun(_RegistersARefusedRun):
+    refusal = "the lab has no run run-"
+
+
+class _RegistersAModeledRun(_RegistersARefusedRun):
+    refusal = "is not a training run with a proxy"
+
+
+class _RecordsARefusedRegistration(FakeLab):
+    """Refuses to register what it should, but records an event."""
+
+    def register(
+        self,
+        name: ModelName,
+        run_id: RunId,
+        actor: str,
+        *,
+        checkpoint: CheckpointRef | None = None,
+        parent: ModelVersionRef | None = None,
+    ) -> ModelVersion:
+        try:
+            return super().register(name, run_id, actor, checkpoint=checkpoint, parent=parent)
+        except ValueError:
+            self._emit(NodeResumed, node=0)
+            raise
 
 
 class _DropsAStoppedRunsData(FakeLab):
@@ -1816,15 +1972,22 @@ class _RegistersAsTheLab(FakeLab):
         (_PromotesWithoutAReason, "start a promotion now, as asked"),
         (_NeverEndsAPromotion, "never ends a promotion"),
         (_NumbersPromotionsFromTwo, "number promotions from 1"),
-        (_ReadsAnyPromotion, "takes an unknown promotion to read"),
+        (_ReadsOnePromotionTooMany, "takes an unknown promotion to read"),
+        (_RecordsAnUnknownPromotionRead, "records an unknown promotion to read it refused"),
+        (_PromotesToItsOwnStage, "takes a promotion to the stage a version is in"),
+        (_RecordsAPromotionToItsOwnStage, "records a promotion to the stage a version is in"),
         (_TakesABlankReason, "takes a promotion with a blank reason"),
-        (_RegistersAnyCheckpoint, "a checkpoint its run did not save"),
+        (_RegistersACheckpointPastTheEnd, "takes a checkpoint its run did not save"),
+        (_RegistersAtTheEndAnyway, "does not register a checkpoint it is asked to"),
+        (_RegistersAnUnknownRun, "takes an unknown run to register"),
+        (_RegistersAModeledRun, "takes a Modeled run to register"),
+        (_RecordsARefusedRegistration, "records an unknown run to register it refused"),
     ],
 )
 def test_conformance_catches_a_lab_that_registers_or_promotes_wrongly(
     kind: type[FakeLab], match: str
 ) -> None:
-    with pytest.raises(AssertionError, match=match):
+    with pytest.raises(AssertionError, match=f"^a lab .*{match}"):
         _check(kind)
 
 
@@ -1846,7 +2009,7 @@ _TIMED = LabScript(promotion_time=600)
         ),
         (
             FakeLab,
-            LabScript(gates=FrozenMap({"staging": (_loss_gate(3.6),)})),
+            LabScript(gates=FrozenMap({"production": (_loss_gate(3.6),)})),
             "refuses a promotion with no gates",
         ),
     ],
@@ -1854,7 +2017,7 @@ _TIMED = LabScript(promotion_time=600)
 def test_conformance_catches_a_lab_whose_promotions_go_wrong(
     kind: type[FakeLab], script: LabScript, match: str
 ) -> None:
-    with pytest.raises(AssertionError, match=match):
+    with pytest.raises(AssertionError, match=f"^a lab .*{match}"):
         _check(kind, script)
 
 
