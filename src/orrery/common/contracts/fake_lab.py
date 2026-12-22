@@ -214,12 +214,18 @@ def _seconds(value: Value) -> float:
     return convert(value.magnitude, value.unit, Unit.S)
 
 
-def _gpu_hours(accelerator_seconds: float, formula: str) -> Value:
+def _gpu_hours(accelerator_seconds: float, formula: str, resolved: ResolvedJob) -> Value:
+    """Accelerator time the lab charged the job, naming the estimate its run time came from."""
+    source = "fake lab (orrery.common.FakeLab)"
+    if resolved.kind == "training":
+        estimate = resolved.target_estimate.run.time.derivation
+        by = (estimate and estimate.source) or "an estimate that names no source"
+        source += f", with run times from {by}"
     return Value(
         magnitude=accelerator_seconds / 3600,
         unit=Unit.GPU_H,
         provenance=Provenance.MODELED,
-        derivation=Derivation(formula=f"fake: {formula}", source="FakeLab"),
+        derivation=Derivation(formula=f"fake: {formula}", source=source),
     )
 
 
@@ -806,7 +812,9 @@ class FakeLab:
             cause=cause,
             component=component,
             node=node,
-            lost_work=_gpu_hours(lost, "accelerators x work since the last checkpoint"),
+            lost_work=_gpu_hours(
+                lost, "accelerators x work since the last checkpoint", job.resolved
+            ),
         )
         job.kill()
         job.failures += 1
@@ -830,7 +838,9 @@ class FakeLab:
             start=job.start,
             end=job.end,
             accelerators=job.nodes_wanted * job.per_node if started else 0,
-            accelerator_time=_gpu_hours(job.used, "allocated accelerators x running time"),
+            accelerator_time=_gpu_hours(
+                job.used, "allocated accelerators x running time", job.resolved
+            ),
             restarts=job.restarts,
             failures=job.failures,
         )

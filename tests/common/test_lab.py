@@ -409,6 +409,56 @@ def _trained_checkpoint(lab: LabDir) -> None:
     handle.kill()
 
 
+@pytest.mark.parametrize(
+    ("derivation", "named"),
+    [
+        (Derivation(formula="f", source="a calibrated model"), "a calibrated model"),
+        (Derivation(formula="f"), "an estimate that names no source"),
+        (None, "an estimate that names no source"),
+    ],
+)
+def test_a_training_jobs_accelerator_time_names_the_estimate_it_rests_on(
+    tmp_path: Path, derivation: Derivation | None, named: str
+) -> None:
+    resolved = fixtures.modeled_training_resolution()
+    estimate = resolved.target_estimate
+    time = estimate.run.time.model_copy(update={"derivation": derivation})
+    run = estimate.run.model_copy(update={"time": time})
+    estimated = resolved.model_copy(
+        update={"target_estimate": estimate.model_copy(update={"run": run})}
+    )
+
+    class _Resolver:
+        def resolve(self, request: JobRequest, run_id: RunId) -> ResolvedJob | Infeasible:
+            return estimated
+
+    script = LabScript(failures=(ScriptedFailure(t=VirtualTime(3600), node=0),))
+    lab = FakeLab(
+        fixtures.multi_rack_cluster(), LabDir(tmp_path), resolver=_Resolver(), script=script
+    )
+    _submit(lab, fixtures.modeled_training_request())
+    lab.run_until(VirtualTime(1e6))
+
+    (record,) = lab.accounting()
+    (failed,) = (e for e in lab.events() if isinstance(e, JobFailed))
+    for value in (record.accelerator_time, failed.lost_work):
+        assert value.magnitude > 0
+        assert value.derivation is not None
+        assert value.derivation.source == (
+            f"fake lab (orrery.common.FakeLab), with run times from {named}"
+        )
+
+
+def test_an_evals_accelerator_time_rests_on_the_fake_lab_alone(tmp_path: Path) -> None:
+    _trained_checkpoint(LabDir(tmp_path))
+    lab = _fake(fixtures.multi_rack_cluster(), LabDir(tmp_path))
+    _submit(lab, fixtures.eval_request())
+    lab.run_until(VirtualTime(4 * 60))
+    (record,) = lab.accounting()
+    assert record.accelerator_time.derivation is not None
+    assert record.accelerator_time.derivation.source == "fake lab (orrery.common.FakeLab)"
+
+
 def test_an_eval_job_ends_with_its_result(tmp_path: Path) -> None:
     _trained_checkpoint(LabDir(tmp_path))
     lab = _fake(fixtures.multi_rack_cluster(), LabDir(tmp_path))
