@@ -161,6 +161,7 @@ def test_modeled_preset_has_no_proxy() -> None:
         (None, None, (16, 8)),
         (32, None, (32, 4)),
         (None, 2, (64, 2)),
+        (None, 1, (128, 1)),
         (32, 4, (32, 4)),
         (16, 8, (16, 8)),
     ],
@@ -168,7 +169,7 @@ def test_modeled_preset_has_no_proxy() -> None:
 def test_plan_is_split_over_the_nodes_asked_for(
     nodes: int | None, per_node: int | None, expected: tuple[int, int]
 ) -> None:
-    assert _split(_resolved(_on_nodes(64), _request(nodes, per_node))) == expected
+    assert _split(_resolved(_on_nodes(128), _request(nodes, per_node))) == expected
 
 
 def test_lab_runs_the_resolver_and_submits_its_job(tmp_path: Path) -> None:
@@ -333,9 +334,9 @@ _PLAN = f"the plan of preset '{PRESET}' uses exactly 128 accelerators"
         ),
         pytest.param(
             64,
-            (33, 4),
+            (17, 4),
             (32, 4),
-            f"{_PLAN}, but 33 nodes with 4 on each make 132",
+            f"{_PLAN}, but 17 nodes with 4 on each make 68",
             id="nearest-keeps-the-accelerators-per-node",
         ),
         pytest.param(
