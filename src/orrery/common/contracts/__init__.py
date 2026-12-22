@@ -1,4 +1,4 @@
-"""Common's contracts: the types that cross box boundaries (ARCHITECTURE §6)."""
+"""Common's contracts: the types that cross box boundaries."""
 
 from orrery.common.contracts import fixtures, standard_metrics
 from orrery.common.contracts.conformance import (

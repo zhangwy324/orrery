@@ -26,7 +26,7 @@ class RunDir:
 
 
 class LabDir:
-    """A lab's directory, in which every run is addressable by its ID (T1-D17).
+    """A lab's directory, in which every run is addressable by its ID.
 
     ``LabDir(path).run(run_id).checkpoints``. It computes paths and does no I/O: creating
     and writing them is up to the caller.

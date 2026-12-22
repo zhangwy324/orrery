@@ -1,14 +1,14 @@
 """Experiment tracking: runs, their config, the Values they log by step, and artifacts.
 
-The tracker mirrors the Weights & Biases API (T10-D7): ``tracker.init(record, project)``
+The tracker mirrors the Weights & Biases API: ``tracker.init(record, project)``
 starts a tracked run, which logs Values by step with ``log``, records files with
 ``log_artifact`` and ends with ``finish``. Its config is the ``RunRecord``'s, so the run's
-seed, software and host reach box 5 at the start (NFR-1). Keys are free-form, W&B style
+seed, software and host reach box 5 at the start. Keys are free-form, W&B style
 (``train/loss``), unlike metric names. A run on the virtual clock stamps each log with a
-``VirtualTime``; a detached run (T1-D4) logs by step alone.
+``VirtualTime``; a detached run logs by step alone.
 
-Only the box that owns the clock logs (T10-D5): box 3 hands its Measured values, tagged
-with the step and progress they were measured at, to box 4 through its ``RunnerHandle``,
+Only the box that owns the clock logs: box 3 hands its Measured values, tagged
+with the step and progress they were measured at, to box 4 through the job's handle,
 and box 4 stamps their virtual time and logs them.
 """
 
@@ -37,7 +37,7 @@ class ArtifactRef(Contract):
     folder on Windows and POSIX: each part is ASCII letters, digits, ``_``, ``-``, ``.`` and
     spaces, starting and ending with a letter, digit, ``_`` or ``-`` (so no ``.``, ``..``,
     empty part, absolute path, drive, colon or backslash, and nothing Windows trims), and
-    is no Windows device name (``NUL``, ``com1.txt``) (T10-D21). Paths differing only in
+    is no Windows device name (``NUL``, ``com1.txt``). Paths differing only in
     case name one file on Windows. The file itself is at
     ``LabDir(lab).run(run_id).artifacts / path``; the tracker keeps only the reference.
     """
@@ -61,7 +61,7 @@ _DEVICES = frozenset(
 
 
 class TrackedRun(Protocol):
-    """One run being tracked, as ``Tracker.init`` returns it (T10-D7).
+    """One run being tracked, as ``Tracker.init`` returns it.
 
     Every refusal raises ``ValueError`` and records nothing.
     """
@@ -89,7 +89,7 @@ class TrackedRun(Protocol):
         most once per step. ``t`` has no default: a run's first log decides whether it is on
         the clock (a time) or detached (``None``), and every later log must agree. Times are
         ordered per key, never earlier than that key's latest, so box 4 may log its own
-        values at the clock's time beside Measured ones it stamped ahead (T10-D5, T10-D18).
+        values at the clock's time beside Measured ones it stamped ahead.
         Refused, as a whole, if any part is; and once the run is finished.
         """
         ...
@@ -116,7 +116,7 @@ class TrackedRun(Protocol):
 
 
 class Tracker(Protocol):
-    """Where runs are tracked: box 5 provides it, ``InMemoryTracker`` is the fake (T10-D8).
+    """Where runs are tracked: box 5 provides it, ``InMemoryTracker`` is the fake.
 
     Checked by ``check_tracker``.
     """

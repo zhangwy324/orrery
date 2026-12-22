@@ -1,10 +1,9 @@
-"""A stand-in for box 4's running lab: first in, first out on whole nodes (T13-D11).
+"""A stand-in for box 4's running lab: first in, first out on whole nodes.
 
-It is just enough of a lab for boxes 5 and 6, and the walking skeleton (CROSS-9), to run
-against. Its rules, all fake and illustrative:
+It is just enough of a lab for boxes 5 and 6 to run against. Its rules, all fake and illustrative:
 
 - A job asks for its ``Resources`` nodes (an eval or serving job, which has none yet,
-  T12-D22, for one node) and runs on the lowest-numbered free ones, strictly in job-ID
+  for one node) and runs on the lowest-numbered free ones, strictly in job-ID
   order: a job waits while an earlier one cannot start.
 - A training job's work is its target estimate's failure-free time; an eval's
   ``EVAL_SECONDS_PER_STEP`` per step; a serving job runs until cancelled. A job past its
@@ -20,12 +19,12 @@ against. Its rules, all fake and illustrative:
 - A Real job's proxy runs through the ``Runner`` given: it is stepped as its work advances,
   each step's report logged to the ``Tracker`` at the virtual time its work reached that
   step, and saved at each checkpoint and at its end if it completes. Its end, whatever its
-  state, carries its data record once it has run a step (T59-D1).
+  state, carries its data record once it has run a step.
 - A Real job whose proxy fails on its own (``RealJobFailed`` from a step or save) fails at
   the time the lab made that call, losing the work since its last checkpoint, a failed
   save saving nothing. It waits for nodes again and restarts from its last checkpoint (an
   eval from its start) up to ``LabScript.real_failure_retries`` times, then ends
-  ``FAILED`` (T63-D1, T63-D2).
+  ``FAILED``.
 
 Every run gets its ``RunRecord`` in the lab directory when submitted.
 """
@@ -139,9 +138,9 @@ class LabScript(Contract):
     promotions.
 
     ``real_failure_retries`` is how many times a job failing on its own is restarted before
-    the lab gives up on it (T63-D1); a node failure always restarts it. ``gates`` holds each
+    the lab gives up on it; a node failure always restarts it. ``gates`` holds each
     stage's gates by the stage's name; a stage not named has none. ``promotion_time`` is how
-    long a promotion takes, in virtual seconds (T58-D5).
+    long a promotion takes, in virtual seconds.
     """
 
     failures: tuple[ScriptedFailure, ...] = ()

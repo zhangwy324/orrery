@@ -1,7 +1,7 @@
-"""A scenario's result directory: its lab directory and what box 4 writes for box 5 (GAP-1).
+"""A scenario's result directory: its lab directory and what box 4 writes for box 5.
 
 A result directory is a ``LabDir`` (every run's record, checkpoints and artifacts) with
-three files box 4 writes when a scenario ends (T13-D7):
+three files box 4 writes when a scenario ends:
 
 - ``scenario.yaml``, the scenario's config as it was given;
 - ``events.jsonl``, the lab's events, one JSON object per line, in order;
@@ -9,8 +9,7 @@ three files box 4 writes when a scenario ends (T13-D7):
 
 ``metrics/`` and ``tracking/`` hold box 5's metric store and tracker, in box 5's own
 formats. ``render(result_dir)`` reads them all. The files are UTF-8 with ``\\n`` line ends,
-written the same way on every platform, so the same lab history gives the same bytes
-(NFR-1).
+written the same way on every platform, so the same lab history gives the same bytes.
 """
 
 from collections.abc import Iterable

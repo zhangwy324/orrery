@@ -20,7 +20,7 @@ from orrery.common.core.units import Unit, convert
 
 
 class Provenance(StrEnum):
-    """Where a number came from (PRD §4.5)."""
+    """Where a number came from."""
 
     MEASURED = "measured"
     """Observed on the host."""
@@ -89,7 +89,7 @@ class Derivation(Contract):
 
 
 class Value(Contract):
-    """A number Orrery reports, never a bare float (ARCHITECTURE P5).
+    """A number Orrery reports, never a bare float.
 
     ``Value(magnitude=3.2, unit=Unit.S, provenance=Provenance.MODELED, band=(2.9, 3.6))``.
     The magnitude and band are finite, the band contains the magnitude, and the unit is a

@@ -1,4 +1,4 @@
-"""Checks every producer of a contract runs on what it produces (ROADMAP R2)."""
+"""Checks every producer of a contract runs on what it produces."""
 
 import math
 import tempfile
@@ -195,7 +195,7 @@ def check_performance_model(model: PerformanceModel) -> None:
     """Raise ``AssertionError`` unless ``model`` keeps the ``PerformanceModel`` contract.
 
     On the fixtures' models, plans and clusters, every output must survive
-    ``check_round_trip``, equal inputs must give equal outputs (ARCHITECTURE P6), a run
+    ``check_round_trip``, equal inputs must give equal outputs, a run
     must build on the step it reports, cover its tokens in whole steps with none to spare,
     and charge wall time times the plan's accelerators. (More tokens then take longer: a
     run's time is its steps times a positive step total.) A memory report must give one
@@ -203,8 +203,8 @@ def check_performance_model(model: PerformanceModel) -> None:
     cannot be written or read faster than the storage's bandwidth allows. A serving
     iteration with more cached or more new tokens cannot be faster. A replica's serving
     memory must offer no more than the accelerator's memory, and an FP8 KV cache must not
-    hold fewer tokens than a BF16 one, nor TP 8 fewer than TP 4 (T43-D4). The fake passes
-    it; box 2 must too (T9-D13).
+    hold fewer tokens than a BF16 one, nor TP 8 fewer than TP 4. The fake passes
+    it; box 2 must too.
     """
     for case in _training_cases():
         args = (case.model, case.plan, case.cluster, case.placement, case.calibration)
@@ -353,7 +353,7 @@ def check_metric_sink(make_sink: Callable[[Sequence[MetricSpec]], MetricSink]) -
     an undeclared metric, a sample in another unit (even of the same dimension), a missing
     or extra label, a negative counter, and a sample earlier than its series' latest. A
     query of an undeclared metric, of a label the metric lacks or of a blank label value
-    raises ``ValueError``. The fake passes it; box 5 must too (T10-D8).
+    raises ``ValueError``. The fake passes it; box 5 must too.
     """
     standard = make_sink(standard_metrics.ALL)
     for sample in (
@@ -485,7 +485,7 @@ def check_tracker(make_tracker: Callable[[], Tracker]) -> None:
     key twice at one step, a time in a detached run or none in a run on the clock, an
     artifact path outside the run's folder or a repeated artifact name, and any log or
     artifact once the run is finished, which reads back unchanged. The fake passes it; box
-    5 must too (T10-D8).
+    5 must too.
     """
     record = fixtures.tiny_dense_run_record()
     tracker = make_tracker()
@@ -509,7 +509,6 @@ def check_tracker(make_tracker: Callable[[], Tracker]) -> None:
     )
     _takes("a second log at one step", lambda: run.log({"eval/loss": loss}, 0, VirtualTime(0)))
     _takes("a later log", lambda: run.log({"train/loss": lower}, 5, VirtualTime(90)))
-    # Box 4 stamps Measured values ahead of the clock (T10-D5), its own at the clock's time.
     _takes(
         "an earlier time under another key",
         lambda: run.log({"perf/step_time": step_time}, 5, VirtualTime(80)),
@@ -849,7 +848,7 @@ def _fails(what: str, call: Callable[[], object]) -> None:
 def _check_failures[R: Runner](
     make_runner: Callable[[LabDir], R], fail: Callable[[R, RunId], None]
 ) -> None:
-    """The part of ``check_runner`` where jobs fail on their own (T47-D2 to T47-D4)."""
+    """The part of ``check_runner`` where jobs fail on their own."""
     who = "a runner"
     with tempfile.TemporaryDirectory() as root:
         lab = LabDir(root)
@@ -1001,7 +1000,7 @@ def _check_runs(make_runner: Callable[[LabDir], Runner]) -> None:
         )
         _training_reports_ok(beside.step(1), 1, 1)
         beside.kill()
-        # An eval of a live training run's checkpoint runs beside it (FR-TR-5), holding its own
+        # An eval of a live training run's checkpoint runs beside it, holding its own
         # run ID against a training job of that ID.
         periodic = EvalJob.model_validate(
             {**dict(fixtures.tiny_dense_eval_job()), "checkpoint": early}
@@ -1058,7 +1057,7 @@ def check_runner[R: Runner](
     ``make_runner(lab)`` builds a runner working in the empty lab directory ``lab``, a
     temporary one the check makes; ``fail(runner, run_id)`` makes the live job of ``run_id``
     fail on its own at its next working call, as an OOM or a crash would
-    (``FakeRunner.fail``; box 3's may kill the job's worker, T47-D4). On the tiny dense
+    (``FakeRunner.fail``; box 3's may kill the job's worker). On the tiny dense
     training job, a handle must start at step 0 with progress 0; report each step it runs as
     a ``StepReport`` numbered on from the steps done, with the step's ``train/loss`` and
     only Measured Values, that round-trips; save a checkpoint at the steps done into its
@@ -1071,7 +1070,7 @@ def check_runner[R: Runner](
     ``bool``, a ``float`` or one passing the job's end; a launch or relaunch while a live
     handle runs the run ID; and a relaunch from another run's checkpoint, one never saved,
     or one saved by another job of the run ID. It need not measure the same Values again
-    after a relaunch (T11-D13). Then, on the tiny dense eval of that job's last checkpoint,
+    after a relaunch. Then, on the tiny dense eval of that job's last checkpoint,
     an eval must start at step 0, report each batch as a ``StepReport``, and once done give
     a result of its run, checkpoint and suite scoring each task and recording each of its
     datasets in order, each with the job's tokenizer, kept after a kill; run beside a live
@@ -1178,7 +1177,7 @@ def check_resolver(resolver: Resolver) -> None:
     a serving job up to the fixture's context, its model's (``ServingJob`` refuses more).
     The types themselves hold the rest: user values kept and marked, every field marked,
     derived proxy fields set by rules, memory that fits, and a time budget that limits.
-    It checks the rules, not box 2's numbers (T12-D8). The fake passes it; box 4 must too.
+    It checks the rules, not box 2's numbers. The fake passes it; box 4 must too.
     """
     for request, expected in fixtures.resolutions():
         result = resolver.resolve(request, fixtures.RESOLVER_RUN_ID)
@@ -1378,7 +1377,6 @@ def check_registry(make_registry: Callable[[], ModelRegistry]) -> None:
         Stage.CANDIDATE,
     ) or back.history != expected_history:
         raise AssertionError("a registry does not record every stage change in order")
-    # Several versions of a name may share a stage (T13-D3).
     _takes(
         "a second version in production",
         lambda: registry.set_stage(second.ref, Stage.PRODUCTION, "a", later, "why"),
@@ -1451,9 +1449,9 @@ def check_lab_api(
     ``make_lab(cluster, lab_dir)`` builds a lab at time 0 over ``cluster`` in an empty
     ``lab_dir``, able to run the request fixtures, Real ones included, with no gates on its
     stages. ``fail(lab, run_id)`` makes the live Real job of ``run_id`` in ``lab`` fail on its
-    own at its proxy's next working call, as ``check_runner``'s hook does (T63-D3). The Real
+    own at its proxy's next working call, as ``check_runner``'s hook does. The Real
     jobs run are the short fixtures and the conflicting one: no check needs a long proxy, only
-    steps run before a node fails and before a checkpoint (T80-D1). On the multi-rack
+    steps run before a node fails and before a checkpoint. On the multi-rack
     fixture cluster, a lab must:
 
     - resolve each fixture under a new run ID;
@@ -1481,7 +1479,7 @@ def check_lab_api(
     - start promoting a version now, as asked, refusing an unregistered version, the stage
       it is in, a blank reason, an unknown promotion number and, while one runs, another
       promotion of the version; and end it promoted, at its end, with the version moved
-      (the check advances the clock in doubling steps until it ends, T58-D7);
+      (the check advances the clock in doubling steps until it ends);
     - record a Real training run made to fail on its own after a checkpoint as a
       ``JobFailed`` with its ``JobFailure`` reason and some lost work, then either restart
       it from that checkpoint, at once or once it gets nodes, and complete it, or end it
@@ -1691,7 +1689,7 @@ def _run_to_checkpoint(
 
 
 def _check_register_stopped(lab: LabAPI, who: str) -> None:
-    """Cancel a Real training run once it saved a checkpoint, then register it (T59-D3)."""
+    """Cancel a Real training run once it saved a checkpoint, then register it."""
     job, proxy = _submit_real_training(lab)
     name = ModelName("stopped-model")
     actor = "conformance"

@@ -1,9 +1,9 @@
 """The lab-facing API: what box 6 (and scripts, scenarios, simulated researchers) call.
 
-``LabAPI`` is the protocol box 4's running lab serves (T13-D8); ``FakeLab`` is its fake
-(T13-D11). A request goes in three steps, as PRD §4.7 asks: ``resolve`` completes it and
-mints its run ID (T13-D10), ``confirm`` takes the user's acceptance of the defaults and
-conflicts it used (T13-D9), and ``submit`` takes only a confirmed job. The lab then runs
+``LabAPI`` is the protocol box 4's running lab serves; ``FakeLab`` is its fake.
+A request goes in three steps: ``resolve`` completes it and
+mints its run ID, ``confirm`` takes the user's acceptance of the defaults and
+conflicts it used, and ``submit`` takes only a confirmed job. The lab then runs
 on its virtual clock, and records what happens as ``LabEvent``s and ``JobAccounting``.
 
 Every refusal by a lab is a ``ValueError`` that changes nothing.
@@ -39,7 +39,7 @@ def has_conflicts(resolved: ResolvedJob) -> bool:
 
 
 class ConfirmedJob(Contract):
-    """A resolved job the user accepted (PRD §4.7, T13-D9): ``submit`` takes nothing else.
+    """A resolved job the user accepted: ``submit`` takes nothing else.
 
     ``accept_defaults`` must be set if the job uses a default, and ``accept_conflicts`` if
     the resolver relaxed a rule; an interactive user sets them by answering, a scenario or
@@ -127,7 +127,7 @@ class PromotionState(StrEnum):
 
 
 class Promotion(Contract):
-    """A move of ``ref`` to ``stage`` the lab started at ``started`` (FR-MR-2, 3; T58-D2).
+    """A move of ``ref`` to ``stage`` the lab started at ``started``.
 
     It holds what was asked (``actor``, ``reason``, ``override``) and, once ended at
     ``ended``, its gates' results and either the promoted ``version``, whose last change is
@@ -180,10 +180,10 @@ class Promotion(Contract):
 
 
 class LabAPI(Protocol):
-    """A running lab, as box 6 drives it (T13-D8). Checked by ``check_lab_api``."""
+    """A running lab, as box 6 drives it. Checked by ``check_lab_api``."""
 
     def resolve(self, request: JobRequest) -> ResolvedJob | Infeasible:
-        """Complete ``request`` for this lab, under a run ID minted now (T13-D10).
+        """Complete ``request`` for this lab, under a run ID minted now.
 
         A resolution never submitted leaves its run ID unused: IDs are never reused.
         """
@@ -243,7 +243,7 @@ class LabAPI(Protocol):
         ...
 
     def inject_failure(self, node: int) -> None:
-        """Fail ``node`` now (FR-RL-1): its job fails and restarts from its last checkpoint.
+        """Fail ``node`` now: its job fails and restarts from its last checkpoint.
 
         Refused for a node the cluster does not have, or one already down.
         """
@@ -262,16 +262,16 @@ class LabAPI(Protocol):
         checkpoint: CheckpointRef | None = None,
         parent: ModelVersionRef | None = None,
     ) -> ModelVersion:
-        """Register a training run's checkpoint as the next version of ``name`` (T13-D4).
+        """Register a training run's checkpoint as the next version of ``name``.
 
         The lineage is the run's: its proxy model, the ``DataRecord``s and last checkpoint
         its ``JobEnded`` event carries, its ``RunRecord``, and ``parent``. ``checkpoint``
         defaults to the last one; another must be one the run's events record. A run that
         failed, was cancelled or timed out is registered as one that completed: its end
-        carries the data it read, whatever its state (T59-D1). Registered now, by ``actor``.
+        carries the data it read, whatever its state. Registered now, by ``actor``.
         Refused for a run the lab does not have, one that has not ended, one that is not a
         training run with a proxy, a checkpoint the run did not save (so any, for a run that
-        saved none), and what the registry refuses (T13-D29, T59-D3).
+        saved none), and what the registry refuses.
         """
         ...
 
@@ -289,10 +289,10 @@ class LabAPI(Protocol):
         Gives the promotion as it is now; ``promotion`` reads it as the clock runs on. It
         ends promoted, the move recording the gate results, unless a gate failed and there
         is no ``override``, or the registry refuses the move as it ends; with every gate
-        passed nothing is overridden (FR-MR-2, 3).
+        passed nothing is overridden.
         Refused, before any gate runs, for a version not registered, the stage it is in, a
-        blank actor or reason, and a version with a promotion running (T58-D1 to T58-D3).
-        Box 4's release module runs the gates as eval jobs on the clock (T2-D9).
+        blank actor or reason, and a version with a promotion running.
+        Box 4's release module runs the gates as eval jobs on the clock.
         """
         ...
 

@@ -12,7 +12,7 @@ from orrery.common.core import Contract, Dimension, NonBlank, Provenance, Unit, 
 
 
 class HostAccelerator(Contract):
-    """The host's GPU as the profiler found it (FR-HW-3)."""
+    """The host's GPU as the profiler found it."""
 
     name: NonBlank
     memory: Value
@@ -40,11 +40,11 @@ class HostAccelerator(Contract):
 
 
 class HostProfile(Contract):
-    """Facts about the host (NFR-1): CPU, memory, OS, GPU if any, and the torch build.
+    """Facts about the host: CPU, memory, OS, GPU if any, and the torch build.
 
     ``cpu_cores`` counts logical CPUs, as ``os.cpu_count()`` reports them with no override
     (``PYTHON_CPU_COUNT``, ``-X cpu_count``): every hardware thread the OS schedules on, not
-    physical cores, and not the share a process's affinity allows (T56-D1). ``accelerator``
+    physical cores, and not the share a process's affinity allows. ``accelerator``
     is None on a CPU-only host.
     """
 
@@ -66,7 +66,7 @@ class OpKind(StrEnum):
 
     Compute-bound kinds (gemm, attention) are sized in FLOP and run at a fraction of peak
     compute; memory-bound ones (elementwise, norm, reduction, memcpy) are sized in bytes
-    moved and run at a fraction of memory bandwidth (T27-D2).
+    moved and run at a fraction of memory bandwidth.
     """
 
     GEMM = "gemm"
@@ -99,10 +99,10 @@ class EfficiencyCurve(Contract):
     """Efficiency against op size for one op kind and precision; sizes strictly increase.
 
     ``size_unit`` is the unit of every point's size and must measure the op kind's size
-    dimension: FLOP for a compute-bound kind, bytes for a memory-bound one (T27-D2). A
+    dimension: FLOP for a compute-bound kind, bytes for a memory-bound one. A
     compute-bound curve at an integer precision is refused, since its sizes would be
-    integer ops, which no unit counts yet (T27-D6). How to read between points is the
-    performance model's choice (T8-D8).
+    integer ops, which no unit counts yet. How to read between points is the
+    performance model's choice.
     """
 
     op: OpKind
@@ -129,11 +129,11 @@ class EfficiencyCurve(Contract):
 
 
 class Calibration(Contract):
-    """Per-op efficiency curves for one accelerator (PRD §6.2), with their source.
+    """Per-op efficiency curves for one accelerator, with their source.
 
     Measured when calibration runs on the host produced it; Assumed when it is a catalogue
-    curve or user input (PRD §4.5, T27-D1). The label is required. Each
-    (op, precision) has at most one curve (T8-D8).
+    curve or user input. The label is required. Each
+    (op, precision) has at most one curve.
     """
 
     accelerator: NonBlank

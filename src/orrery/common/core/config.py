@@ -159,7 +159,7 @@ for _kind in ("omap", "pairs"):
 def load_config[S: BaseModel](path: str | Path, schema: type[S]) -> S:
     """Read the YAML file at ``path`` and parse it strictly as ``schema``.
 
-    The document is parsed as JSON data would be, in strict mode (ARCHITECTURE P9):
+    The document is parsed as JSON data would be, in strict mode:
     sequences give tuples, strings give enums, and nothing is coerced, so ``gpus: "8"``,
     ``gpus: yes`` and ``gpus: 010`` are errors. Plain scalars follow YAML 1.2.
 

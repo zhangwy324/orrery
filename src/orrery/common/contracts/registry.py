@@ -1,11 +1,11 @@
 """The model registry: named model versions, their lineage, stage and promotion history.
 
-It mirrors the MLflow and Weights & Biases model registries (FR-MR-1): a model name has
+It mirrors the MLflow and Weights & Biases model registries: a model name has
 versions numbered 1, 2, ... in the order they were registered, each pointing to a run and
 one of its checkpoints. A version starts as a candidate and moves between stages by
-recorded changes, each with who, when and why (FR-MR-2) and the gate results it was
-promoted on (FR-MR-3). The registry lives in box 5 (T2-D8); box 4's release module runs
-the gates and calls it, and box 6 reads it (T2-D10).
+recorded changes, each with who, when and why and the gate results it was
+promoted on. The registry lives in box 5; box 4's release module runs
+the gates and calls it, and box 6 reads it.
 
 Every refusal by a registry is a ``ValueError`` that changes nothing.
 """
@@ -72,7 +72,7 @@ class ModelVersionRef(Contract):
 
 
 class Stage(StrEnum):
-    """A model version's stage (FR-MR-1). Every version starts as a candidate."""
+    """A model version's stage. Every version starts as a candidate."""
 
     CANDIDATE = "candidate"
     STAGING = "staging"
@@ -92,7 +92,7 @@ class GateResult(Contract):
 
     The gate passes when the score of ``task`` in ``result`` is at least (or at most)
     ``threshold``, a finite number in the score's own unit. Whether higher is better is the
-    gate's to say (T11-D10). ``passed`` follows from the score; it is not stored.
+    gate's to say. ``passed`` follows from the score; it is not stored.
     """
 
     result: EvalResult
@@ -126,11 +126,11 @@ class GateResult(Contract):
 
 
 class StageChange(Contract):
-    """One move of a version between stages: from, to, who, when, why, and its gates (FR-MR-2).
+    """One move of a version between stages: from, to, who, when, why, and its gates.
 
     ``gates`` are the results the move was made on, none for a stage without gates. A move
-    with a failed gate is made only when the user overrides, which ``overridden`` records
-    (FR-MR-3); an override with every gate passed overrides nothing, so is refused.
+    with a failed gate is made only when the user overrides, which ``overridden`` records;
+    an override with every gate passed overrides nothing, so is refused.
     """
 
     from_stage: Stage
@@ -154,9 +154,9 @@ class StageChange(Contract):
 
 
 class Lineage(Contract):
-    """Where a version came from (FR-MR-1): its model, data, run record and parent version.
+    """Where a version came from: its model, data, run record and parent version.
 
-    Self-contained, so a version reads on its own (T13-D2): ``model`` is the model the
+    Self-contained, so a version reads on its own: ``model`` is the model the
     checkpoint holds, ``data`` the run's ``DataRecord``s in the order it read them, and
     ``record`` the run's ``RunRecord`` (its config, seed, software, host and resolved
     request). ``parent`` is the version it was trained from, if any.
@@ -169,12 +169,12 @@ class Lineage(Contract):
 
 
 class ModelVersion(Contract):
-    """A registered model version (FR-MR-1): its name and number, run, checkpoint and lineage.
+    """A registered model version: its name and number, run, checkpoint and lineage.
 
     ``registered_by`` registered it at ``registered_at``, as a candidate; ``history`` holds
     every stage change since, in order, each from the stage the one before moved to and no
     earlier than it. ``stage`` follows from the history. Gates evaluate this version's
-    checkpoint. Box 5 produces it; boxes 4 and 6 read it (T2-D10).
+    checkpoint. Box 5 produces it; boxes 4 and 6 read it.
     """
 
     name: ModelName
@@ -227,7 +227,7 @@ class ModelVersion(Contract):
 class ModelRegistry(Protocol):
     """Where model versions are kept: box 5 provides it, ``InMemoryRegistry`` is the fake.
 
-    Versions are frozen contracts, so a caller cannot change one it got back (T32-D6).
+    Versions are frozen contracts, so a caller cannot change one it got back.
     Every refusal raises ``ValueError`` and records nothing. Checked by ``check_registry``.
     """
 
@@ -271,9 +271,9 @@ class ModelRegistry(Protocol):
     ) -> ModelVersion:
         """Move ``ref`` to ``stage``, recording the change, and give back the version.
 
-        Any stage may follow any other, but not itself (T13-D3); several versions of a
+        Any stage may follow any other, but not itself; several versions of a
         name may share a stage. The registry checks no gate itself: box 4 runs them and
-        hands over their results (T2-D9). Refused for a version not registered, and for
+        hands over their results. Refused for a version not registered, and for
         what ``StageChange`` and ``ModelVersion`` refuse: the same stage, a blank actor or
         reason, a time before the version's latest change or registration, a failed gate
         without ``overridden``, ``overridden`` with no failed gate, and a gate that

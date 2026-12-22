@@ -1,23 +1,23 @@
 """Real execution: the jobs box 4 hands box 3, and the handles it drives them through.
 
 Box 4 sends box 3 a ``RealJob``, the proxy side of a resolved job, and gets a handle back
-from a ``Runner`` (T11-D9). Box 4 drives the job: ``handle.step(n)`` runs ``n`` optimizer
+from a ``Runner``. Box 4 drives the job: ``handle.step(n)`` runs ``n`` optimizer
 steps and blocks until they are done, so what the lab sees never depends on how fast the
-host is (T11-D4, NFR-1). Progress is counted in whole steps (T11-D3). Each step reports
+host is. Progress is counted in whole steps. Each step reports
 its Measured Values under W&B-style keys (``train/loss``); box 4 stamps their virtual time
-and logs them (T10-D5, T11-D5). Checkpoints are saved when box 4 asks (``save``), under
-the run's ID in the lab directory (T11-D6); ``kill`` is abrupt, and ``relaunch`` resumes
-from a checkpoint (T11-D7). After a relaunch box 4 logs only steps past the latest it
-logged, so a tracked run keeps one curve (T11-D8).
+and logs them. Checkpoints are saved when box 4 asks (``save``), under
+the run's ID in the lab directory; ``kill`` is abrupt, and ``relaunch`` resumes
+from a checkpoint. After a relaunch box 4 logs only steps past the latest it
+logged, so a tracked run keeps one curve.
 
 An ``EvalJob`` evaluates a saved checkpoint the same way, batch by batch, and its handle
-gives an ``EvalResult`` once done (T11-D10, GAP-2). A ``ServingJob`` runs the real engine
+gives an ``EvalResult`` once done. A ``ServingJob`` runs the real engine
 on a checkpoint; box 4 sends it requests one at a time and gets Measured timings back.
 
 Every refusal by a handle or a runner is a ``ValueError`` that changes nothing. A job
 failing on its own, out of memory or crashed, is a ``RealJobFailed`` from the handle's
 working call; the handle is then dead and its run ID free, so box 4 relaunches it from
-its last checkpoint (FR-RL-2, T47-D1 to T47-D3).
+its last checkpoint.
 """
 
 from enum import StrEnum
@@ -62,11 +62,11 @@ class DatasetSource(Contract):
 
 
 class DataRecord(Contract):
-    """What a run's data was (FR-DP-1, GAP-3): its source, licence, filters and tokenizer.
+    """What a run's data was: its source, licence, filters and tokenizer.
 
     ``licence`` is an SPDX-style identifier (``ODC-By-1.0``) as the source states it;
     ``filters`` names each filter applied, in order: none for data used as published.
-    Box 3 produces it; box 5 keeps it in a model version's lineage (T11-D12).
+    Box 3 produces it; box 5 keeps it in a model version's lineage.
     """
 
     source: DatasetSource
@@ -101,8 +101,8 @@ class TrainingJob(Contract):
 
     ``plan`` sizes the host's one device: world size 1, its micro and global batch giving the
     gradient accumulation, its sequence length, precision and recomputation. The job runs
-    ``steps`` optimizer steps on ``dataset``, tokenized by ``tokenizer``, from ``seed``
-    (T11-D2). Box 3 makes no sizing choice (T1-D7).
+    ``steps`` optimizer steps on ``dataset``, tokenized by ``tokenizer``, from ``seed``.
+    Box 3 makes no sizing choice.
     """
 
     kind: Literal["training"] = "training"
@@ -130,8 +130,8 @@ class TrainingJob(Contract):
 class CheckpointRef(Contract):
     """A saved checkpoint: the run it belongs to and the steps done when it was saved.
 
-    Its files are in ``path(lab)``, ``<lab>/runs/<run_id>/checkpoints/step-<step>/``
-    (T1-D17, T11-D6). Step 0 is a checkpoint saved before any step.
+    Its files are in ``path(lab)``, ``<lab>/runs/<run_id>/checkpoints/step-<step>/``.
+    Step 0 is a checkpoint saved before any step.
     """
 
     run_id: RunId
@@ -143,15 +143,15 @@ class CheckpointRef(Contract):
 
 
 class EvalJob(Contract):
-    """An eval of a saved checkpoint (FR-EV-1): its own run, the weights, the suite and tasks.
+    """An eval of a saved checkpoint: its own run, the weights, the suite and tasks.
 
     ``run_id`` is the eval's own run, which its outputs go under; ``checkpoint`` is a training
     run's, so of another run. ``model`` and ``tokenizer`` are those the checkpoint was trained
-    with. ``plan`` sizes the host's one device as a training job's does (T1-D7): each step is
+    with. ``plan`` sizes the host's one device as a training job's does: each step is
     one batch of its global batch size, at its sequence length and precision. The eval runs
     ``steps`` batches over its ``tasks``, named once each, reading ``datasets``, each once (none for
     tasks that generate their own data), from ``seed``; gates compare its result with their
-    thresholds (FR-MR-3, T11-D10).
+    thresholds.
     """
 
     kind: Literal["eval"] = "eval"
@@ -180,20 +180,20 @@ class EvalJob(Contract):
 
 
 class ServingJob(Contract):
-    """A proxy serving a saved checkpoint through the real engine (FR-SV-1, T11-D11).
+    """A proxy serving a saved checkpoint through the real engine.
 
     ``run_id`` is the serving run's own; ``checkpoint`` another run's, with the ``model`` and
     ``tokenizer`` it was trained with. ``layout`` is a one-device ``ServingLayout``, its
-    precisions the weights' and KV cache's (FR-SV-4); ``max_model_len`` (prompt and output
+    precisions the weights' and KV cache's; ``max_model_len`` (prompt and output
     tokens of one request) and ``max_num_seqs`` (sequences batched at once) are vLLM's
-    engine limits, set by box 4 as box 3 makes no sizing choice (T1-D7); ``max_model_len``
+    engine limits, set by box 4 as box 3 makes no sizing choice; ``max_model_len``
     is at most the model's context where the model states one (as ``Preset`` reads it:
     a Hugging Face config's ``max_position_embeddings``, or a factory config's value under
     its context knob), as vLLM refuses a longer one. That reads less than vLLM does, so for
     a Hugging Face config it refuses only what vLLM would by default: a config whose
     ``rope_scaling`` or ``rope_parameters`` names a rope type other than ``default``, which
-    vLLM stretches the context by, is not capped (T52-D3). Requests come one at a time for
-    now (T11-D11), so ``max_num_seqs`` matters once they come concurrently.
+    vLLM stretches the context by, is not capped. Requests come one at a time for
+    now, so ``max_num_seqs`` matters once they come concurrently.
     ``seed`` seeds sampling for requests that give none.
     """
 
@@ -245,11 +245,11 @@ def _scales_rope(rope: FrozenJson) -> bool:
 
 
 RealJob = Annotated[TrainingJob | EvalJob | ServingJob, Field(discriminator="kind")]
-"""The proxy side of a resolved job (T11-D1), told apart by ``kind``."""
+"""The proxy side of a resolved job, told apart by ``kind``."""
 
 
 class ServingRequest(Contract):
-    """One completion request: a text prompt and OpenAI-style sampling (T11-D11).
+    """One completion request: a text prompt and OpenAI-style sampling.
 
     ``prompt`` is text, not empty (whitespace is text); ``max_tokens`` at least 1;
     ``temperature`` finite and at least 0 (0 is greedy), default 1 as OpenAI's; ``seed``
@@ -270,7 +270,7 @@ class FinishReason(StrEnum):
 
 
 class RequestResult(Contract):
-    """What the engine returned for one request, at proxy scale (§7.1 step 5, T11-D11).
+    """What the engine returned for one request, at proxy scale.
 
     ``text`` is the completion; token counts are by the job's tokenizer, and the cached
     prompt tokens are those read from the prefix cache (at most the prompt's). As in vLLM
@@ -311,7 +311,7 @@ class RequestResult(Contract):
 
 
 class JobFailure(StrEnum):
-    """Why a real job failed on its own: out of memory box 3 could not degrade away (NFR-2),
+    """Why a real job failed on its own: out of memory box 3 could not degrade away,
     or a crash of its worker.
     """
 
@@ -320,16 +320,16 @@ class JobFailure(StrEnum):
 
 
 class RealJobFailed(Exception):
-    """A real job failed on its own (T47-D1): its ``reason`` and box 3's ``detail``.
+    """A real job failed on its own: its ``reason`` and box 3's ``detail``.
 
     Not a ``ValueError``: a refusal changes nothing, while this ends the job. A handle's
     working call raises it (training ``step`` and ``save``, eval ``step``, serving
-    ``submit_request``), only for a call the contract takes; a kill never does (T47-D2).
+    ``submit_request``), only for a call the contract takes; a kill never does.
     Until that call raises, the handle is alive and holds its run ID, even if its worker
     has already died; then it is dead as if killed, and its runner has freed the run ID.
     The steps done are as before the call, whose reports are lost, and a save that failed
     has left no checkpoint folder it had not saved before, so a checkpoint is written
-    whole or not at all (T47-D3).
+    whole or not at all.
     """
 
     def __init__(self, reason: JobFailure, detail: str) -> None:
@@ -354,7 +354,7 @@ def _measured_values(values: FrozenMap[Value], what: str) -> FrozenMap[Value]:
 class StepReport(Contract):
     """What one optimizer step measured: its number, from 1, and its Values by key.
 
-    Keys are free-form, W&B style (``train/loss``), as box 4 logs them (T11-D5); every Value
+    Keys are free-form, W&B style (``train/loss``), as box 4 logs them; every Value
     is Measured, at proxy scale. A step may measure nothing.
     """
 
@@ -368,11 +368,11 @@ class StepReport(Contract):
 
 
 class EvalResult(Contract):
-    """An eval's scores (GAP-2): its run, the checkpoint evaluated, the suite, a score per task.
+    """An eval's scores: its run, the checkpoint evaluated, the suite, a score per task.
 
-    ``data`` records each dataset the eval read, in its job's order (FR-DP-1). Every score is
+    ``data`` records each dataset the eval read, in its job's order. Every score is
     a Measured Value at proxy scale. Whether higher is better is the gate's to
-    say, not the result's (T11-D10). Box 3 produces it; box 4's gates and box 5 read it.
+    say, not the result's. Box 3 produces it; box 4's gates and box 5 read it.
     """
 
     run_id: RunId
@@ -404,7 +404,7 @@ class TrainingHandle(Protocol):
 
     @property
     def steps_done(self) -> int:
-        """Optimizer steps completed, from 0 up to the job's ``steps`` (T11-D3)."""
+        """Optimizer steps completed, from 0 up to the job's ``steps``."""
         ...
 
     @property
@@ -419,14 +419,14 @@ class TrainingHandle(Protocol):
 
     @property
     def data_record(self) -> DataRecord:
-        """The record of the data the job trains on (FR-DP-1)."""
+        """The record of the data the job trains on."""
         ...
 
     def step(self, n: int) -> tuple[StepReport, ...]:
         """Run the next ``n`` steps and return their reports, one per step, in order.
 
         ``n`` is an ``int`` of at least 1 that does not pass the job's ``steps``. Blocks
-        until the steps are done (T11-D4). Every report holds the step's ``train/loss``.
+        until the steps are done. Every report holds the step's ``train/loss``.
         Raises ``RealJobFailed`` if the job fails on its own, ``steps_done`` left as it was.
         """
         ...
@@ -447,7 +447,7 @@ class TrainingHandle(Protocol):
 
 
 class EvalHandle(Protocol):
-    """A running eval, as ``Runner.launch`` returns it for an ``EvalJob`` (T11-D9, T11-D10).
+    """A running eval, as ``Runner.launch`` returns it for an ``EvalJob``.
 
     It steps over the eval's batches like a training job, saves nothing, and is not
     relaunched: an eval killed part way, or failed (``RealJobFailed`` from ``step``), is
@@ -497,7 +497,7 @@ class EvalHandle(Protocol):
 
 
 class ServingHandle(Protocol):
-    """A running engine, as ``Runner.launch`` returns it for a ``ServingJob`` (T11-D9).
+    """A running engine, as ``Runner.launch`` returns it for a ``ServingJob``.
 
     It serves until killed or failed: it has no steps and no end, and is launched again.
     """
@@ -513,7 +513,7 @@ class ServingHandle(Protocol):
         ...
 
     def submit_request(self, request: ServingRequest) -> RequestResult:
-        """Serve ``request`` and return its result, blocking until it is done (T11-D11).
+        """Serve ``request`` and return its result, blocking until it is done.
 
         Refused once killed or failed, and for a request whose prompt and ``max_tokens``
         together pass the job's ``max_model_len``, as vLLM's API refuses it. Requests served
@@ -533,7 +533,7 @@ class Runner(Protocol):
     A runner works in one lab directory. At most one live handle runs a run ID at a time;
     jobs of different run IDs may run at once. A handle that raised ``RealJobFailed`` is no
     longer live. ``launch`` and ``relaunch`` never raise it: a job failing as it starts
-    fails at its handle's first working call (T47-D2).
+    fails at its handle's first working call.
     """
 
     @overload
@@ -553,7 +553,7 @@ class Runner(Protocol):
         ...
 
     def relaunch(self, job: TrainingJob, checkpoint: CheckpointRef) -> TrainingHandle:
-        """Start ``job`` again from ``checkpoint``, at its step (FR-RL-2, T11-D7).
+        """Start ``job`` again from ``checkpoint``, at its step.
 
         ``job`` must be the job that saved the checkpoint: a changed job is a new run.
         Refused for a checkpoint of another run, one not saved in the lab directory, one

@@ -1,4 +1,4 @@
-"""A stand-in resolver: it knows the request fixtures and nothing else (T12-D8).
+"""A stand-in resolver: it knows the request fixtures and nothing else.
 
 Box 4's resolver completes any request; until it exists, boxes 4 and 6 build against this
 one, which returns each request fixture's canonical resolution (``fixtures.resolutions``)

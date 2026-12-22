@@ -1,10 +1,10 @@
-"""The metrics every box shares: emitters and readers name them from here (T10-D2, T10-D3).
+"""The metrics every box shares: emitters and readers name them from here.
 
 Metrics a real tool exports keep that tool's name: GPU metrics are the DCGM exporter's,
 serving metrics vLLM's. Orrery's own start ``orrery_`` and end in their unit, as
-Prometheus names do. Labels are Orrery's (T10-D9): ``cluster`` (a ``ClusterSpec``'s name),
+Prometheus names do. Labels are Orrery's: ``cluster`` (a ``ClusterSpec``'s name),
 ``node`` and ``gpu`` (numbers, as a ``Placement`` counts them), ``job_id``, ``deployment``
-and ``model_name``. Adding a metric is a change to this module (ROADMAP R3).
+and ``model_name``. Adding a metric is a change to this module.
 """
 
 from orrery.common.contracts.metrics import LabelName, MetricKind, MetricName, MetricSpec

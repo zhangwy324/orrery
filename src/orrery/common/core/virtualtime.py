@@ -8,13 +8,13 @@ from pydantic_core import CoreSchema, core_schema
 
 
 class VirtualTime(float):
-    """A moment on the lab's virtual clock: seconds since the lab started (T10-D4).
+    """A moment on the lab's virtual clock: seconds since the lab started.
 
     ``VirtualTime(90.5)``; anything but a finite, non-negative ``int`` or ``float``
     (``True``, ``"3"``, ``-1``, ``inf``, ``nan``) raises ``ValueError``, so a
     ``VirtualTime`` is always well formed. It is a ``float``: times compare and subtract as
     numbers (the result of arithmetic is a plain ``float``). In JSON it is a plain number.
-    Only box 4's clock decides what time it is (T10-D5); other boxes are handed times.
+    Only box 4's clock decides what time it is; other boxes are handed times.
     """
 
     __slots__ = ()
@@ -28,7 +28,7 @@ class VirtualTime(float):
             as_float = math.inf
         if not math.isfinite(as_float) or as_float < 0:
             raise ValueError(f"a virtual time is finite and non-negative, not {seconds!r}")
-        # + 0.0 turns -0.0 into 0.0, so equal times write the same JSON (NFR-1).
+        # + 0.0 turns -0.0 into 0.0, so equal times write the same JSON.
         return super().__new__(cls, as_float + 0.0)
 
     def __repr__(self) -> str:

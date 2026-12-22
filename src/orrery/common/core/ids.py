@@ -1,4 +1,4 @@
-"""Typed IDs, minted in order so the same lab history gives the same IDs (NFR-1)."""
+"""Typed IDs, minted in order so the same lab history gives the same IDs."""
 
 import re
 from typing import Any, Self

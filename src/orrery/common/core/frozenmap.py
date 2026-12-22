@@ -17,7 +17,7 @@ class FrozenMap[V](Mapping[str, V]):
     and pickles (every protocol; so it crosses processes and deep-copies). It is
     covariant, like ``Mapping``: a ``FrozenMap[int]`` is a ``FrozenMap[float]``. As a
     ``Contract`` field it is written as a JSON object and read back from one; in Python the
-    field takes a ``FrozenMap``, not a ``dict`` (nothing is coerced, ARCHITECTURE P9), and
+    field takes a ``FrozenMap``, not a ``dict`` (nothing is coerced), and
     its values are parsed by the field's value type, which the field must name
     (``FrozenMap[int]``; a bare ``FrozenMap`` raises ``TypeError`` when the model is built).
     It is final: a subclass fixing the value type would not work as a field type. Pydantic

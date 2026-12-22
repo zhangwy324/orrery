@@ -222,7 +222,7 @@ def _illustrative(magnitude: float, unit: Unit) -> Value:
 
 _H100 = "NVIDIA H100 Tensor Core GPU datasheet, SXM5"
 _DGX = "NVIDIA DGX H100 datasheet"
-# Memory sizes on datasheets ("80GB") are binary: the parts are 2^n bits (T8-D28).
+# Memory sizes on datasheets ("80GB") are binary: the parts are 2^n bits.
 _BINARY = "size, read as binary"
 
 
@@ -312,7 +312,7 @@ _WSL2_HOST = (
 )
 # NVIDIA publishes no per-precision table for the RTX 5060, so tensor rates per SM per
 # cycle come from the same-generation RTX 5070's table (48 SMs at 2512 MHz, 128 CUDA cores
-# per SM), FP16, BF16 and FP8 with FP32 accumulate (T24-D1, T24-D2); INT8 in TOP/s (T29-D3).
+# per SM), FP16, BF16 and FP8 with FP32 accumulate; INT8 in TOP/s.
 _RTX5070 = "NVIDIA RTX Blackwell GPU Architecture whitepaper, Table 6, RTX 5070 at 48 SMs, 2512 MHz"
 
 
@@ -495,7 +495,7 @@ _MEMORY_BOUND = ((1e6, 0.2), (1e8, 0.7), (1e10, 0.85))
 
 
 def h100_calibration() -> Calibration:
-    """Assumed efficiency curves for the H100, as a catalogue would hold them (T27-D3).
+    """Assumed efficiency curves for the H100, as a catalogue would hold them.
 
     Illustrative: efficiency rises with op size, compute-bound ops sized in FLOP against
     peak compute, memory-bound ones in bytes against memory bandwidth. BF16 for every op
@@ -654,7 +654,7 @@ def fineweb_edu_source() -> DatasetSource:
 
 
 def fineweb_edu_data_record() -> DataRecord:
-    """FineWeb-Edu's sample, used as published, under its ODC-By 1.0 licence (FR-DP-1).
+    """FineWeb-Edu's sample, used as published, under its ODC-By 1.0 licence.
 
     The tokenizer is an illustrative public Llama tokenizer of the tiny model's vocabulary.
     """
@@ -764,7 +764,7 @@ def serving_request() -> ServingRequest:
     )
 
 
-# Requests and their resolutions (T12-D8), from ARCHITECTURE §8's examples. The fake
+# Requests and their resolutions. The fake
 # resolver returns these; box 4's resolver must keep the same rules on the same requests.
 # Box 2's numbers are the fake performance model's; the resolver's own defaults (a 1-hour
 # host time budget, the proxy's model, plan, data, tokenizer, seed and hyperparameters)
@@ -997,7 +997,7 @@ _TARGET = ("model", "cluster", "plan", "training_tokens")
 
 
 def preset_training_request() -> TrainingJobRequest:
-    """ "Train ``<preset>``": the large dense preset, nothing else set (ARCHITECTURE §8)."""
+    """ "Train ``<preset>``": the large dense preset, nothing else set."""
     return TrainingJobRequest(target=TrainingTargetRequest(preset=large_dense_preset().name))
 
 
@@ -1021,7 +1021,7 @@ def _same_as_target() -> RuleApplication:
 
 
 def host_budget_training_request() -> TrainingJobRequest:
-    """ "Train a model of size X on my machine for 8 hours": no target (ARCHITECTURE §8)."""
+    """ "Train a model of size X on my machine for 8 hours": no target."""
     return TrainingJobRequest(
         proxy=TrainingProxyRequest(model=tiny_dense_model(), time_budget=_hours(8))
     )
@@ -1029,7 +1029,7 @@ def host_budget_training_request() -> TrainingJobRequest:
 
 def host_budget_training_resolution() -> ResolvedTrainingJob:
     """No target, so the target is the proxy: the tiny model on the desktop, at the default
-    20 tokens per parameter, well within the 8 hours, which are a limit (T12-D11)."""
+    20 tokens per parameter, well within the 8 hours, which are a limit."""
     request = host_budget_training_request()
     model = tiny_dense_model()
     target = TrainingTarget(
@@ -1072,7 +1072,7 @@ def _proxied_origins() -> dict[str, Origin]:
 
 def proxied_training_request() -> TrainingJobRequest:
     """ "70B on the multi-rack cluster's 16 nodes, proxied by the tiny model in 12 hours"
-    (ARCHITECTURE §8, on the 128-GPU fixture cluster)."""
+    (on the 128-GPU fixture cluster)."""
     return TrainingJobRequest(
         target=TrainingTargetRequest(
             model=large_dense_model(), cluster=multi_rack_cluster(), nodes=16
@@ -1155,7 +1155,7 @@ def short_host_training_resolution() -> ResolvedTrainingJob:
 
 
 def conflicting_budget_training_request() -> TrainingJobRequest:
-    """A fixed proxy size and a 10-minute budget, too short for the target's ratio (PRD §4.7)."""
+    """A fixed proxy size and a 10-minute budget, too short for the target's ratio."""
     return TrainingJobRequest(
         target=TrainingTargetRequest(
             model=large_dense_model(), cluster=multi_rack_cluster(), nodes=16
@@ -1215,7 +1215,7 @@ def oversized_proxy_infeasible() -> Infeasible:
 
 
 def modeled_training_request() -> TrainingJobRequest:
-    """The preset as a Modeled job, a simulated researcher's: no proxy (PRD §4.3)."""
+    """The preset as a Modeled job, a simulated researcher's: no proxy."""
     return TrainingJobRequest(
         target=TrainingTargetRequest(preset=large_dense_preset().name),
         fidelity=Fidelity.MODELED,
@@ -1366,7 +1366,7 @@ def resolutions() -> tuple[tuple[JobRequest, ResolvedJob | Infeasible], ...]:
     )
 
 
-# The model registry (FR-MR-1): the tiny dense training run, run 1, registered as
+# The model registry: the tiny dense training run, run 1, registered as
 # ``chat-model:v1`` and gated on its eval, run 3. Actors, times and thresholds are illustrative.
 
 CHAT_MODEL = ModelName("chat-model")
@@ -1427,7 +1427,7 @@ def staged_model_version() -> ModelVersion:
     )
 
 
-# What happened in the lab (GAP-1): one training job on the one-node cluster, run 1, that
+# What happened in the lab: one training job on the one-node cluster, run 1, that
 # checkpoints, loses its node, restarts from the checkpoint and completes. Times,
 # lost work and accelerator time are illustrative.
 

@@ -1,4 +1,4 @@
-"""In-memory stand-ins for box 5's metric store and tracker, for every box's tests (T10-D8)."""
+"""In-memory stand-ins for box 5's metric store and tracker, for every box's tests."""
 
 from collections.abc import Iterable, Mapping
 
