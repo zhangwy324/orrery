@@ -91,8 +91,9 @@ class _FileTrackedRun(InMemoryTrackedRun):
             raise ValueError(f"the run {init.record.run_id} is already tracked") from error
 
     def _write(self, line: _Line, mode: Literal["xb", "ab"] = "ab") -> None:
+        data = (line.model_dump_json() + "\n").encode()  # may refuse, so before the file opens
         with self._path.open(mode) as file:
-            file.write((line.model_dump_json() + "\n").encode())
+            file.write(data)
 
     def log(self, values: Mapping[str, Value], step: int, t: VirtualTime | None) -> None:
         super().log(values, step, t)

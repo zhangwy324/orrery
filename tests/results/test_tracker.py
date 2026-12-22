@@ -13,6 +13,7 @@ from orrery.common import (
     ConfigError,
     FakeLab,
     FakeRunner,
+    FrozenMap,
     Infeasible,
     LoggedValue,
     Provenance,
@@ -170,6 +171,21 @@ def test_a_blank_project_leaves_no_file(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         FileTracker(tmp_path).init(_record(), " ")
     assert _files(tmp_path) == {}
+
+
+def test_a_record_that_has_no_json_form_leaves_no_file(tmp_path: Path) -> None:
+    record = _record()
+    unwritable = RunRecord.model_validate({**dict(record), "config": "x\udcff"})
+    tracker = FileTracker(tmp_path)
+    with pytest.raises(ValueError):
+        tracker.init(unwritable, "p")
+    assert _files(tmp_path) == {}
+    tracker.init(record, "p")
+
+
+def test_a_saved_run_refuses_a_blank_project() -> None:
+    with pytest.raises(ValueError, match="only whitespace"):
+        SavedRun(record=_record(), project=" ", finished=True, history=FrozenMap({}), artifacts=())
 
 
 def test_a_finished_run_writes_nothing_more(tmp_path: Path) -> None:
