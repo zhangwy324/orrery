@@ -66,7 +66,7 @@ def read_batch_script(script: str | Path) -> TrainingJobRequest:
             if command is None and line.startswith(_DIRECTIVE):
                 for directive in _parse_directives(number, line.removeprefix(_DIRECTIVE)):
                     directives[directive.field] = directive
-            elif command is None and line.startswith(_OTHER_DIRECTIVES):
+            elif line.startswith(_TRANSLATED) or (command is None and line.startswith(_OLD_NAME)):
                 raise _Refused(f"only {_DIRECTIVE} directives are supported, found {line!r}")
             elif words := _split_command(line):
                 if command is not None:
@@ -87,9 +87,10 @@ def read_batch_script(script: str | Path) -> TrainingJobRequest:
 
 _COMMAND = "`orrery job <request.yaml>`"
 _DIRECTIVE = "#SBATCH"
-# sbatch reads these too: an old spelling of its own, and those of PBS and LSF.
-_OTHER_DIRECTIVES = ("#SLURM", "#PBS", "#BSUB")
+_OLD_NAME = "#SLURM"  # sbatch still reads it, as it does #SBATCH
+_TRANSLATED = ("#PBS", "#BSUB")  # sbatch reads these below the command too
 _SPACE = " \t\r\v\f"  # what sbatch takes for white space, so not Unicode's
+_BLANK = " \t"  # what separates a shell's words
 
 
 class _Refused(ValueError):
@@ -215,17 +216,17 @@ _QUOTED = re.compile(r"""'([^']*)'|"([^"]*)\"""")
 def _split_command(line: str) -> list[str]:
     """The words of a command line; none if it is blank or a comment."""
     words: list[str] = []
-    rest = line.strip(_SPACE)
+    rest = line.strip(_BLANK)
     while rest and not rest.startswith("#"):
         found = _WORD.match(rest)
         end = found.end() if found else 0
-        if end < len(rest) and rest[end] not in _SPACE:
+        if end < len(rest) and rest[end] not in _BLANK:
             raise _Refused(
                 f"cannot read {rest[end:]!r}: the script is not run by a shell, so put a path "
                 "with special characters in single quotes, and write \\ as / or in single quotes"
             )
         words.append(_QUOTED.sub(lambda quoted: quoted[1] or quoted[2] or "", rest[:end]))
-        rest = rest[end:].lstrip(_SPACE)
+        rest = rest[end:].lstrip(_BLANK)
     return words
 
 

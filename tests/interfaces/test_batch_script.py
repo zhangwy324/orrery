@@ -102,7 +102,7 @@ def test_lines_sbatch_takes_for_comments_set_nothing(line: str) -> None:
 def test_directives_are_read_through_blank_lines_and_comments_up_to_the_command() -> None:
     target = _target(
         "", " \t", "# a comment", "  # an indented one", "#SBATCH", "#SBATCH --nodes=16",
-        f"  {JOB}  # the job", "", "# done", "#SBATCH --nodes=2 --partition=x", "#PBS x",
+        f"  {JOB}  # the job", "", "# done", "#SBATCH --nodes=2 --partition=x", "#SLURM x",
     )  # fmt: skip
     assert target.nodes == 16
 
@@ -192,6 +192,12 @@ def test_directives_sbatch_would_translate_are_refused(line: str) -> None:
     assert message == f"job.sh: line 2: only #SBATCH directives are supported, found {line!r}"
 
 
+@pytest.mark.parametrize("line", ["#PBS -l nodes=4", "#BSUB -n 4"])
+def test_directives_sbatch_would_translate_below_the_command_are_refused(line: str) -> None:
+    message = _refusal(JOB, line)
+    assert message == f"job.sh: line 3: only #SBATCH directives are supported, found {line!r}"
+
+
 @pytest.mark.parametrize("quote", ["'", '"'])
 def test_quoted_path_may_hold_special_characters(quote: str) -> None:
     Path("my (new) #1.yaml").write_text(PRESET, encoding="utf-8")
@@ -262,8 +268,10 @@ def test_what_needs_a_shell_is_refused(line: str, unread: str) -> None:
     assert _refusal(line).startswith(f"job.sh: line 2: cannot read {unread!r}: ")
 
 
-@pytest.mark.parametrize("character", "\\$`|&;<>()*?[]{}~")
-def test_every_character_a_shell_acts_on_is_refused_unquoted(character: str) -> None:
+@pytest.mark.parametrize("character", "\r\v\f\\$`|&;<>()*?[]{}~")
+def test_characters_a_shell_acts_on_and_odd_white_space_are_refused_unquoted(
+    character: str,
+) -> None:
     message = _refusal(f"orrery job a{character}b.yaml")
     assert message.startswith(f"job.sh: line 2: cannot read {character + 'b.yaml'!r}: ")
 
