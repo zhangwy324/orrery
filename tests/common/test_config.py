@@ -3,6 +3,7 @@ import pickle
 from pathlib import Path
 
 import pytest
+from pydantic import BaseModel
 
 from orrery.common import ConfigError, Contract, load_config
 
@@ -271,6 +272,49 @@ def test_load_config_rejects_a_key_that_is_not_a_string(tmp_path: Path) -> None:
 def test_load_config_rejects_tagged_values_json_cannot_hold(tmp_path: Path, value: str) -> None:
     with pytest.raises(ConfigError, match=r"label: a \w+ value has no JSON form"):
         load_config(_write(tmp_path, f"label: {value}\n"), Knobs)
+
+
+@pytest.mark.parametrize("tag", ["!!omap", "!!pairs"])
+def test_load_config_rejects_yaml_1_1_lists_of_pairs(tmp_path: Path, tag: str) -> None:
+    with pytest.raises(ConfigError, match=rf"invalid YAML: .*:{tag[2:]}'"):
+        load_config(_write(tmp_path, f"label: {tag} [a: 1]\n"), Knobs)
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        ("nodes: [{}, {name: !!binary aGk=}]\n", "nodes.1.name: a bytes value has no JSON form"),
+        ("nodes: [{1: x}]\n", "nodes.0: key 1 is not a string"),
+        ("nodes: &a [{name: *a}]\n", "nodes.0.name: a value that contains itself"),
+        ("1: x\n", "(top level): key 1 is not a string"),
+    ],
+)
+def test_load_config_gives_the_dotted_location_of_data_json_cannot_hold(
+    tmp_path: Path, text: str, problem: str
+) -> None:
+    with pytest.raises(ConfigError) as caught:
+        load_config(_write(tmp_path, text), Cluster)
+    assert caught.value.problems == [problem]
+
+
+def test_load_config_lists_unknown_keys_in_file_order(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as caught:
+        load_config(_write(tmp_path, "zeta: 1\nalpha: 2\nmid: 3\n"), Knobs)
+    assert [p.split(":")[0] for p in caught.value.problems] == ["zeta", "alpha", "mid"]
+
+
+class _Limits(BaseModel):
+    by_queue: dict[str, int]
+
+
+def test_load_config_keeps_a_mapping_in_file_order(tmp_path: Path) -> None:
+    limits = load_config(_write(tmp_path, "by_queue: {urgent: 1, batch: 2}\n"), _Limits)
+    assert list(limits.by_queue) == ["urgent", "batch"]
+
+
+def test_load_config_is_strict_for_a_schema_that_is_not(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match=r"by_queue\.urgent: "):
+        load_config(_write(tmp_path, "by_queue: {urgent: '1'}\n"), _Limits)
 
 
 def test_load_config_rejects_a_value_that_contains_itself(tmp_path: Path) -> None:
