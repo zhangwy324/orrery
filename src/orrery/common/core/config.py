@@ -17,12 +17,32 @@ from orrery.common.core.frozenjson import NotJsonError, freeze_json
 
 
 class ConfigError(ValueError):
-    """A config file that cannot be read, parsed or validated."""
+    """A config or result file that cannot be read, parsed or validated.
+
+    ``problems`` says what is wrong in words for the person whose file it is.
+    """
 
     def __init__(self, path: Path, problems: list[str]) -> None:
         self.path = path
         self.problems = problems
         super().__init__(f"{path}: " + "; ".join(problems))
+
+    @classmethod
+    def unreadable(cls, path: Path, error: OSError | UnicodeDecodeError) -> "ConfigError":
+        """The error for a file that ``error`` stopped from being read as UTF-8 text."""
+        if isinstance(error, UnicodeDecodeError):
+            return cls(path, [f"not UTF-8 text: {error.reason} at byte {error.start}"])
+        return cls(path, [f"cannot read: {error.strerror or error}"])
+
+    @classmethod
+    def invalid(cls, path: Path, error: ValidationError, line: int | None = None) -> "ConfigError":
+        """The error for data in ``path`` that failed its schema: one problem per field.
+
+        Each names the field by its dotted location. In a file with one JSON value per
+        line, ``line`` is the number of the line that failed, and each names that too.
+        """
+        problems = _merge_enum_unions(error.errors())
+        return cls(path, [_describe(problem, line) for problem in problems])
 
     def __reduce__(self) -> tuple[type["ConfigError"], tuple[Path, list[str]]]:
         return (ConfigError, (self.path, self.problems))
@@ -204,10 +224,8 @@ def load_config[S: BaseModel](path: str | Path, schema: type[S]) -> S:
     path = Path(path)
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError as e:
-        raise ConfigError(path, [f"cannot read: {e.strerror or e}"]) from e
-    except UnicodeDecodeError as e:
-        raise ConfigError(path, [f"not UTF-8 text: {e.reason} at byte {e.start}"]) from e
+    except (OSError, UnicodeDecodeError) as e:
+        raise ConfigError.unreadable(path, e) from e
     if breaks := [found.start() for found in _YAML11_BREAK.finditer(text)]:
         problems = [_describe_break(text, at) for at in breaks[:_MAX_BREAKS_LISTED]]
         if (rest := len(breaks) - _MAX_BREAKS_LISTED) > 0:
@@ -232,7 +250,7 @@ def load_config[S: BaseModel](path: str | Path, schema: type[S]) -> S:
     try:
         return schema.model_validate_json(text, strict=True)
     except ValidationError as e:
-        raise ConfigError(path, [_describe(error) for error in e.errors()]) from e
+        raise ConfigError.invalid(path, e) from e
 
 
 # Line breaks in YAML 1.1 only. PyYAML breaks lines at them even inside a quoted string or a
@@ -255,9 +273,47 @@ def _describe_break(text: str, at: int) -> str:
     )
 
 
-def _describe(error: ErrorDetails) -> str:
-    return f"{_dotted(error['loc'])}: {error['msg']}"
+_ENUM_MEMBER = re.compile(r"(?:str-|int-|float-)?enum\[\w+\]")
+
+
+def _merge_enum_unions(errors: list[ErrorDetails]) -> list[ErrorDetails]:
+    """``errors``, with those for one field that may hold any of several enums made one.
+
+    For such a field pydantic gives an error per enum, at a location that ends in its name.
+    """
+    merged: list[ErrorDetails] = []
+    for error in errors:
+        loc, ctx = error["loc"], error.get("ctx", {})
+        if error["type"] == "enum" and loc and _ENUM_MEMBER.fullmatch(str(loc[-1])):
+            expected = ctx["expected"]
+            if merged and merged[-1]["loc"] == loc[:-1]:  # the same field, for another enum
+                expected = f"{merged.pop().get('ctx', {})['expected']} or {expected}"
+            error["loc"] = loc[:-1]
+            error["ctx"] = {"expected": expected}
+            error["msg"] = f"Input should be {expected}"
+        merged.append(error)
+    return merged
+
+
+def _describe(error: ErrorDetails, line: int | None) -> str:
+    kind, loc, ctx = error["type"], error["loc"], error.get("ctx", {})
+    problem = error["msg"].removeprefix("Value error, ")  # pydantic's mark for a ValueError
+    if kind in ("union_tag_invalid", "union_tag_not_found"):
+        # Pydantic explains its discriminators here. Say it as for any other field.
+        loc = (*loc, ctx["discriminator"].strip("'"))
+        found = kind == "union_tag_invalid"
+        problem = f"Input should be one of {ctx['expected_tags']}" if found else "Field required"
+    where = [] if line is None else [f"line {line}"]
+    if kind == "json_invalid":  # text that has no fields yet
+        if line is not None:  # it was parsed alone, so pydantic calls it line 1
+            problem = problem.replace(" at line 1 column ", " at column ")
+    elif loc or line is None:
+        where.append(_dotted(loc))
+    return ": ".join([*where, problem])
 
 
 def _dotted(where: Iterable[str | int]) -> str:
-    return ".".join(str(part) for part in where) or "(top level)"
+    # A key that would not print on one line is given as its repr.
+    return ".".join(p if (p := str(part)).isprintable() else repr(p) for part in where) or (
+        "(top level)"
+    )

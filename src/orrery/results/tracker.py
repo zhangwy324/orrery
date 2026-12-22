@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import Field, TypeAdapter
+from pydantic import Field, TypeAdapter, ValidationError, field_validator
 
 from orrery.common import (
     ArtifactRef,
@@ -39,9 +39,17 @@ class _Init(Contract):
 
 class _Log(Contract):
     kind: Literal["log"] = "log"
-    step: int
+    step: int = Field(ge=0)
     t: VirtualTime | None
     values: FrozenMap[Value]
+
+    @field_validator("values")
+    @classmethod
+    def _named_values(cls, values: FrozenMap[Value]) -> FrozenMap[Value]:
+        for name in values:
+            if not name or name.isspace():
+                raise ValueError(f"the name {name!r} is blank")
+        return values
 
 
 class _Artifact(Contract):
@@ -134,7 +142,7 @@ def read_tracked_runs(folder: Path) -> tuple[SavedRun, ...]:
     try:
         paths = sorted(folder.iterdir())
     except OSError as error:
-        raise ConfigError(folder, [str(error)]) from error
+        raise ConfigError.unreadable(folder, error) from error
     runs = [_read_run(path) for path in paths]
     return tuple(sorted(runs, key=lambda run: int(run.record.run_id.removeprefix("run-"))))
 
@@ -143,9 +151,10 @@ def _read_run(path: Path) -> SavedRun:
     try:
         text = path.read_bytes().decode("utf-8")  # no newline translation
     except (OSError, UnicodeDecodeError) as error:
-        raise ConfigError(path, [str(error)]) from error
+        raise ConfigError.unreadable(path, error) from error
     if "\r" in text:
-        raise ConfigError(path, ["a line ends in \\r: lines end in \\n alone"])
+        number = text.partition("\r")[0].count("\n") + 1
+        raise ConfigError(path, [f"line {number}: has a \\r, but lines end in \\n alone"])
     *lines, rest = text.split("\n")
     if rest:
         raise ConfigError(path, [f"line {len(lines) + 1}: the last line has no line end"])
@@ -171,7 +180,9 @@ def _read_run(path: Path) -> SavedRun:
                 run.log_artifact(line.artifact.name, line.artifact.path)
             else:
                 run.finish()
-        except ValueError as error:  # a ValidationError is one
+        except ValidationError as error:
+            raise ConfigError.invalid(path, error, number) from error
+        except ValueError as error:
             raise ConfigError(path, [f"line {number}: {error}"]) from error
     if run is None:
         raise ConfigError(path, ["the file is empty"])

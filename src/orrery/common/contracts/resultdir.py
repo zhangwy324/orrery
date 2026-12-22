@@ -12,7 +12,7 @@ formats. ``render(result_dir, out)`` makes the report. The files are UTF-8 with 
 written the same way on every platform, so the same lab history gives the same bytes.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from pydantic import TypeAdapter, ValidationError
@@ -57,20 +57,20 @@ class ResultDir(LabDir):
     def read_events(self) -> EventLog:
         """Parse ``events.jsonl`` strictly; ``ConfigError`` names the line that fails."""
         text = _read(self.events)
-        if "\r" in text:
-            raise ConfigError(self.events, ["a line ends in \\r: lines end in \\n alone"])
         events: list[LabEvent] = []
         for number, line in enumerate(text.split("\n")[:-1] if text else (), start=1):
             try:
                 events.append(_EVENT.validate_json(line))
             except ValidationError as error:
-                raise ConfigError(self.events, [f"line {number}: {error}"]) from error
+                raise ConfigError.invalid(self.events, error, number) from error
         if text and not text.endswith("\n"):
-            raise ConfigError(self.events, ["the last line has no line end"])
+            number = len(events) + 1
+            raise ConfigError(self.events, [f"line {number}: the last line has no line end"])
         try:
             return EventLog(events=tuple(events))
         except ValidationError as error:
-            raise ConfigError(self.events, [str(error)]) from error
+            number, error = _first_refusal(events, error)
+            raise ConfigError.invalid(self.events, error, number) from error
 
     def write_accounting(self, records: Iterable[JobAccounting]) -> None:
         """Write ``records`` to ``accounting.json``, sorted by job ID, one per job."""
@@ -80,15 +80,34 @@ class ResultDir(LabDir):
     def read_accounting(self) -> tuple[JobAccounting, ...]:
         """Parse ``accounting.json`` strictly: records sorted by job ID, one per job."""
         text = _read(self.accounting)
-        if "\r" in text:
-            raise ConfigError(self.accounting, ["a line ends in \\r: lines end in \\n alone"])
         try:
             records = _ACCOUNTING.validate_json(text)
             if _by_job(records) != records:
                 raise ValueError("records are not sorted by job ID")
-        except (ValidationError, ValueError) as error:
+        except ValidationError as error:
+            raise ConfigError.invalid(self.accounting, error) from error
+        except ValueError as error:
             raise ConfigError(self.accounting, [str(error)]) from error
         return records
+
+
+def _first_refusal(
+    events: Sequence[LabEvent], refusal: ValidationError
+) -> tuple[int, ValidationError]:
+    """The line of the first event that cannot follow those before it, and what is wrong.
+
+    ``refusal`` is ``EventLog``'s for all the ``events``. A log is refused for an event that
+    cannot follow those before it, so every longer log is refused too, and halving finds it.
+    """
+    good, bad = 0, len(events)  # the first ``good`` events make a log, the first ``bad`` don't
+    while bad - good > 1:
+        middle = (good + bad) // 2
+        try:
+            EventLog(events=tuple(events[:middle]))
+            good = middle
+        except ValidationError as error:
+            bad, refusal = middle, error
+    return bad, refusal
 
 
 def _by_job(records: tuple[JobAccounting, ...]) -> tuple[JobAccounting, ...]:
@@ -110,6 +129,10 @@ def _write(path: Path, text: str) -> None:
 
 def _read(path: Path) -> str:
     try:
-        return path.read_bytes().decode("utf-8")  # no newline translation
+        text = path.read_bytes().decode("utf-8")  # no newline translation
     except (OSError, UnicodeDecodeError) as error:
-        raise ConfigError(path, [str(error)]) from error
+        raise ConfigError.unreadable(path, error) from error
+    if "\r" in text:
+        number = text.partition("\r")[0].count("\n") + 1
+        raise ConfigError(path, [f"line {number}: has a \\r, but lines end in \\n alone"])
+    return text
