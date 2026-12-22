@@ -6,7 +6,7 @@ This page explains how the code is divided and how the parts talk to each other.
 
 ## What exists today
 
-Orrery is at an early stage. The shared package, `orrery.common`, is implemented and tested: the core types, the interfaces between the parts, a working fake of each part that others call, and the checks a real implementation must pass. The six packages built on it (`catalog`, `perf`, `execution`, `lab`, `results`, `interfaces`) are empty: each has a docstring saying what it is for, and no code. There is no command line yet.
+Orrery is at an early stage. The shared package, `orrery.common`, is implemented and tested: the core types, the interfaces between the parts, a working fake of each part that others call, and the checks a real implementation must pass. Of the six packages built on it, `catalog`, `perf` and `execution` export stand-ins, so the packages above them can already be written against their public APIs. `lab`, `results` and `interfaces` are empty: each has a docstring saying what it is for, and no code. There is no command line yet.
 
 So you can already run a job through a simulated lab, but every part behind it is a fake that returns plausible, made-up numbers. [Try it](#try-it) shows how.
 
@@ -37,9 +37,9 @@ The code is divided into **boxes**, one package each under `src/orrery/`. The si
 | | Package | Its job | Comparable to | State |
 |---|---|---|---|---|
 | | `common` | The types every box shares, with fakes, fixtures and conformance checks | | Implemented |
-| 1 | `catalog` | What exists: accelerators, clusters, model presets, and a profile of the host | Datasheets, burn-in tests, published recipes | Empty |
-| 2 | `perf` | How long work takes and how much memory it needs, at target scale | The physics of the fleet; a performance engineer's estimates | Empty |
-| 3 | `execution` | Trains, evaluates and serves proxy models for real on the host | PyTorch training stacks, vLLM, eval harnesses | Empty |
+| 1 | `catalog` | What exists: accelerators, clusters, model presets, and a profile of the host | Datasheets, burn-in tests, published recipes | Stand-in: `Catalog` |
+| 2 | `perf` | How long work takes and how much memory it needs, at target scale | The physics of the fleet; a performance engineer's estimates | Stand-in: `FakePerformanceModel` |
+| 3 | `execution` | Trains, evaluates and serves proxy models for real on the host | PyTorch training stacks, vLLM, eval harnesses | Stand-in: `FakeRunner` |
 | 4 | `lab` | Completes requests, and runs the simulated lab over virtual time | Slurm, cluster operations, release management | Empty |
 | 5 | `results` | Metrics, experiment tracking, the model registry, analysis and reports | Prometheus, Weights & Biases, MLflow | Empty |
 | 6 | `interfaces` | The command line and Python SDK | `sbatch`, `squeue`, `vllm serve` | Empty |
@@ -66,8 +66,9 @@ Arrows point from a box to what it may import. `lab` and `interfaces` may also i
 - A box's root package (`orrery.perf`) is its public API. The modules under it are private: another box may not import `orrery.perf.anything`.
 - `common` may not import torch, so any box can use the shared types without it.
 - The top-level `orrery` package imports no box.
+- A box may take a fake from `common` only if the fake stands in for that box. Any other box imports the stand-in from the box that provides it, by name: `from orrery.execution import FakeRunner`. Reading a fake as an attribute (`common.FakeRunner`) and `from orrery.common import *` are refused too. The rule is for the package; tests and scripts may use the fakes directly.
 
-[`tests/test_import_layers.py`](../tests/test_import_layers.py) holds this map and fails on an import that breaks it. To add a box or a dependency between boxes, change the map there. The test reads the source, so it does not see dynamic imports.
+[`tests/test_import_layers.py`](../tests/test_import_layers.py) holds this map, and the list of fakes with the box each stands in for, and fails on an import that breaks them. To add a box or a dependency between boxes, change the map there; a new fake in `common` fails the test until it is listed. The test reads the source, so it does not see dynamic imports.
 
 `execution` and `perf` never see each other: the two halves of a job meet in `lab`. A box also doesn't need to import `results` to report to it. `lab` calls a `Tracker` it was given, and metrics are meant to go to a `MetricSink` the same way (the fake lab emits none yet).
 
@@ -96,7 +97,7 @@ Data crosses a boundary as a `Contract`. Behaviour crosses it as a `Protocol`, a
 
 The fakes let each box be built and tested before the boxes it depends on exist. The checks keep the fakes honest: a fake and the real implementation must pass the same one. Today only the fakes exist to pass them. Smaller protocols, such as the handles a `Runner` returns, are covered by the check of the protocol that returns them.
 
-There is no protocol for `catalog` yet. The types it will produce exist, and `orrery.common.fixtures` has examples of them, along with canonical instances of most other contracts.
+There is no protocol for `catalog` yet. Its stand-in is a `Catalog` class of its own, built from `orrery.common.fixtures`, which has examples of the types a catalogue produces, along with canonical instances of most other contracts. `Catalog().preset(name)` gives a `Preset`, and `calibration(accelerator)` the efficiency curves of the accelerator with that name; it holds one of each, `large-dense-multi-rack` and `H100-SXM5`. Any other name raises a `ValueError` that lists the known ones.
 
 The fakes take shortcuts. `FakeResolver` answers only the request fixtures, `FakeRunner` follows a seeded loss curve instead of training, and `FakeLab` runs jobs first in, first out on whole nodes.
 
