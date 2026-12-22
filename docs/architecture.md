@@ -6,7 +6,7 @@ This page explains how the code is divided and how the parts talk to each other.
 
 ## What exists today
 
-Orrery is at an early stage. The shared package, `orrery.common`, is implemented and tested: the core types, the interfaces between the parts, a working fake of each part that others call, and the checks a real implementation must pass. Of the six packages built on it, `catalog`, `perf` and `execution` export stand-ins, so the packages above them can already be written against their public APIs. `lab` has a first resolver, which completes requests that name a preset. `results` has an experiment tracker that writes to files. `interfaces` can read a [batch script](#batch-scripts) into a request, but nothing public uses that yet: there is no command line.
+Orrery is at an early stage. The shared package, `orrery.common`, is implemented and tested: the core types, the interfaces between the parts, a working fake of each part that others call, and the checks a real implementation must pass. Of the six packages built on it, `catalog`, `perf` and `execution` export stand-ins, so the packages above them can already be written against their public APIs. `lab` has a first resolver, which completes requests that name a preset. `results` has an experiment tracker that writes to files, and `render`, which summarizes a finished lab as text and JSON. `interfaces` can read a [batch script](#batch-scripts) into a request, but nothing public uses that yet: there is no command line.
 
 So you can already run a job through a simulated lab, but every part behind it that produces numbers is a fake that returns plausible, made-up numbers. [Try it](#try-it) shows how.
 
@@ -41,7 +41,7 @@ The code is divided into **boxes**, one package each under `src/orrery/`. The si
 | 2 | `perf` | How long work takes and how much memory it needs, at target scale | The physics of the fleet; a performance engineer's estimates | Stand-in: `FakePerformanceModel` |
 | 3 | `execution` | Trains, evaluates and serves proxy models for real on the host | PyTorch training stacks, vLLM, eval harnesses | Stand-in: `FakeRunner` |
 | 4 | `lab` | Completes requests, and runs the simulated lab over virtual time | Slurm, cluster operations, release management | First resolver: `PresetResolver`; no lab yet |
-| 5 | `results` | Metrics, experiment tracking, the model registry, analysis and reports | Prometheus, Weights & Biases, MLflow | Experiment tracking only |
+| 5 | `results` | Metrics, experiment tracking, the model registry, analysis and reports | Prometheus, Weights & Biases, MLflow | Experiment tracking and a basic report |
 | 6 | `interfaces` | The command line and Python SDK | `sbatch`, `squeue`, `vllm serve` | Reads batch scripts; no commands yet |
 
 ### Which box may import which
@@ -124,7 +124,7 @@ The modules are under [`src/orrery/common/contracts/`](../src/orrery/common/cont
 
 ## How a request flows
 
-A training request goes through these steps. The fakes can do all of them today except producing reports; the boxes named are where the real implementations belong.
+A training request goes through these steps. The fakes can do all of them today except the last, which `results` does; the boxes named are where the real implementations belong.
 
 1. **Ask.** A `JobRequest` sets whatever the user cares about, such as a preset name, or a model and a time budget.
 2. **Resolve.** The resolver in `lab` completes it into a `ResolvedJob`: a target, a proxy that fits the host, and an estimate for each from `perf`. (A `modeled` job has no proxy, so it skips the parts of the later steps that need one.) Every value is marked as set by the user, taken from a preset, derived by a rule, or a default. If the user's values, or another rule, force a rule to bend, that is listed as a conflict. If the request can't be met, the answer is an `Infeasible` with the reason and the nearest request that can.
@@ -133,7 +133,7 @@ A training request goes through these steps. The fakes can do all of them today 
 5. **Run.** `lab` launches the proxy through a `Runner` and advances it with `handle.step(n)`, which blocks until those steps are done. The lab decides when to step, checkpoint and kill, so what happens in the simulation doesn't depend on how fast the host is.
 6. **Record.** Each step reports measured values. `lab`, which owns the virtual clock, stamps them with the simulated time and logs them to a `Tracker`. `execution` has no clock and no tracker.
 7. **Fail and restart.** When a node fails, the lab kills the proxy, charges the work lost since the last checkpoint, and relaunches from that checkpoint, or from the start if there is none. A proxy can also fail by itself, by running out of memory for example, which raises `RealJobFailed`; the lab then restarts the job or ends it as `FAILED`.
-8. **Report.** Events and accounting go into a result directory, for `results` to turn into reports. There is no contract or fake for reports yet.
+8. **Report.** Events and accounting go into a result directory, which `render` in `results` turns into a report. There is no contract or fake for reports yet.
 
 A finished run's checkpoint can then be registered as a `ModelVersion` and promoted between stages (candidate, staging, production, archived). A promotion runs the stage's gates, which compare eval scores with thresholds; a failed gate blocks it unless the user overrides, and the override is recorded.
 
@@ -169,6 +169,8 @@ The script is parsed, not run by a shell. It holds one command, `orrery job <req
 A result directory has the same layout plus `events.jsonl` (one event per line) and `accounting.json`. Its `tracking/` folder is where the `results` box's tracker belongs. It also reserves `scenario.yaml` for the config of an unattended run (a scenario), and `metrics/` for the `results` box; nothing writes those yet. `LabDir`, `ResultDir` and `CheckpointRef` compute these paths.
 
 `FileTracker(result.tracking)` writes each tracked run to `tracking/<run_id>.jsonl`, one line per call as it is made, starting with the project and the run's `RunRecord`. `read_tracked_runs(result.tracking)` gives the runs back, in another process too, and refuses a malformed file with a `ConfigError` naming the file and line. Both are exported by `orrery.results`.
+
+`render(result, out)`, from the same package, reads a result directory and nothing else, so it can run after the lab's process is gone. It writes `out/report.json` and returns a text summary: how many jobs are in each state, and each job's simulated times, GPU-hours, failures and tracked metrics, every `Value` with its provenance. For each metric the report has the number of values logged, the first and the last; the full history stays in `tracking/`. A directory that is missing, incomplete or malformed raises a `ConfigError` and writes nothing; so does one whose accounting differs from its events, or that tracks a run no job ran. A missing `tracking/`, or a job missing from it, is refused only if the job's events hold a proxy's checkpoint, data record or eval result; otherwise the report says the job has no tracked run.
 
 ## Try it
 
