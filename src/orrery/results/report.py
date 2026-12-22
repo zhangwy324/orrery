@@ -71,7 +71,9 @@ def render(result_dir: ResultDir, out: Path) -> str:
     """Write ``report.json`` into ``out``, and return a short text summary to print.
 
     ``out`` is created if it is missing, and may be ``result_dir``'s own folder. Every
-    ``Value`` is shown with its provenance. Times are the lab's virtual times.
+    ``Value`` is shown with its provenance, and a job's accelerator time and metrics with the
+    source their derivations name, so a stand-in's numbers can be told from real ones. Times
+    are the lab's virtual times.
 
     Raises ``ConfigError``, whose text says what is wrong with which file, for a result
     directory that is missing, incomplete or malformed; for a job whose accounting differs
@@ -230,7 +232,7 @@ def _replace(path: Path, data: bytes) -> None:
         partial.unlink(missing_ok=True)
 
 
-# The text. It is ASCII but for names a run chose, so any terminal can print it.
+# The text. It is ASCII but for names a run chose and sources, so any terminal can print it.
 
 
 def _summary(report: _Report) -> str:
@@ -251,6 +253,7 @@ def _job_lines(job: _Job) -> list[str]:
         f"Job {job.job_id} ({job.run_id}): {job.state}",
         f"  Simulated time: {_timeline(job)}",
         f"  Accelerator time: {_value(job.accelerator_time)}",
+        f"    from: {_source(job.accelerator_time)}",
     ]
     if job.accelerators:
         lines.append(f"  Accelerators: {job.accelerators:,}")
@@ -263,7 +266,25 @@ def _job_lines(job: _Job) -> list[str]:
     else:
         lines.append("  Tracked metrics:")
         lines += [f"    {_name(key)}: {_metric(m)}" for key, m in job.tracked.metrics.items()]
+        lines += _metric_sources(job.tracked.metrics)
     return lines
+
+
+def _metric_sources(metrics: FrozenMap[_Metric]) -> list[str]:
+    """Where the metrics' values shown came from: said once if they all share a source."""
+    sources: dict[str, str] = {}
+    for key, metric in metrics.items():
+        first, last = _source(metric.first.value), _source(metric.last.value)
+        sources[key] = first if first == last else f"{first} -> {last}"
+    if len(set(sources.values())) == 1:
+        return [f"  Metrics from: {next(iter(sources.values()))}"]
+    return ["  Metrics from:", *(f"    {_name(key)}: {s}" for key, s in sources.items())]
+
+
+def _source(value: Value) -> str:
+    if value.derivation is None or value.derivation.source is None:
+        return "not stated"
+    return _name(value.derivation.source)
 
 
 def _timeline(job: _Job) -> str:

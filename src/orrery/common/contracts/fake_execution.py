@@ -43,6 +43,9 @@ from orrery.common.core import (
 FAKE_TOKENS_PER_S = 50_000.0
 """The throughput every fake step measures."""
 
+_SOURCE = "fake runner (orrery.common.FakeRunner), which trains nothing"
+"""What every fake Value names as its source, written for a report's reader."""
+
 _STATE_FILE = "fake-state.json"
 
 
@@ -59,7 +62,7 @@ def _curve(seed: int, step: int, stream: str, formula: str) -> Value:
         magnitude=(2.0 + 6.0 * max(step, 1) ** -0.3) * (1 + 0.02 * noise),
         unit=Unit.ONE,
         provenance=Provenance.MEASURED,
-        derivation=Derivation(formula=formula, source="FakeRunner"),
+        derivation=Derivation(formula=formula, source=_SOURCE),
     )
 
 
@@ -88,7 +91,7 @@ _THROUGHPUT = Value(
     magnitude=FAKE_TOKENS_PER_S,
     unit=Unit.TOKENS_PER_S,
     provenance=Provenance.MEASURED,
-    derivation=Derivation(formula="fake: constant", source="FakeRunner"),
+    derivation=Derivation(formula="fake: constant", source=_SOURCE),
 )
 
 
@@ -242,7 +245,7 @@ def _seconds(magnitude: float, formula: str) -> Value:
         magnitude=magnitude,
         unit=Unit.S,
         provenance=Provenance.MEASURED,
-        derivation=Derivation(formula=formula, source="FakeRunner"),
+        derivation=Derivation(formula=formula, source=_SOURCE),
     )
 
 

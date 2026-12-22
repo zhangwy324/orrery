@@ -227,6 +227,25 @@ def test_the_fake_loss_falls_and_depends_on_the_seed(tmp_path: Path) -> None:
     assert [r.values["train/loss"].magnitude for r in other] != losses
 
 
+def test_every_value_of_the_fake_runner_names_a_source_that_trains_nothing(tmp_path: Path) -> None:
+    runner = FakeRunner(LabDir(tmp_path))
+    training = runner.launch(_job())
+    *_, report = training.step(10)
+    training.save()
+    evaluation = runner.launch(_eval())
+    evaluation.step(evaluation.job.steps)
+    engine = runner.launch(fixtures.tiny_dense_serving_job())
+    request = engine.submit_request(ServingRequest(prompt="a b", max_tokens=2))
+    assert request.tpot is not None
+
+    values = (*report.values.values(), *evaluation.result().scores.values())
+    for value in (*values, request.ttft, request.tpot):
+        assert value.derivation is not None
+        assert value.derivation.source == (
+            "fake runner (orrery.common.FakeRunner), which trains nothing"
+        )
+
+
 def test_the_fake_refuses_a_checkpoint_file_of_another_step(tmp_path: Path) -> None:
     lab = LabDir(tmp_path)
     runner = FakeRunner(lab)

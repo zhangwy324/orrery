@@ -644,6 +644,7 @@ def test_installed_commands_run_a_job_and_report_on_it() -> None:
     assert "Job 1 (run-1): COMPLETED" in out
     assert "  Accelerator time: 4,124,179 GPU-h (modeled)" in out
     assert any(line.startswith("    train/loss: ") and "(measured)" in line for line in out)
+    assert "  Metrics from: fake runner (orrery.common.FakeRunner), which trains nothing" in out
 
     result = ResultDir(Path("\u6a21"))
     (accounting,) = result.read_accounting()
