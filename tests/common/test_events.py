@@ -382,6 +382,10 @@ def test_events_written_read_back_equal_one_per_line(tmp_path: Path) -> None:
     assert result.events.read_bytes() == raw
 
 
+def _resumed(seq: int) -> str:
+    return f'{{"kind": "node_resumed", "seq": {seq}, "t": 0, "node": 0}}\n'
+
+
 def test_an_empty_event_log_is_an_empty_file(tmp_path: Path) -> None:
     result = ResultDir(tmp_path)
     result.write_events(EventLog())
@@ -390,30 +394,112 @@ def test_an_empty_event_log_is_an_empty_file(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("text", "match"),
+    ("text", "problems"),
     [
         (
             '{"kind": "job_submitted", "seq": 0, "t": 0, "job_id": "1", "run_id": "run-1"}\n',
-            "line 1",
+            ["line 1: job_submitted.job_id: Input should be a valid integer"],
         ),
-        ("not json\n", "line 1"),
-        ('{"kind": "node_resumed", "seq": 0, "t": 0, "node": 0}', "no line end"),
-        ('{"kind": "node_resumed", "seq": 1, "t": 0, "node": 0}\n', "seq 1"),
-        ('{"kind": "node_resumed", "seq": 0, "t": 0, "node": 0}\r\n', "line ends in"),
+        (
+            _resumed(0) + '{"kind": "node_resumed", "seq": 1, "t": 0, "nod": 0}\n',
+            [
+                "line 2: node_resumed.node: Field required",
+                "line 2: node_resumed.nod: Extra inputs are not permitted",
+            ],
+        ),
+        (_resumed(0) + "not json\n", ["line 2: Invalid JSON: expected ident at column 2"]),
+        (_resumed(0) + "1\n", ["line 2: Input should be an object"]),
+        (_resumed(0) + "{}\n", ["line 2: kind: Field required"]),
+        (
+            _resumed(0) + _resumed(1).removesuffix("\n"),
+            ["line 2: the last line has no line end"],
+        ),
+        (
+            _resumed(0) + _resumed(1).replace("\n", "\r\n"),
+            ["line 2: has a \\r, but lines end in \\n alone"],
+        ),
     ],
 )
 def test_events_that_do_not_parse_strictly_are_refused(
-    tmp_path: Path, text: str, match: str
+    tmp_path: Path, text: str, problems: list[str]
 ) -> None:
     result = ResultDir(tmp_path)
     result.events.write_bytes(text.encode())
-    with pytest.raises(ConfigError, match=match):
+    with pytest.raises(ConfigError) as caught:
         result.read_events()
+    assert (caught.value.path, caught.value.problems) == (result.events, problems)
 
 
-def test_reading_events_that_are_not_there_is_a_config_error(tmp_path: Path) -> None:
-    with pytest.raises(ConfigError, match=r"events\.jsonl"):
-        ResultDir(tmp_path).read_events()
+@pytest.mark.parametrize("bad", range(1, 9))
+def test_an_event_out_of_order_is_refused_at_its_line(tmp_path: Path, bad: int) -> None:
+    result = ResultDir(tmp_path)
+    lines = [_resumed(seq) for seq in range(9)]
+    del lines[bad - 1]
+    result.events.write_text("".join(lines), encoding="utf-8")
+    with pytest.raises(ConfigError) as caught:
+        result.read_events()
+    assert caught.value.problems == [f"line {bad}: event {bad - 1} has seq {bad}"]
+
+
+def test_the_first_event_that_cannot_follow_the_others_is_the_one_named(tmp_path: Path) -> None:
+    result = ResultDir(tmp_path)
+    ends = '{"kind": "job_checkpointed", "seq": 1, "t": 0, "job_id": 1, "run_id": "run-1"}\n'
+    ends = ends.replace("}", ', "checkpoint": null}')
+    lines = [_resumed(0), ends, _resumed(2), _resumed(9)]
+    result.events.write_text("".join(lines), encoding="utf-8")
+    with pytest.raises(ConfigError) as caught:
+        result.read_events()
+    assert caught.value.problems == [
+        "line 2: job 1's first event is job_checkpointed, not its submission"
+    ]
+
+
+def test_reading_result_files_that_are_not_there_is_a_config_error(tmp_path: Path) -> None:
+    result = ResultDir(tmp_path)
+    for path, read in (
+        (result.events, result.read_events),
+        (result.accounting, result.read_accounting),
+    ):
+        with pytest.raises(ConfigError) as caught:
+            read()
+        assert str(caught.value) == f"{path}: cannot read: No such file or directory"
+
+
+def test_a_result_file_that_is_not_utf_8_is_refused(tmp_path: Path) -> None:
+    result = ResultDir(tmp_path)
+    result.events.write_bytes(b'{"kind": "\xe9"}\n')
+    with pytest.raises(ConfigError) as caught:
+        result.read_events()
+    assert caught.value.problems == ["not UTF-8 text: invalid continuation byte at byte 10"]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "problems"),
+    [
+        ('"failures": 0', '"failures": "0"', ["0.failures: Input should be a valid integer"]),
+        ('"failures": 0,', "", ["0.failures: Field required"]),
+        ('"job_id": 1', '"job_id": 0', ["0.job_id: not a job ID: 0"]),
+    ],
+)
+def test_accounting_that_does_not_parse_strictly_is_refused(
+    tmp_path: Path, old: str, new: str, problems: list[str]
+) -> None:
+    result = ResultDir(tmp_path)
+    result.write_accounting([fixtures.training_job_accounting()])
+    text = result.accounting.read_text(encoding="utf-8")
+    assert old in text
+    result.accounting.write_text(text.replace(old, new), encoding="utf-8")
+    with pytest.raises(ConfigError) as caught:
+        result.read_accounting()
+    assert (caught.value.path, caught.value.problems) == (result.accounting, problems)
+
+
+def test_accounting_that_is_not_json_is_refused_where_it_breaks(tmp_path: Path) -> None:
+    result = ResultDir(tmp_path)
+    result.accounting.write_text("[\n  {]\n", encoding="utf-8")
+    with pytest.raises(ConfigError) as caught:
+        result.read_accounting()
+    assert caught.value.problems == ["Invalid JSON: key must be a string at line 2 column 4"]
 
 
 def test_accounting_is_written_by_job_and_read_back_equal(tmp_path: Path) -> None:
@@ -440,7 +526,7 @@ def test_accounting_with_carriage_returns_is_refused(tmp_path: Path) -> None:
     result = ResultDir(tmp_path)
     result.write_accounting([fixtures.training_job_accounting()])
     result.accounting.write_bytes(result.accounting.read_bytes().replace(b"\n", b"\r\n"))
-    with pytest.raises(ConfigError, match="line ends in"):
+    with pytest.raises(ConfigError, match=r"line 1: has a \\r"):
         result.read_accounting()
 
 

@@ -244,6 +244,7 @@ def test_a_missing_folder_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ConfigError) as caught:
         read_tracked_runs(tmp_path / "gone")
     assert caught.value.path == tmp_path / "gone"
+    assert caught.value.problems == ["cannot read: No such file or directory"]
 
 
 _INIT = f'{{"kind":"init","project":"p","record":{_record().model_dump_json()}}}\n'
@@ -260,42 +261,56 @@ def test_the_lines_the_malformed_files_are_made_of_are_accepted(tmp_path: Path) 
 
 
 @pytest.mark.parametrize(
-    ("text", "match"),
+    ("text", "problem"),
     [
         ("", "the file is empty"),
         (_LOG, "line 1: a run's file starts with its init line"),
         (_INIT + _INIT, "line 2: the run has already started"),
         (_INIT + _LOG[:-1], "line 2: the last line has no line end"),
         (_INIT + _LOG[:20], "line 2: the last line has no line end"),
-        (_INIT + "\n", "line 2: "),
-        (_INIT + "[]\n", "line 2: "),
-        ("\ufeff" + _INIT, "line 1: "),
-        (_INIT.replace("\n", "\r\n"), "lines end in"),
-        (_INIT.replace('"p"', '" "'), "line 1: "),
-        (_INIT.replace('"kind":"init",', ""), "line 1: "),
-        (_INIT + '{"kind":"note"}\n', "line 2: "),
-        (_INIT + '{"kind":"finish","x":1}\n', "line 2: "),
-        (_INIT + _LOG.replace("3", '"3"'), "line 2: "),
-        (_INIT + _LOG.replace("3", "-3"), "line 2: "),
-        (_INIT + _LOG.replace('"t":5,', ""), "line 2: "),
-        (_INIT + _LOG.replace('"x"', '" "'), "line 2: "),
-        (_INIT + _LOG.replace(_VALUE, "1"), "line 2: "),
+        (_INIT + "\n", "line 2: Invalid JSON: EOF while parsing a value at column 0"),
+        (_INIT + "[]\n", "line 2: Input should be an object"),
+        ("\ufeff" + _INIT, "line 1: Invalid JSON: expected value at column 1"),
+        (_INIT.replace("\n", "\r\n"), "line 1: has a \\r, but lines end in \\n alone"),
+        (_INIT + _FINISH.replace("\n", "\r\n"), "line 2: has a \\r"),
+        (_INIT.replace('"p"', '" "'), "line 1: init.project: must not be only whitespace"),
+        (_INIT.replace('"kind":"init",', ""), "line 1: kind: Field required"),
+        (
+            _INIT + '{"kind":"note"}\n',
+            "line 2: kind: Input should be one of 'init', 'log', 'artifact', 'finish'",
+        ),
+        (
+            _INIT + '{"kind":"finish","x":1}\n',
+            "line 2: finish.x: Extra inputs are not permitted",
+        ),
+        (_INIT + _LOG.replace("3", '"3"'), "line 2: log.step: Input should be a valid integer"),
+        (
+            _INIT + _LOG.replace("3", "-3"),
+            "line 2: log.step: Input should be greater than or equal to 0",
+        ),
+        (_INIT + _LOG.replace('"t":5,', ""), "line 2: log.t: Field required"),
+        (_INIT + _LOG.replace('"x"', '" "'), "line 2: log.values: the name ' ' is blank"),
+        (_INIT + _LOG.replace('"x"', '""'), "line 2: log.values: the name '' is blank"),
+        (_INIT + _LOG.replace(_VALUE, "1"), "line 2: log.values.x: Input should be an object"),
         (_INIT + '{"kind":"log","step":3,"t":5,"values":{}}\n', "line 2: nothing to log"),
         (_INIT + _LOG + _LOG, "line 3: 'x' is already logged"),
         (_INIT + _LOG + _LOG.replace("3", "2"), "line 3: step 2 is before"),
         (_INIT + _LOG + _LOG.replace("3", "4").replace("5", "4"), "line 3: time 4.0 s is before"),
-        (_INIT + _ARTIFACT.replace("a.txt", "../a"), "line 2: "),
+        (_INIT + _ARTIFACT.replace("a.txt", "../a"), "line 2: artifact.artifact: "),
         (_INIT + _ARTIFACT + _ARTIFACT, "line 3: the run already has an artifact"),
         (_INIT + _FINISH + _LOG, "line 3: the run is finished"),
         (_INIT + _FINISH + _FINISH, "line 3: the run is finished"),
     ],
 )
-def test_a_malformed_file_is_refused(tmp_path: Path, text: str, match: str) -> None:
+def test_a_malformed_file_is_refused(tmp_path: Path, text: str, problem: str) -> None:
     path = tmp_path / "run-1.jsonl"
     path.write_bytes(text.encode())
-    with pytest.raises(ConfigError, match=match) as caught:
+    with pytest.raises(ConfigError) as caught:
         read_tracked_runs(tmp_path)
     assert caught.value.path == path
+    (found,) = caught.value.problems
+    assert found.startswith(problem)
+    assert "\n" not in found and "Value error" not in found
 
 
 @pytest.mark.parametrize("name", ["run-2.jsonl", "run-1.jsonl.bak"])
@@ -307,7 +322,7 @@ def test_a_run_in_a_file_with_another_name_is_refused(tmp_path: Path, name: str)
 
 def test_a_file_that_is_not_utf_8_is_refused(tmp_path: Path) -> None:
     (tmp_path / "run-1.jsonl").write_bytes(_INIT.replace('"p"', '"é"').encode("latin-1"))
-    with pytest.raises(ConfigError, match="utf-8"):
+    with pytest.raises(ConfigError, match="not UTF-8 text: .* at byte "):
         read_tracked_runs(tmp_path)
 
 
@@ -316,3 +331,4 @@ def test_a_folder_in_a_run_files_place_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ConfigError) as caught:
         read_tracked_runs(tmp_path)
     assert caught.value.path == tmp_path / "run-1.jsonl"
+    assert caught.value.problems[0].startswith("cannot read: ")

@@ -273,13 +273,19 @@ def _describe_break(text: str, at: int) -> str:
 
 
 def _describe(error: ErrorDetails, line: int | None) -> str:
-    where = [] if line is None else [f"line {line}"]
+    kind, loc, ctx = error["type"], error["loc"], error.get("ctx", {})
     problem = error["msg"].removeprefix("Value error, ")  # pydantic's mark for a ValueError
-    if error["type"] == "json_invalid":  # text that has no fields yet
+    if kind in ("union_tag_invalid", "union_tag_not_found"):
+        # Pydantic explains its discriminators here. Say it as for any other field.
+        loc = (*loc, ctx["discriminator"].strip("'"))
+        found = kind == "union_tag_invalid"
+        problem = f"Input should be one of {ctx['expected_tags']}" if found else "Field required"
+    where = [] if line is None else [f"line {line}"]
+    if kind == "json_invalid":  # text that has no fields yet
         if line is not None:  # it was parsed alone, so pydantic calls it line 1
             problem = problem.replace(" at line 1 column ", " at column ")
-    elif error["loc"] or line is None:
-        where.append(_dotted(error["loc"]))
+    elif loc or line is None:
+        where.append(_dotted(loc))
     return ": ".join([*where, problem])
 
 

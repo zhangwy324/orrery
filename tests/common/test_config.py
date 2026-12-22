@@ -1,9 +1,10 @@
 import math
 import pickle
 from pathlib import Path
+from typing import Annotated, Literal, Self
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, model_validator
 
 from orrery.common import ConfigError, Contract, load_config
 
@@ -383,6 +384,53 @@ def test_load_config_lists_unknown_keys_in_file_order(tmp_path: Path) -> None:
     with pytest.raises(ConfigError) as caught:
         load_config(_write(tmp_path, "zeta: 1\nalpha: 2\nmid: 3\n"), Knobs)
     assert [p.split(":")[0] for p in caught.value.problems] == ["zeta", "alpha", "mid"]
+
+
+class _Square(Contract):
+    shape: Literal["square"]
+    side: int
+
+
+class _Circle(Contract):
+    shape: Literal["circle"]
+    radius: int
+
+
+class _Drawing(Contract):
+    shapes: tuple[Annotated[_Square | _Circle, Field(discriminator="shape")], ...]
+    height: int = 1
+
+    @model_validator(mode="after")
+    def _drawn(self) -> Self:
+        if self.height == 0:
+            raise ValueError("a drawing has a height")
+        return self
+
+
+@pytest.mark.parametrize(
+    ("text", "problems"),
+    [
+        ("shapes: []\nheight: 0\n", ["(top level): a drawing has a height"]),
+        ("shapes: [{side: 1}]\n", ["shapes.0.shape: Field required"]),
+        (
+            "shapes: [{shape: oval}]\n",
+            ["shapes.0.shape: Input should be one of 'square', 'circle'"],
+        ),
+        (
+            "shapes: []\nheight: tall\nwidth: 1\n",
+            [
+                "height: Input should be a valid integer",
+                "width: Extra inputs are not permitted",
+            ],
+        ),
+    ],
+)
+def test_load_config_words_each_problem_without_its_librarys_terms(
+    tmp_path: Path, text: str, problems: list[str]
+) -> None:
+    with pytest.raises(ConfigError) as caught:
+        load_config(_write(tmp_path, text), _Drawing)
+    assert caught.value.problems == problems
 
 
 class _Limits(BaseModel):
