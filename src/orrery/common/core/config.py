@@ -3,12 +3,15 @@
 import json
 import math
 import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, NoReturn, cast
 
 import yaml
-from pydantic import BaseModel, JsonValue, ValidationError
+from pydantic import BaseModel, ValidationError
 from pydantic_core import ErrorDetails
+
+from orrery.common.core.frozenjson import NotJsonError, freeze_json
 
 
 class ConfigError(ValueError):
@@ -135,6 +138,14 @@ def _yaml12_scalar(kind: str) -> Any:
 for _kind in ("bool", "int", "float", "null"):
     _UniqueKeyLoader.add_constructor(f"tag:yaml.org,2002:{_kind}", _yaml12_scalar(_kind))
 
+# PyYAML builds these YAML 1.1 types as lists of tuples, which freeze_json would take for lists
+# of lists. Neither is in the YAML 1.2 core schema, so they are refused like any unknown tag.
+for _kind in ("omap", "pairs"):
+    _UniqueKeyLoader.add_constructor(
+        f"tag:yaml.org,2002:{_kind}",
+        yaml.SafeLoader.construct_undefined,  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+    )
+
 
 def load_config[S: BaseModel](path: str | Path, schema: type[S]) -> S:
     """Read the YAML file at ``path`` and parse it strictly as ``schema``.
@@ -147,9 +158,10 @@ def load_config[S: BaseModel](path: str | Path, schema: type[S]) -> S:
     text that is not UTF-8, a raw U+0085, U+2028 or U+2029 (YAML 1.1 line breaks, which
     PyYAML would read as breaks even inside a quoted string; write ``\\N``, ``\\L`` or
     ``\\P`` instead; each is listed in file order, up to ten, then the rest are counted),
-    invalid YAML, a repeated or unhashable key, a document that is not a mapping, data JSON
-    cannot hold (a non-string key, an explicitly tagged date, binary or set, a value that
-    contains itself), or fields that fail the schema (each given by its dotted location).
+    invalid YAML or an unsupported tag, a repeated or unhashable key, a document that is not
+    a mapping, data JSON cannot hold (a non-string key, an explicitly tagged date, binary or
+    set, a value that contains itself), or fields that fail the schema (each given by its
+    dotted location).
     """
     path = Path(path)
     try:
@@ -173,9 +185,11 @@ def load_config[S: BaseModel](path: str | Path, schema: type[S]) -> S:
         found = "an empty file" if data is None else type(data).__name__
         raise ConfigError(path, [f"expected a mapping at the top level, found {found}"])
     try:
-        text = json.dumps(_json_data(data, (), set()), allow_nan=True)
-    except _NotJson as e:
-        raise ConfigError(path, [str(e)]) from e
+        # Only a check: the frozen form sorts keys, and mappings and problems keep file order.
+        freeze_json(cast("object", data))
+    except NotJsonError as e:
+        raise ConfigError(path, [f"{_dotted(e.where)}: {e.problem}"]) from e
+    text = json.dumps(data)  # .inf and .nan are written as Infinity and NaN
     try:
         return schema.model_validate_json(text, strict=True)
     except ValidationError as e:
@@ -202,35 +216,9 @@ def _describe_break(text: str, at: int) -> str:
     )
 
 
-class _NotJson(Exception):
-    """YAML data with no JSON form."""
-
-
-def _json_data(data: Any, where: tuple[str, ...], open_: set[int]) -> JsonValue:
-    """``data`` checked to be JSON data: str-keyed mappings, lists and JSON scalars."""
-    here = ".".join(where) or "(top level)"
-    if data is None or isinstance(data, str | bool | int | float):
-        return data  # .inf and .nan are written as Infinity and NaN
-    if isinstance(data, dict | list):
-        ident = id(cast("object", data))
-        if ident in open_:
-            raise _NotJson(f"{here}: a value that contains itself")
-        open_.add(ident)
-        try:
-            if isinstance(data, list):
-                items = cast("list[Any]", data)
-                return [_json_data(v, (*where, str(i)), open_) for i, v in enumerate(items)]
-            out: dict[str, JsonValue] = {}
-            for key, value in cast("dict[Any, Any]", data).items():
-                if not isinstance(key, str):
-                    raise _NotJson(f"{here}: key {key!r} is not a string")
-                out[key] = _json_data(value, (*where, key), open_)
-            return out
-        finally:
-            open_.discard(ident)
-    raise _NotJson(f"{here}: a {type(data).__name__} value has no JSON form")
-
-
 def _describe(error: ErrorDetails) -> str:
-    where = ".".join(str(part) for part in error["loc"]) or "(top level)"
-    return f"{where}: {error['msg']}"
+    return f"{_dotted(error['loc'])}: {error['msg']}"
+
+
+def _dotted(where: Iterable[str | int]) -> str:
+    return ".".join(str(part) for part in where) or "(top level)"

@@ -1,4 +1,5 @@
 import math
+import pickle
 from enum import StrEnum
 from typing import Any, cast
 
@@ -127,6 +128,14 @@ def test_data_that_is_not_json_is_refused_where_it_is(data: object, where: str) 
         freeze_json(data)
     with pytest.raises(ValidationError, match=where):
         _Payload.model_validate({"data": data})
+
+
+def test_the_error_for_data_that_is_not_json_survives_pickling() -> None:
+    with pytest.raises(ValueError) as caught:
+        freeze_json({"a": [b"x"]})
+    back = pickle.loads(pickle.dumps(caught.value))
+    assert type(back) is type(caught.value)
+    assert str(back) == str(caught.value) == "(top level).a[0]: a bytes value has no JSON form"
 
 
 def test_a_value_repeated_without_a_loop_is_accepted() -> None:
