@@ -272,7 +272,10 @@ def test_the_lines_the_malformed_files_are_made_of_are_accepted(tmp_path: Path) 
         (_INIT + "[]\n", "line 2: Input should be an object"),
         ("\ufeff" + _INIT, "line 1: Invalid JSON: expected value at column 1"),
         (_INIT.replace("\n", "\r\n"), "line 1: has a \\r, but lines end in \\n alone"),
-        (_INIT + _FINISH.replace("\n", "\r\n"), "line 2: has a \\r"),
+        (
+            (_INIT + _LOG + _FINISH).replace("}\n", "}\r\n").replace("\r", "", 1),
+            "line 2: has a \\r",
+        ),
         (_INIT.replace('"p"', '" "'), "line 1: init.project: must not be only whitespace"),
         (_INIT.replace('"kind":"init",', ""), "line 1: kind: Field required"),
         (

@@ -438,14 +438,17 @@ def test_an_event_out_of_order_is_refused_at_its_line(tmp_path: Path, bad: int) 
     result.events.write_text("".join(lines), encoding="utf-8")
     with pytest.raises(ConfigError) as caught:
         result.read_events()
+    assert caught.value.path == result.events
     assert caught.value.problems == [f"line {bad}: event {bad - 1} has seq {bad}"]
 
 
 def test_the_first_event_that_cannot_follow_the_others_is_the_one_named(tmp_path: Path) -> None:
     result = ResultDir(tmp_path)
-    ends = '{"kind": "job_checkpointed", "seq": 1, "t": 0, "job_id": 1, "run_id": "run-1"}\n'
-    ends = ends.replace("}", ', "checkpoint": null}')
-    lines = [_resumed(0), ends, _resumed(2), _resumed(9)]
+    unsubmitted = (
+        '{"kind": "job_checkpointed", "seq": 1, "t": 0, "job_id": 1, "run_id": "run-1", '
+        '"checkpoint": null}\n'
+    )
+    lines = [_resumed(0), unsubmitted, _resumed(2), _resumed(9)]
     result.events.write_text("".join(lines), encoding="utf-8")
     with pytest.raises(ConfigError) as caught:
         result.read_events()
@@ -470,6 +473,7 @@ def test_a_result_file_that_is_not_utf_8_is_refused(tmp_path: Path) -> None:
     result.events.write_bytes(b'{"kind": "\xe9"}\n')
     with pytest.raises(ConfigError) as caught:
         result.read_events()
+    assert caught.value.path == result.events
     assert caught.value.problems == ["not UTF-8 text: invalid continuation byte at byte 10"]
 
 

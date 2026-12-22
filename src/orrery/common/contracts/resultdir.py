@@ -133,6 +133,6 @@ def _read(path: Path) -> str:
     except (OSError, UnicodeDecodeError) as error:
         raise ConfigError.unreadable(path, error) from error
     if "\r" in text:
-        number = text.count("\n", 0, text.index("\r")) + 1
+        number = text.partition("\r")[0].count("\n") + 1
         raise ConfigError(path, [f"line {number}: has a \\r, but lines end in \\n alone"])
     return text
