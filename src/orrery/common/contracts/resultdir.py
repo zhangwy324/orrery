@@ -8,7 +8,7 @@ three files box 4 writes when a scenario ends:
 - ``accounting.json``, every job's ``JobAccounting``, by job ID.
 
 ``metrics/`` and ``tracking/`` hold box 5's metric store and tracker, in box 5's own
-formats. ``render(result_dir)`` reads them all. The files are UTF-8 with ``\\n`` line ends,
+formats. ``render(result_dir, out)`` makes the report. The files are UTF-8 with ``\\n`` line ends,
 written the same way on every platform, so the same lab history gives the same bytes.
 """
 
