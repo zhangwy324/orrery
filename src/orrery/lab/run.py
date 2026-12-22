@@ -62,11 +62,11 @@ def run_job(job: ConfirmedJob, directory: Path) -> JobAccounting:
         tracker=FileTracker(result.tracking),
     )
     lab.resolve(resolved.request)
-    job_id = lab.submit(job)  # refuses a job that is not the one just resolved
+    lab.submit(job)  # refuses a job that is not the one just resolved
     # The lab moves from one event to the next, so with this job alone it stops working when
     # the job ends. Stepping the clock would add rounding at each step to the times recorded.
     lab.run_until(_END_OF_TIME)
-    (accounting,) = lab.accounting([job_id])
+    (accounting,) = lab.accounting()
     assert accounting.state.ended, "a training job has finite work and nothing to wait for"
     lab.write_results(result)
     return accounting
