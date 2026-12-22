@@ -13,28 +13,41 @@ type _Frozen = bool | int | float | str | tuple[_Frozen, ...] | FrozenMap[_Froze
 _SCALARS = (bool, int, float, str)
 
 
-def _freeze(data: object, where: str, open_: set[int]) -> _Frozen:
+class NotJsonError(ValueError):
+    """Data that is not JSON: the keys and indexes leading to it, and what is wrong there."""
+
+    def __init__(self, where: tuple[str | int, ...], problem: str) -> None:
+        super().__init__(where, problem)
+        self.where = where
+        self.problem = problem
+
+    def __str__(self) -> str:
+        steps = (f"[{step}]" if isinstance(step, int) else f".{step}" for step in self.where)
+        return f"(top level){''.join(steps)}: {self.problem}"
+
+
+def _freeze(data: object, where: tuple[str | int, ...], open_: set[int]) -> _Frozen:
     if data is None or type(data) in _SCALARS:
         return cast("_Frozen", data)
     if isinstance(data, list | tuple | dict | FrozenMap):
         ident = id(cast("object", data))
         if ident in open_:
-            raise ValueError(f"{where}: a value that contains itself")
+            raise NotJsonError(where, "a value that contains itself")
         open_.add(ident)
         try:
             if isinstance(data, list | tuple):
                 items = cast("Sequence[object]", data)
-                return tuple(_freeze(v, f"{where}[{i}]", open_) for i, v in enumerate(items))
+                return tuple(_freeze(v, (*where, i), open_) for i, v in enumerate(items))
             pairs = cast("Mapping[object, object]", data)
             out: dict[str, _Frozen] = {}
             for key, value in pairs.items():
                 if type(key) is not str:
-                    raise ValueError(f"{where}: key {key!r} is not a string")
-                out[key] = _freeze(value, f"{where}.{key}", open_)
+                    raise NotJsonError(where, f"key {key!r} is not a string")
+                out[key] = _freeze(value, (*where, key), open_)
             return FrozenMap(out)
         finally:
             open_.discard(ident)
-    raise ValueError(f"{where}: a {type(data).__name__} value is not JSON data")
+    raise NotJsonError(where, f"a {type(data).__name__} value has no JSON form")
 
 
 def freeze_json(data: object) -> "FrozenJson":
@@ -44,7 +57,7 @@ def freeze_json(data: object) -> "FrozenJson":
     ``Contract`` field typed ``FrozenJson`` does this itself; call it where pyright wants
     the frozen form, such as a constructor given a ``dict`` literal (T32-D4).
     """
-    return _freeze(data, "(top level)", set())
+    return _freeze(data, (), set())
 
 
 def thaw_json(data: _Frozen) -> JsonValue:
