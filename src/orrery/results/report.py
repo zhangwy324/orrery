@@ -22,8 +22,17 @@ from orrery.common import (
     JobAccounting,
     JobCheckpointed,
     JobEnded,
+    JobFailed,
+    JobId,
+    JobRestarted,
+    JobStarted,
+    JobState,
     JobSubmitted,
+    LabEvent,
     LoggedValue,
+    NodeDrained,
+    NodeFailed,
+    NodeResumed,
     NonBlank,
     Provenance,
     ResultDir,
@@ -65,9 +74,11 @@ def render(result_dir: ResultDir, out: Path) -> str:
     ``Value`` is shown with its provenance. Times are the lab's virtual times.
 
     Raises ``ConfigError``, whose text says what is wrong with which file, for a result
-    directory that is missing, incomplete or malformed, or whose files disagree. A result
-    directory without ``tracking/`` is one whose jobs tracked nothing: it is refused only
-    if a job's events show that it ran a proxy, whose run must then be there. Raises
+    directory that is missing, incomplete or malformed; for a job whose accounting differs
+    from its events in run, state, times, accelerators, failures or restarts; and for a
+    tracked run that no job ran. A job without a tracked run, or a result directory without
+    ``tracking/``, is refused only if the job's events hold a proxy's checkpoint, data
+    record or eval result: otherwise the report says it has none. Raises
     ``OSError`` if the report cannot be written. Either way a ``report.json`` already in
     ``out`` is left as it was.
     """
@@ -97,25 +108,53 @@ def _read(result: ResultDir) -> _Report:
 
 
 def _check_agreement(result: ResultDir, records: tuple[JobAccounting, ...], log: EventLog) -> None:
-    """Refuse accounting that is not of the jobs in the events, or ends them differently."""
-    submitted = {e.job_id: e.run_id for e in log.events if isinstance(e, JobSubmitted)}
-    ends = {e.job_id: e.state for e in log.ended()}
-    accounted = {r.job_id: r.run_id for r in records}
-    accounted_ends = {r.job_id: r.state for r in records if r.state.ended}
-    wrong = {
-        job_id
-        for job_id in submitted.keys() | accounted.keys()
-        if submitted.get(job_id) != accounted.get(job_id)
-        or ends.get(job_id) != accounted_ends.get(job_id)
+    """Refuse accounting that the events don't bear out, for any job in either file."""
+    stories: dict[JobId, list[LabEvent]] = {}
+    for event in log.events:
+        if not isinstance(event, NodeFailed | NodeDrained | NodeResumed):
+            stories.setdefault(event.job_id, []).append(event)
+    told = {job_id: _told(story) for job_id, story in stories.items()}
+    accounted = {
+        r.job_id: (
+            *(r.run_id, r.state, r.submit, r.start, r.end),
+            *(r.accelerators, r.failures, r.restarts),
+        )
+        for r in records
     }
+    wrong = [
+        job_id
+        for job_id in sorted(told.keys() | accounted.keys())
+        if told.get(job_id) != accounted.get(job_id)
+    ]
     if wrong:
         raise ConfigError(
             result.root,
-            [
-                f"accounting.json and events.jsonl disagree on job {job_id}"
-                for job_id in sorted(wrong)
-            ],
+            [f"accounting.json and events.jsonl disagree on job {job_id}" for job_id in wrong],
         )
+
+
+def _told(story: list[LabEvent]) -> tuple[object, ...]:
+    """What a job's events say of it, in the order ``_check_agreement`` compares."""
+    run = state = submit = start = end = None
+    accelerators = failures = restarts = 0
+    for event in story:
+        match event:
+            case JobSubmitted():
+                run, state, submit = event.run_id, JobState.PENDING, event.t
+            case JobStarted():
+                state, start = JobState.RUNNING, event.t
+                accelerators = len(event.placement.nodes) * event.placement.accelerators_per_node
+            case JobFailed():
+                state = JobState.PENDING  # until it restarts
+                failures += 1
+            case JobRestarted():
+                state = JobState.RUNNING
+                restarts += 1
+            case JobEnded():
+                state, end = event.state, event.t
+            case _:
+                pass
+    return (run, state, submit, start, end, accelerators, failures, restarts)
 
 
 def _tracked_runs(
@@ -126,14 +165,15 @@ def _tracked_runs(
     strays = [run_id for run_id in runs if run_id not in {r.run_id for r in records}]
     if strays:
         raise ConfigError(result.tracking, [f"no job ran {run_id}" for run_id in strays])
-    # Only a proxy leaves a checkpoint, a data record or an eval result, and its run is tracked.
-    ran_a_proxy = {
+    # Only a training or eval proxy leaves one of these, and its run is tracked. A proxy that
+    # crashed is no proof: it may be a serving job's, which has no tracked run.
+    left_something = {
         e.run_id
         for e in log.events
         if (isinstance(e, JobCheckpointed | JobEnded) and e.checkpoint is not None)
         or (isinstance(e, JobEnded) and (e.data or e.eval_result is not None))
     }
-    missing = [r for r in records if r.run_id in ran_a_proxy and r.run_id not in runs]
+    missing = [r for r in records if r.run_id in left_something and r.run_id not in runs]
     if missing:
         raise ConfigError(
             result.tracking,

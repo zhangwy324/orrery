@@ -18,8 +18,11 @@ from orrery.common import (
     JobAccounting,
     JobCheckpointed,
     JobEnded,
+    JobFailed,
+    JobFailure,
     JobId,
     JobRequest,
+    JobRestarted,
     JobStarted,
     JobState,
     JobSubmitted,
@@ -223,23 +226,31 @@ def test_jobs_are_counted_by_the_state_they_are_in(tmp_path: Path) -> None:
     assert "Tracked metrics: none, the job has no tracked run" in blocks[3]
 
 
-def _ended(root: Path, state: JobState, left: dict[str, object] | None = None) -> ResultDir:
-    """Write the files of a lab whose one job, on 8 GPUs, ended after an hour in ``state``."""
+def _ended(
+    root: Path, state: JobState, left: dict[str, object] | None = None, *, failed: bool = False
+) -> ResultDir:
+    """Write the files of a lab whose one job, on 8 GPUs, ended after an hour in ``state``.
+
+    If ``failed``, its proxy crashed twice on the way and it restarted once in between.
+    """
     result = ResultDir(root)
     _running(result, _hours(8))
-    end = JobEnded.model_validate(
-        {
-            "seq": 2,
-            "t": VirtualTime(HOUR),
-            "job_id": JobId(1),
-            "run_id": RunId("run-1"),
-            "state": state,
-            **(left or {}),
-        }
-    )
-    result.write_events(EventLog(events=(*result.read_events().events, end)))
+    job, run, when = JobId(1), RunId("run-1"), VirtualTime(60)
+    events = list(result.read_events().events)
+    if failed:
+        crash = JobFailed(
+            seq=2, t=when, job_id=job, run_id=run, cause=JobFailure.CRASH, lost_work=_hours(1)
+        )
+        where = Placement(cluster="c", nodes=(1,), accelerators_per_node=8)
+        events.append(crash)
+        events.append(JobRestarted(seq=3, t=when, job_id=job, run_id=run, placement=where))
+        events.append(JobFailed.model_validate({**dict(crash), "seq": 4}))
+    end = {"seq": len(events), "t": VirtualTime(HOUR), "job_id": job, "run_id": run}
+    events.append(JobEnded.model_validate({**end, "state": state, **(left or {})}))
+    result.write_events(EventLog(events=tuple(events)))
     (record,) = result.read_accounting()
     ended = {**dict(record), "state": state, "end": VirtualTime(HOUR)}
+    ended |= {"failures": 2, "restarts": 1} if failed else {}
     result.write_accounting([JobAccounting.model_validate(ended)])
     return result
 
@@ -520,6 +531,60 @@ def test_every_job_that_disagrees_is_named_in_order(tmp_path: Path) -> None:
         "accounting.json and events.jsonl disagree on job 1",
         "accounting.json and events.jsonl disagree on job 3",
     ]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"start": VirtualTime(3)},
+        {"end": VirtualTime(9)},
+        {"accelerators": 9},
+        {"failures": 1},
+        {"restarts": 0},
+    ],
+    ids=lambda change: next(iter(change)),
+)
+def test_accounting_that_differs_from_the_events_is_refused(
+    tmp_path: Path, change: dict[str, object]
+) -> None:
+    """The unchanged files render, so only the change can be what is refused."""
+    result = _ended(tmp_path, JobState.TIMEOUT, failed=True)
+    (record,) = result.read_accounting()
+    render(result, tmp_path)
+    result.write_accounting([JobAccounting.model_validate({**dict(record), **change})])
+    with pytest.raises(ConfigError, match=_DISAGREE):
+        render(result, tmp_path)
+
+
+def test_a_waiting_jobs_accounting_is_held_to_its_events(tmp_path: Path) -> None:
+    result = ResultDir(tmp_path)
+    _running(result, _hours(0))
+    result.write_events(EventLog(events=result.read_events().events[:1]))
+    with pytest.raises(ConfigError, match=_DISAGREE):  # the events never start it
+        render(result, tmp_path)
+
+    def waiting(submit: float) -> JobAccounting:
+        return JobAccounting(
+            job_id=JobId(1),
+            run_id=RunId("run-1"),
+            state=JobState.PENDING,
+            submit=VirtualTime(submit),
+            accelerator_time=_hours(0),
+        )
+
+    result.write_accounting([waiting(1)])
+    with pytest.raises(ConfigError, match=_DISAGREE):
+        render(result, tmp_path)
+    result.write_accounting([waiting(0)])
+    assert "PENDING" in render(result, tmp_path)
+
+
+def test_a_job_whose_proxy_crashed_before_leaving_anything_is_reported_without_a_run(
+    tmp_path: Path,
+) -> None:
+    """Its events don't say whether the proxy was a serving job's, which is never tracked."""
+    result = _ended(tmp_path, JobState.FAILED, failed=True)
+    assert "Tracked metrics: none, the job has no tracked run" in render(result, tmp_path)
 
 
 def test_a_job_in_the_events_alone_is_refused(finished: ResultDir) -> None:
