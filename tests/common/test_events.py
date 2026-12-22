@@ -409,7 +409,7 @@ def test_an_empty_event_log_is_an_empty_file(tmp_path: Path) -> None:
         ),
         (
             '{"kind": "node_failed", "seq": 0, "t": 0, "node": 0, '
-            '"cause": "gremlins", "component": "gpu"}\n',
+            '"cause": "gremlins", "component": "node"}\n',
             ["line 1: node_failed.cause: Input should be 'mtbf' or 'injected'"],
         ),
         (
