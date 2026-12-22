@@ -210,24 +210,22 @@ def _infeasible(request: TrainingJobRequest, preset: Preset, splits: list[_Split
 def _reason(nodes: int | None, per_node: int | None, preset: Preset) -> str:
     cluster, world = preset.cluster, preset.plan.world_size
     most = cluster.node.accelerators_per_node
+    too_many_nodes = f"but cluster {cluster.name!r} has {cluster.node_count}"
+    too_many_per_node = f"but the nodes of cluster {cluster.name!r} have {most}"
     if nodes is not None and nodes > cluster.node_count:
-        return (
-            f"the request asks for {nodes} nodes, but cluster {cluster.name!r} has "
-            f"{cluster.node_count}"
-        )
+        return f"the request asks for {nodes} nodes, {too_many_nodes}"
     if per_node is not None and per_node > most:
-        return (
-            f"the request asks for {per_node} accelerators per node, but the nodes of cluster "
-            f"{cluster.name!r} have {most}"
-        )
+        return f"the request asks for {per_node} accelerators per node, {too_many_per_node}"
     uses = f"the plan of preset {preset.name!r} uses exactly {world} accelerators"
-    if per_node is None:
-        return f"{uses}, which cannot be shared equally by {nodes} nodes of {most}"
-    if nodes is not None:
-        return f"{uses}, but {nodes} nodes with {per_node} on each make {nodes * per_node}"
-    if world % per_node:
-        return f"{uses}, which do not fill whole nodes at {per_node} on each"
-    return (
-        f"{uses}, which at {per_node} per node take {world // per_node} nodes, but cluster "
-        f"{cluster.name!r} has {cluster.node_count}"
-    )
+    if nodes is None:
+        assert per_node is not None
+        if world % per_node:
+            return f"{uses}, which do not fill whole nodes at {per_node} on each"
+        needed = f"{world // per_node} nodes"
+        return f"{uses}, which at {per_node} per node take {needed}, {too_many_nodes}"
+    on = "1 node" if nodes == 1 else f"{nodes} nodes"
+    if per_node is not None:
+        return f"{uses}, but {on} with {per_node} on each make {nodes * per_node}"
+    if world % nodes:
+        return f"{uses}, which cannot be shared equally by {on}"
+    return f"{uses}, which on {on} take {world // nodes} each, {too_many_per_node}"
