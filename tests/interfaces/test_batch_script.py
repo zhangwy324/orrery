@@ -82,7 +82,7 @@ def test_directives_are_merged_into_the_request_file() -> None:
         "#SBATCH--nodes=16\t--gpus-per-node='8' \"--time=10\"  ",
         "#SBATCH --nodes=16 --gpus-per-node=8 --time=10 # --nodes=2",
         "#SBATCH --nodes=16 --gpus-per-node=8 --time=10# --nodes=2",
-        "#SBATCH\v--nodes=016\f--gpus-per-node=8 --time=10",
+        "#SBATCH\v--nodes=016\f\r--gpus-per-node=8 --time=10",
     ],
 )
 def test_directive_spellings_sbatch_accepts(line: str) -> None:
@@ -143,7 +143,8 @@ def test_time_of_zero_or_unlimited_means_no_limit(text: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "text", ["", "x", "1h", "1.5", "+5", "1:2:3:4", "1-2:3:4:5", "1-", "-5", "1:", "1-2-3", "٣"]
+    "text",
+    ["", "x", "1h", "1.5", "+5", "1:2:3:4", "1-2:3:4:5", "1-", "-5", "1:", "1-2-3", "٣", "1" * 10],
 )
 def test_other_times_are_refused(text: str) -> None:
     message = _refusal("#SBATCH --nodes=16", f"#SBATCH --time={text}", JOB)
@@ -228,6 +229,8 @@ def test_relative_path_starts_from_the_current_directory_not_the_scripts(tmp_pat
         "orrery plan request.yaml",
         "srun orrery job request.yaml",
         "module load cuda",
+        "\u00a0orrery job request.yaml",  # not white space to a shell, so part of the word
+        "orrery \u00a0job request.yaml",
     ],
 )
 def test_other_commands_are_refused(line: str) -> None:
@@ -257,6 +260,12 @@ def test_other_commands_are_refused(line: str) -> None:
 )
 def test_what_needs_a_shell_is_refused(line: str, unread: str) -> None:
     assert _refusal(line).startswith(f"job.sh: line 2: cannot read {unread!r}: ")
+
+
+@pytest.mark.parametrize("character", "\\$`|&;<>()*?[]{}~")
+def test_every_character_a_shell_acts_on_is_refused_unquoted(character: str) -> None:
+    message = _refusal(f"orrery job a{character}b.yaml")
+    assert message.startswith(f"job.sh: line 2: cannot read {character + 'b.yaml'!r}: ")
 
 
 def test_second_command_is_refused() -> None:
