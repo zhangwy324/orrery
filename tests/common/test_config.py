@@ -313,7 +313,7 @@ def test_load_config_keeps_a_mapping_in_file_order(tmp_path: Path) -> None:
 
 
 def test_load_config_is_strict_for_a_schema_that_is_not(tmp_path: Path) -> None:
-    with pytest.raises(ConfigError, match="by_queue.urgent: "):
+    with pytest.raises(ConfigError, match=r"by_queue\.urgent: "):
         load_config(_write(tmp_path, "by_queue: {urgent: '1'}\n"), _Limits)
 
 
