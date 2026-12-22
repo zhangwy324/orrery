@@ -86,12 +86,37 @@ def test_wrong_usage_is_reported_on_stderr_and_exits_2(
     assert err.startswith("usage: orrery")
 
 
-def test_help_lists_the_commands_and_the_exit_codes(capsys: pytest.CaptureFixture[str]) -> None:
-    for argv, expected in (["--help"], "plan "), (["plan", "--help"], "Exit status: 0 if"):
-        with pytest.raises(SystemExit) as caught:
-            main(argv)
-        assert caught.value.code == 0
-        assert expected in capsys.readouterr().out
+@pytest.mark.parametrize(
+    ("argv", "shown"),
+    [
+        (
+            ["--help"],
+            [
+                "usage: orrery [-h] <command> ...",
+                "Simulate a frontier AI lab on one machine.",
+                "commands: <command> plan show how a training request would be completed",
+            ],
+        ),
+        (
+            ["plan", "--help"],
+            [
+                "usage: orrery plan [-h] request.yaml",
+                "Runs nothing.",
+                "request.yaml the request file",
+                "Exit status: 0 if the request can be met, 1 if it cannot",
+            ],
+        ),
+    ],
+)
+def test_help_shows_the_usage_and_what_each_part_is(
+    argv: list[str], shown: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as caught:
+        main(argv)
+    assert caught.value.code == 0
+    out = " ".join(capsys.readouterr().out.split())
+    for text in shown:
+        assert text in out
 
 
 def test_output_escapes_what_its_encoding_lacks(monkeypatch: pytest.MonkeyPatch) -> None:

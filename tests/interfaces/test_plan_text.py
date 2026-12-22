@@ -278,6 +278,7 @@ def _as_rounded(value: Value) -> str:
         (0.5, Unit.GPU_H, "1,800 GPU-s"),
         (16384, Unit.TOKENS, "16,384 tokens"),
         (999999, Unit.TOKENS, "999,999 tokens"),
+        (1e6, Unit.TOKENS, "1 million tokens"),
         (12345678, Unit.TOKENS, "12.35 million tokens"),
         (999.96e6, Unit.TOKENS, "1 billion tokens"),
         (2.5e12, Unit.TOKENS, "2.5 trillion tokens"),
@@ -426,6 +427,25 @@ def test_plan_wraps_a_config_value_longer_than_a_line() -> None:
     text = plan_text(_with_target(fixtures.modeled_training_resolution(), model=model))
     assert _shown(text, "model").count("full_attention") == 40
     assert max(len(line) for line in text.split("\n")) <= 100
+
+
+def test_plan_never_splits_a_word_however_long() -> None:
+    word = "long-name-" * 12
+    model = HuggingFaceModel(config=freeze_json({"name": word}))
+    text = plan_text(_with_target(fixtures.modeled_training_resolution(), model=model))
+    assert word in text
+
+
+def test_plan_indents_the_further_lines_of_a_rule_and_a_conflict() -> None:
+    job = _preset_job()
+    long = " ".join(["because"] * 30)
+    fields = tuple(f"proxy.{name}" for name in ("model", "plan", "steps"))
+    rule = _with(job.proxy_plan[0], fields=fields, note=long)
+    conflict = _with(job.conflicts[0], reason=long)
+    text = plan_text(_with(job, proxy_plan=(rule,), conflicts=(conflict,)))
+    further = [line for line in text.split("\n") if line.lstrip().startswith("because")]
+    assert len(further) == 6
+    assert all(re.match(r"    \S", line) for line in further)
 
 
 def test_infeasible_shows_the_reason_and_the_nearest_request_as_a_file() -> None:
