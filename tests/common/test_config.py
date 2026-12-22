@@ -416,3 +416,36 @@ def test_load_config_reads_line_break_characters_written_as_escapes(
     assert load_config(_write(tmp_path, f'label: "a{escape}b"\n'), Knobs) == Knobs(
         label=f"a{char}b"
     )
+
+
+@pytest.mark.parametrize("number", ["9" * 4301, "-" + "9" * 4301, "9" * 5000, "0x" + "f" * 5000])
+def test_load_config_names_the_file_and_line_of_an_integer_that_is_too_long(
+    tmp_path: Path, number: str
+) -> None:
+    path = _write(tmp_path, f"label: a\ncount: {number}\n")
+    with pytest.raises(ConfigError) as caught:
+        load_config(path, Knobs)
+    message = str(caught.value)
+    assert message.startswith(f"{path}: invalid YAML: an integer has more than 4300 digits\n")
+    assert "line 2, column 8" in message
+
+
+@pytest.mark.parametrize("number", ["9" * 4300, "0x" + "f" * 3500])
+def test_load_config_reads_an_integer_within_the_length_limit(tmp_path: Path, number: str) -> None:
+    assert load_config(_write(tmp_path, f"count: {number}\n"), Knobs).count == int(number, 0)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "label: " + "[" * 2000 + "]" * 2000 + "\n",
+        "label: " + "{a: " * 2000 + "1" + "}" * 2000 + "\n",
+        "k0: &k0 [1]\n" + "".join(f"k{i}: &k{i} [*k{i - 1}]\n" for i in range(1, 2000)),
+    ],
+    ids=["lists", "mappings", "aliases"],
+)
+def test_load_config_names_a_file_that_is_nested_too_deeply(tmp_path: Path, text: str) -> None:
+    path = _write(tmp_path, text)
+    with pytest.raises(ConfigError) as caught:
+        load_config(path, Knobs)
+    assert str(caught.value) == f"{path}: nested too deeply"
