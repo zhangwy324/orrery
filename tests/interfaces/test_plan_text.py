@@ -444,7 +444,7 @@ def test_plan_indents_the_further_lines_of_a_rule_and_a_conflict() -> None:
     conflict = _with(job.conflicts[0], reason=long)
     text = plan_text(_with(job, proxy_plan=(rule,), conflicts=(conflict,)))
     further = [line for line in text.split("\n") if line.lstrip().startswith("because")]
-    assert len(further) == 6
+    assert len(further) == 5  # the reason starts after "why: "
     assert all(re.match(r"    \S", line) for line in further)
 
 
