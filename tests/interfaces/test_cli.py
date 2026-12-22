@@ -483,6 +483,15 @@ def test_without_a_terminal_sbatch_shows_the_job_and_says_which_flag_is_missing(
     assert _folders() == []
 
 
+def test_a_terminal_without_standard_error_is_not_asked_at(monkeypatch: pytest.MonkeyPatch) -> None:
+    script = _script()
+    shown = _answering(monkeypatch, "y\ny\n")
+    monkeypatch.setattr(sys, "stderr", None)
+    assert main(["sbatch", "--wait", script]) == 2
+    assert "[y/N]" not in shown.getvalue()
+    assert _folders() == []
+
+
 @pytest.mark.parametrize("flags", [[], ACCEPT])
 def test_a_job_without_defaults_or_conflicts_needs_no_flag_and_allows_them(
     flags: list[str], capsys: pytest.CaptureFixture[str]

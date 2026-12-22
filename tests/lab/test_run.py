@@ -169,6 +169,17 @@ def test_a_second_run_in_the_same_directory_is_refused_and_changes_nothing(tmp_p
     assert _files(tmp_path) == before
 
 
+def test_a_used_directory_named_through_a_missing_one_is_refused(tmp_path: Path) -> None:
+    used = tmp_path / "used"
+    used.mkdir()
+    (used / "notes.txt").write_text("mine", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="it is not empty"):
+        run_job(_previewed(_preset()), tmp_path / "new" / ".." / "used")
+
+    assert [path.name for path in used.iterdir()] == ["notes.txt"]
+
+
 @pytest.mark.parametrize("name", [".hidden", "notes.txt"])
 def test_a_directory_holding_anything_is_refused_before_writing(tmp_path: Path, name: str) -> None:
     (tmp_path / name).write_text("mine", encoding="utf-8")

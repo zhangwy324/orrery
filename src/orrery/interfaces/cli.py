@@ -227,7 +227,9 @@ def _unaccepted(job: ResolvedTrainingJob, args: argparse.Namespace) -> dict[str,
 
 def _at_a_terminal() -> bool:
     """Whether someone can see a question and answer it."""
-    return sys.stdin is not None and sys.stdin.isatty() and sys.stdout.isatty()
+    if sys.stdin is None or sys.stderr is None:  # closed: ``input`` needs all three streams
+        return False
+    return sys.stdin.isatty() and sys.stdout.isatty()
 
 
 def _accepts(what: str) -> bool:

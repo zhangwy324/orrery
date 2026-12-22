@@ -55,6 +55,8 @@ def run_job(job: ConfirmedJob, directory: Path) -> JobAccounting:
         )
     check_lab_directory(directory)
     directory.mkdir(parents=True, exist_ok=True)
+    # Again, now that it exists: ``new/../lab-1`` is lab-1 only once ``new`` has been made.
+    check_lab_directory(directory)
     result = ResultDir(directory)
     lab = FakeLab(
         resolved.target.cluster,
