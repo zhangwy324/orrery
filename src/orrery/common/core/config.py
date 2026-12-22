@@ -36,12 +36,13 @@ class ConfigError(ValueError):
 
     @classmethod
     def invalid(cls, path: Path, error: ValidationError, line: int | None = None) -> "ConfigError":
-        """The error for data in ``path`` that failed its schema: one problem per failure.
+        """The error for data in ``path`` that failed its schema: one problem per field.
 
         Each names the field by its dotted location. In a file with one JSON value per
         line, ``line`` is the number of the line that failed, and each names that too.
         """
-        return cls(path, [_describe(problem, line) for problem in error.errors()])
+        problems = _merge_enum_unions(error.errors())
+        return cls(path, [_describe(problem, line) for problem in problems])
 
     def __reduce__(self) -> tuple[type["ConfigError"], tuple[Path, list[str]]]:
         return (ConfigError, (self.path, self.problems))
@@ -272,6 +273,28 @@ def _describe_break(text: str, at: int) -> str:
     )
 
 
+_ENUM_MEMBER = re.compile(r"(?:str-|int-|float-)?enum\[\w+\]")
+
+
+def _merge_enum_unions(errors: list[ErrorDetails]) -> list[ErrorDetails]:
+    """``errors``, with those for one field that may hold any of several enums made one.
+
+    For such a field pydantic gives an error per enum, at a location that ends in its name.
+    """
+    merged: list[ErrorDetails] = []
+    for error in errors:
+        loc, ctx = error["loc"], error.get("ctx", {})
+        if error["type"] == "enum" and loc and _ENUM_MEMBER.fullmatch(str(loc[-1])):
+            expected = ctx["expected"]
+            if merged and merged[-1]["loc"] == loc[:-1]:  # the same field, for another enum
+                expected = f"{merged.pop().get('ctx', {})['expected']} or {expected}"
+            error["loc"] = loc[:-1]
+            error["ctx"] = {"expected": expected}
+            error["msg"] = f"Input should be {expected}"
+        merged.append(error)
+    return merged
+
+
 def _describe(error: ErrorDetails, line: int | None) -> str:
     kind, loc, ctx = error["type"], error["loc"], error.get("ctx", {})
     problem = error["msg"].removeprefix("Value error, ")  # pydantic's mark for a ValueError
@@ -290,4 +313,7 @@ def _describe(error: ErrorDetails, line: int | None) -> str:
 
 
 def _dotted(where: Iterable[str | int]) -> str:
-    return ".".join(str(part) for part in where) or "(top level)"
+    # A key that would not print on one line is given as its repr.
+    return ".".join(p if (p := str(part)).isprintable() else repr(p) for part in where) or (
+        "(top level)"
+    )

@@ -407,6 +407,19 @@ def test_an_empty_event_log_is_an_empty_file(tmp_path: Path) -> None:
                 "line 2: node_resumed.nod: Extra inputs are not permitted",
             ],
         ),
+        (
+            '{"kind": "job_failed", "seq": 0, "t": 0, "job_id": 1, "run_id": "run-1", '
+            '"cause": "gremlins", "lost_work": 1}\n',
+            [
+                "line 1: job_failed.cause: Input should be "
+                "'mtbf' or 'injected' or 'oom' or 'crash'",
+                "line 1: job_failed.lost_work: Input should be an object",
+            ],
+        ),
+        (
+            _resumed(0).replace("}", ', "a\\nb\\u2028": 1}'),
+            ["line 1: node_resumed.'a\\nb\\u2028': Extra inputs are not permitted"],
+        ),
         (_resumed(0) + "not json\n", ["line 2: Invalid JSON: expected ident at column 2"]),
         (_resumed(0) + "1\n", ["line 2: Input should be an object"]),
         (_resumed(0) + "{}\n", ["line 2: kind: Field required"]),
@@ -435,7 +448,7 @@ def test_an_event_out_of_order_is_refused_at_its_line(tmp_path: Path, bad: int) 
     result = ResultDir(tmp_path)
     lines = [_resumed(seq) for seq in range(9)]
     del lines[bad - 1]
-    result.events.write_text("".join(lines), encoding="utf-8")
+    result.events.write_text("".join(lines), encoding="utf-8", newline="\n")
     with pytest.raises(ConfigError) as caught:
         result.read_events()
     assert caught.value.path == result.events
@@ -449,7 +462,7 @@ def test_the_first_event_that_cannot_follow_the_others_is_the_one_named(tmp_path
         '"checkpoint": null}\n'
     )
     lines = [_resumed(0), unsubmitted, _resumed(2), _resumed(9)]
-    result.events.write_text("".join(lines), encoding="utf-8")
+    result.events.write_text("".join(lines), encoding="utf-8", newline="\n")
     with pytest.raises(ConfigError) as caught:
         result.read_events()
     assert caught.value.problems == [
@@ -492,7 +505,7 @@ def test_accounting_that_does_not_parse_strictly_is_refused(
     result.write_accounting([fixtures.training_job_accounting()])
     text = result.accounting.read_text(encoding="utf-8")
     assert old in text
-    result.accounting.write_text(text.replace(old, new), encoding="utf-8")
+    result.accounting.write_text(text.replace(old, new), encoding="utf-8", newline="\n")
     with pytest.raises(ConfigError) as caught:
         result.read_accounting()
     assert (caught.value.path, caught.value.problems) == (result.accounting, problems)
@@ -500,7 +513,7 @@ def test_accounting_that_does_not_parse_strictly_is_refused(
 
 def test_accounting_that_is_not_json_is_refused_where_it_breaks(tmp_path: Path) -> None:
     result = ResultDir(tmp_path)
-    result.accounting.write_text("[\n  {]\n", encoding="utf-8")
+    result.accounting.write_text("[\n  {]\n", encoding="utf-8", newline="\n")
     with pytest.raises(ConfigError) as caught:
         result.read_accounting()
     assert caught.value.problems == ["Invalid JSON: key must be a string at line 2 column 4"]
