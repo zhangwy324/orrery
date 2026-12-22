@@ -561,6 +561,22 @@ def test_an_interrupted_run_says_so_and_where_its_files_are(
     assert err == "orrery sbatch: interrupted\n"
 
 
+def test_the_labs_folder_is_shown_before_the_job_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    script = _script()
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="utf-8", newline="\n"))
+    shown: list[bytes] = []
+
+    def note(job: ConfirmedJob, directory: Path) -> JobAccounting:
+        shown.append(raw.getvalue())
+        raise OSError
+
+    monkeypatch.setattr("orrery.interfaces.cli.run_job", note)
+    main(["sbatch", "--wait", *ACCEPT, script])
+    assert len(shown) == 1
+    assert shown[0].endswith(b"\nLab folder: lab-1\n")
+
+
 # orrery report
 
 

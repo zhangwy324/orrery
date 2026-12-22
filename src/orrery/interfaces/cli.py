@@ -232,10 +232,10 @@ def _at_a_terminal() -> bool:
 
 def _accepts(what: str) -> bool:
     """Ask the user to accept ``what`` the job does. Only a yes is one."""
-    question = textwrap.fill(f"This job {what}. Accept? [y/N]", 100, break_on_hyphens=False)
+    question = textwrap.fill(f"This job {what}. Accept? [y/N]", 100)
     try:
-        # Not input's own prompt, which goes to standard error.
-        print(f"\n{question} ", end="", flush=True)
+        # Not input's own prompt, which goes to standard error. It flushes what is printed here.
+        print(f"\n{question} ", end="")
         return input().strip().lower() in ("y", "yes")
     except (EOFError, KeyboardInterrupt, UnicodeDecodeError):
         print()  # the cursor is still beside the question
