@@ -467,6 +467,22 @@ def test_main_retests_mutants_that_have_a_result_when_asked(
     assert "Every mutant in the 1 changed function was killed." in capsys.readouterr().out
 
 
+def test_main_passes_on_mutmuts_warning_about_changed_files(
+    changed_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    warning = "Warning: 1 dependency file(s) changed since the last full run: uv.lock"
+    refreshed = _completed(1, f"    done\n    {warning}\n    More.\n", mc.NOTHING_MATCHES)
+    fake = FakeMutmut({F1: "killed"}, failures={REFRESH: refreshed})
+    monkeypatch.setattr(mc, "_mutmut", fake)
+    assert mc.main(["--base", "main"]) == 0
+    assert capsys.readouterr().out.splitlines()[:3] == [
+        "Updating the mutants and the test stats...",
+        warning,
+        "Testing 0 mutants in 1 changed function"
+        " (1 keep an earlier result; --retest tests them again)...",
+    ]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="mutation testing runs on Linux only")
 def test_a_second_run_with_the_real_mutmut_tests_only_what_changed(
     changed_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -479,6 +495,8 @@ def test_a_second_run_with_the_real_mutmut_tests_only_what_changed(
         '[tool.mutmut]\nsource_paths = ["src/"]\npytest_add_cli_args_test_selection = ["tests/"]\n',
         encoding="utf-8",
     )
+    _git(changed_repo, "add", "pyproject.toml")
+    _git(changed_repo, "commit", "-q", "-m", "configure mutmut")
     test_file = changed_repo / "tests" / "test_mod.py"
     test_file.parent.mkdir()
     header = "from orrery.mod import f\n\n\ndef test_f() -> None:\n"
@@ -495,8 +513,12 @@ def test_a_second_run_with_the_real_mutmut_tests_only_what_changed(
     second = run()
     assert "Testing 0 mutants in 1 changed function (2 keep an earlier result;" in second
     assert "Not killed in the changed functions (2):" in second
+    assert "dependency file(s) changed" not in second
 
-    assert "Testing 2 mutants in 1 changed function...\n" in run("--retest")
+    (changed_repo / "tests" / "data.yaml").write_text("a: 1\n", encoding="utf-8")
+    retested = run("--retest")
+    assert "Testing 2 mutants in 1 changed function...\n" in retested
+    assert "dependency file(s) changed since the last full run: tests/data.yaml\n" in retested
 
     test_file.write_text(f"{header}    assert f(1) == 3\n", encoding="utf-8")
     edited_test = run()

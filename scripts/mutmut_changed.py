@@ -15,8 +15,10 @@ functions with nothing to mutate) is listed apart, to check by hand.
 Mutants that already have a result in ``mutants/`` are not tested again. Mutmut drops a
 result when the mutant's own function changes, or a test file that covers it. It does not see
 other changes that could matter: to a function or constant the mutated function uses, to
-``conftest.py`` or a test helper module, or to a dependency. After one of those,
-``--retest`` tests every mutant of the changed functions again.
+``conftest.py`` or a test helper module, to a data file, or to a dependency. After one of
+those, ``--retest`` tests every mutant of the changed functions again. Delete ``mutants/``
+instead after deleting or renaming a test file, whose old copy there still runs, or when a
+function that has tests is listed as "no tests".
 """
 
 import argparse
@@ -36,6 +38,8 @@ NOTHING_MATCHES = "Filtered for specific mutants, but nothing matches"
 # Matches no mutant, so `mutmut run` with it updates the mutants, the test stats and the cached
 # results, then stops (with NOTHING_MATCHES) before it tests anything.
 NO_MUTANT = "no-such-mutant"
+# Mutmut's warning that conftest.py or a file other than Python changed since mutants/ was made.
+CHANGED_FILES = re.compile(r"^\s*(Warning: \d+ dependency file\(s\) changed .*)$", re.MULTILINE)
 # The statuses that are not a result: mutmut has still to test these mutants.
 UNDECIDED = frozenset({"not checked", "check was interrupted by user"})
 # Seen after merging main into a branch: mutmut's cached stats no longer fit the tests.
@@ -279,11 +283,14 @@ class MutmutFailed(Exception):
         super().__init__(self.output)
 
 
-def _run_mutants(names: Sequence[str], max_children: int | None) -> None:
+def _run_mutants(names: Sequence[str], max_children: int | None) -> str:
+    """Run ``mutmut run`` on the named mutants, and return its output."""
     options = ["--max-children", str(max_children)] if max_children is not None else []
     run = _mutmut("run", *options, *names)
-    if run.returncode != 0 and NOTHING_MATCHES not in run.stdout + run.stderr:
+    output = run.stdout + run.stderr
+    if run.returncode != 0 and NOTHING_MATCHES not in output:
         raise MutmutFailed(run)
+    return output
 
 
 def _statuses() -> dict[str, str]:
@@ -296,7 +303,9 @@ def _statuses() -> dict[str, str]:
 def _test(changes: Changes, *, max_children: int | None, retest: bool) -> dict[str, str]:
     """Test the changed functions' mutants that need it, and return every mutant's status."""
     print("Updating the mutants and the test stats...", flush=True)
-    _run_mutants([NO_MUTANT], max_children)
+    warning = CHANGED_FILES.search(_run_mutants([NO_MUTANT], max_children))
+    if warning:
+        print(warning.group(1))
     statuses = _statuses()
     selection = select(changes, statuses, retest=retest)
     kept = (
