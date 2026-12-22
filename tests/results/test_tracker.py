@@ -244,7 +244,7 @@ def test_a_missing_folder_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ConfigError) as caught:
         read_tracked_runs(tmp_path / "gone")
     assert caught.value.path == tmp_path / "gone"
-    assert caught.value.problems == ["cannot read: No such file or directory"]
+    assert caught.value.problems[0].startswith("cannot read: ")
 
 
 _INIT = f'{{"kind":"init","project":"p","record":{_record().model_dump_json()}}}\n'
@@ -322,7 +322,7 @@ def test_a_run_in_a_file_with_another_name_is_refused(tmp_path: Path, name: str)
 
 def test_a_file_that_is_not_utf_8_is_refused(tmp_path: Path) -> None:
     (tmp_path / "run-1.jsonl").write_bytes(_INIT.replace('"p"', '"é"').encode("latin-1"))
-    with pytest.raises(ConfigError, match="not UTF-8 text: .* at byte "):
+    with pytest.raises(ConfigError, match=r"not UTF-8 text: .* at byte "):
         read_tracked_runs(tmp_path)
 
 

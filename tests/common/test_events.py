@@ -476,8 +476,8 @@ def test_a_result_file_that_is_not_utf_8_is_refused(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("old", "new", "problems"),
     [
-        ('"failures": 0', '"failures": "0"', ["0.failures: Input should be a valid integer"]),
-        ('"failures": 0,', "", ["0.failures: Field required"]),
+        ('"failures": 1', '"failures": "1"', ["0.failures: Input should be a valid integer"]),
+        ('"failures": 1,', "", ["0.failures: Field required"]),
         ('"job_id": 1', '"job_id": 0', ["0.job_id: not a job ID: 0"]),
     ],
 )
