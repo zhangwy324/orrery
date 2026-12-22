@@ -3,6 +3,7 @@
 import json
 import math
 import re
+import sys
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, NoReturn, cast
@@ -115,7 +116,8 @@ def _yaml12_scalar(kind: str) -> Any:
     Plain scalars reach it only when they match; this stops an explicit tag (``!!int 010``,
     ``!!bool yes``, ``!!null yes``) from bringing PyYAML's YAML 1.1 rules back. A float
     literal too large to represent (``1e400``) is an error rather than infinity; write
-    ``.inf`` for that.
+    ``.inf`` for that. So is an integer with more decimal digits than Python converts
+    (``sys.get_int_max_str_digits``), however it is written.
     """
     construct = getattr(yaml.SafeLoader, f"construct_yaml_{kind}")
 
@@ -125,7 +127,14 @@ def _yaml12_scalar(kind: str) -> Any:
             raise yaml.constructor.ConstructorError(
                 None, None, f"{text!r} is not a YAML 1.2 {kind}", node.start_mark
             )
-        value = construct(loader, node)
+        try:
+            value = construct(loader, node)
+            str(value)  # int() reads hex and octal of any length; json.dumps could not write it
+        except ValueError as e:
+            limit = sys.get_int_max_str_digits()
+            raise yaml.constructor.ConstructorError(
+                None, None, f"an integer has more than {limit} digits", node.start_mark
+            ) from e
         if kind == "float" and math.isinf(value) and "inf" not in text.lower():
             raise yaml.constructor.ConstructorError(
                 None, None, f"{text!r} is too large for a float", node.start_mark
@@ -158,10 +167,11 @@ def load_config[S: BaseModel](path: str | Path, schema: type[S]) -> S:
     text that is not UTF-8, a raw U+0085, U+2028 or U+2029 (YAML 1.1 line breaks, which
     PyYAML would read as breaks even inside a quoted string; write ``\\N``, ``\\L`` or
     ``\\P`` instead; each is listed in file order, up to ten, then the rest are counted),
-    invalid YAML or an unsupported tag, a repeated or unhashable key, a document that is not
-    a mapping, data JSON cannot hold (a non-string key, an explicitly tagged date, binary or
-    set, a value that contains itself), or fields that fail the schema (each given by its
-    dotted location).
+    invalid YAML or an unsupported tag, a repeated or unhashable key, an integer of more than
+    4300 decimal digits (Python's default limit), nesting deeper than about 200 levels, a
+    document that is not a mapping, data JSON cannot hold (a non-string key, an explicitly
+    tagged date, binary or set, a value that contains itself), or fields that fail the schema
+    (each given by its dotted location).
     """
     path = Path(path)
     try:
@@ -179,17 +189,18 @@ def load_config[S: BaseModel](path: str | Path, schema: type[S]) -> S:
         raise ConfigError(path, problems)
     try:
         data = yaml.load(text, Loader=_UniqueKeyLoader)
-    except yaml.YAMLError as e:
-        raise ConfigError(path, [f"invalid YAML: {e}"]) from e
-    if not isinstance(data, dict):
-        found = "an empty file" if data is None else type(data).__name__
-        raise ConfigError(path, [f"expected a mapping at the top level, found {found}"])
-    try:
+        if not isinstance(data, dict):
+            found = "an empty file" if data is None else type(data).__name__
+            raise ConfigError(path, [f"expected a mapping at the top level, found {found}"])
         # Only a check: the frozen form sorts keys, and mappings and problems keep file order.
         freeze_json(cast("object", data))
+        text = json.dumps(data)  # .inf and .nan are written as Infinity and NaN
+    except yaml.YAMLError as e:
+        raise ConfigError(path, [f"invalid YAML: {e}"]) from e
     except NotJsonError as e:
         raise ConfigError(path, [f"{_dotted(e.where)}: {e.problem}"]) from e
-    text = json.dumps(data)  # .inf and .nan are written as Infinity and NaN
+    except RecursionError as e:
+        raise ConfigError(path, ["nested too deeply"]) from e
     try:
         return schema.model_validate_json(text, strict=True)
     except ValidationError as e:
