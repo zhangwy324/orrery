@@ -317,6 +317,23 @@ def test_load_config_names_the_file_and_place_of_an_escape_code_for_no_character
     assert "line 2, column 12" in message  # the code
 
 
+@pytest.mark.parametrize(
+    ("text", "start", "at"),
+    [
+        ("%YAML one\n---\nlabel: a\n", "line 1, column 1:", "line 1, column 7:"),
+        ('count: 1\nlabel: "a\\q"\n', "line 2, column 8:", "line 2, column 11:"),
+    ],
+    ids=["version", "escape"],
+)
+def test_load_config_gives_where_a_malformed_version_or_escape_starts_and_fails(
+    tmp_path: Path, text: str, start: str, at: str
+) -> None:
+    with pytest.raises(ConfigError, match="invalid YAML") as caught:
+        load_config(_write(tmp_path, text), Knobs)
+    assert start in str(caught.value)
+    assert at in str(caught.value)
+
+
 def test_load_config_reads_the_escape_code_of_the_last_character(tmp_path: Path) -> None:
     path = _write(tmp_path, 'label: "\\U0010FFFF"\n')
     assert load_config(path, Knobs) == Knobs(label="\U0010ffff")
