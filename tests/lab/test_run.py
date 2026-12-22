@@ -25,7 +25,7 @@ from orrery.common import (
 )
 from orrery.common import Provenance as P
 from orrery.lab import FIRST_RUN_ID, PresetResolver, run_job
-from orrery.results import read_tracked_runs
+from orrery.results import read_tracked_runs, render
 
 DAY = 86400.0
 
@@ -143,6 +143,11 @@ def test_previewing_a_job_touches_no_files(tmp_path: Path, monkeypatch: pytest.M
 
 
 # The directory
+
+
+def test_the_directory_can_be_reported_on(tmp_path: Path) -> None:
+    run_job(_previewed(_preset(days=1)), tmp_path / "lab")
+    assert "TIMEOUT" in render(ResultDir(tmp_path / "lab"), tmp_path / "report")
 
 
 def test_a_missing_directory_is_created_with_its_parents(tmp_path: Path) -> None:
