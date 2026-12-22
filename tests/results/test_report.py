@@ -280,6 +280,19 @@ def test_a_job_waiting_to_restart_is_reported_as_started(tmp_path: Path) -> None
     assert _json(tmp_path)["jobs"][0]["tracked"]["finished"] is False
 
 
+def test_a_job_running_again_after_its_restarts_is_reported(tmp_path: Path) -> None:
+    script = LabScript(
+        failures=tuple(ScriptedFailure(t=VirtualTime(day * DAY), node=0) for day in (1, 2))
+    )
+    scenario = _Scenario(tmp_path, script)
+    scenario.submit(fixtures.short_training_request())
+
+    text = render(scenario.write(3 * DAY), tmp_path)
+
+    assert "Job 1 (run-1): RUNNING" in text
+    assert "Failures: 2, restarts: 2" in text
+
+
 def test_an_empty_lab_has_a_report(tmp_path: Path) -> None:
     result = _Scenario(tmp_path / "lab", tracked=False).write(0)
 

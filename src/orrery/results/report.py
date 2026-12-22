@@ -116,8 +116,14 @@ def _check_agreement(result: ResultDir, records: tuple[JobAccounting, ...], log:
     told = {job_id: _told(story) for job_id, story in stories.items()}
     accounted = {
         r.job_id: (
-            *(r.run_id, r.state, r.submit, r.start, r.end),
-            *(r.accelerators, r.failures, r.restarts),
+            r.run_id,
+            r.state,
+            r.submit,
+            r.start,
+            r.end,
+            r.accelerators,
+            r.failures,
+            r.restarts,
         )
         for r in records
     }
@@ -138,22 +144,19 @@ def _told(story: list[LabEvent]) -> tuple[object, ...]:
     run = state = submit = start = end = None
     accelerators = failures = restarts = 0
     for event in story:
-        match event:
-            case JobSubmitted():
-                run, state, submit = event.run_id, JobState.PENDING, event.t
-            case JobStarted():
-                state, start = JobState.RUNNING, event.t
-                accelerators = len(event.placement.nodes) * event.placement.accelerators_per_node
-            case JobFailed():
-                state = JobState.PENDING  # until it restarts
-                failures += 1
-            case JobRestarted():
-                state = JobState.RUNNING
-                restarts += 1
-            case JobEnded():
-                state, end = event.state, event.t
-            case _:
-                pass
+        if isinstance(event, JobSubmitted):
+            run, state, submit = event.run_id, JobState.PENDING, event.t
+        elif isinstance(event, JobStarted):
+            state, start = JobState.RUNNING, event.t
+            accelerators = len(event.placement.nodes) * event.placement.accelerators_per_node
+        elif isinstance(event, JobFailed):
+            state = JobState.PENDING  # until it restarts
+            failures += 1
+        elif isinstance(event, JobRestarted):
+            state = JobState.RUNNING
+            restarts += 1
+        elif isinstance(event, JobEnded):
+            state, end = event.state, event.t
     return (run, state, submit, start, end, accelerators, failures, restarts)
 
 
