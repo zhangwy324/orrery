@@ -2,7 +2,7 @@
 
 Usage, from the repository root (Linux or WSL)::
 
-    uv run python scripts/mutmut_changed.py [--base origin/main] [--max-children N]
+    uv run python scripts/mutmut_changed.py [--base origin/main] [--max-children N] [--retest]
 
 The branch's changes are ``git diff --merge-base <base>`` under ``src/``: committed and
 uncommitted changes to tracked files. Untracked files are not seen: ``git add`` them first.
@@ -11,6 +11,14 @@ line belongs to the one that holds it, and a changed nested function counts as a
 its enclosing one. Changed code mutmut makes no mutants for (code outside any function,
 decorated functions other than ``staticmethod`` and ``classmethod``, ``Protocol`` classes,
 functions with nothing to mutate) is listed apart, to check by hand.
+
+Mutants that already have a result in ``mutants/`` are not tested again. Mutmut drops a
+result when the mutant's own function changes, or a test file that covers it. It does not see
+other changes that could matter: to a function or constant the mutated function uses, to
+``conftest.py`` or a test helper module, to a data file, or to a dependency. After one of
+those, ``--retest`` tests every mutant of the changed functions again. Delete ``mutants/``
+instead after deleting or renaming a test file, whose old copy there still runs, or when a
+function that has tests is listed as "no tests".
 """
 
 import argparse
@@ -27,6 +35,13 @@ SOURCE_ROOT = "src/"
 # Mutmut's separator between a class and its method in a mutant name.
 CLASS_SEPARATOR = "\u01c1"
 NOTHING_MATCHES = "Filtered for specific mutants, but nothing matches"
+# Matches no mutant, so `mutmut run` with it updates the mutants, the test stats and the cached
+# results, then stops (with NOTHING_MATCHES) before it tests anything.
+NO_MUTANT = "no-such-mutant"
+# Mutmut's warning that conftest.py or a file other than Python changed since mutants/ was made.
+CHANGED_FILES = re.compile(r"^\s*(Warning: \d+ dependency file\(s\) changed .*)$", re.MULTILINE)
+# The statuses that are not a result: mutmut has still to test these mutants.
+UNDECIDED = frozenset({"not checked", "check was interrupted by user"})
 # Seen after merging main into a branch: mutmut's cached stats no longer fit the tests.
 BAD_TEST_RUN = "Failed to run pytest with args"
 STALE_CACHE_HINT = (
@@ -160,6 +175,33 @@ def parse_results(text: str) -> dict[str, str]:
     return statuses
 
 
+def _mutants(function: Function, statuses: Mapping[str, str]) -> list[str]:
+    return sorted(k for k in statuses if fnmatch.fnmatchcase(k, function.pattern))
+
+
+@dataclass(frozen=True)
+class Selection:
+    """The mutants to test, as arguments for ``mutmut run``."""
+
+    names: tuple[str, ...]
+    testing: int
+    reused: int  # mutants of the changed functions that keep the result they have
+
+
+def select(changes: Changes, statuses: Mapping[str, str], *, retest: bool) -> Selection:
+    """The changed functions' mutants that have no result yet, or all of them to ``retest``."""
+    names: list[str] = []
+    testing = reused = 0
+    for function in changes.functions:
+        mine = _mutants(function, statuses)
+        todo = [k for k in mine if retest or statuses[k] in UNDECIDED]
+        # One pattern for a whole function: mutmut matches every name against every mutant.
+        names.extend([function.pattern] if todo and todo == mine else todo)
+        testing += len(todo)
+        reused += len(mine) - len(todo)
+    return Selection(tuple(names), testing, reused)
+
+
 @dataclass(frozen=True)
 class Report:
     tested: int  # changed functions that have mutants
@@ -174,7 +216,7 @@ def report(changes: Changes, statuses: Mapping[str, str]) -> Report:
     not_killed: list[tuple[str, str]] = []
     no_mutants: list[Function] = []
     for function in changes.functions:
-        mine = sorted(k for k in statuses if fnmatch.fnmatchcase(k, function.pattern))
+        mine = _mutants(function, statuses)
         if not mine:
             no_mutants.append(function)
         not_killed.extend((k, statuses[k]) for k in mine if statuses[k] != "killed")
@@ -234,13 +276,64 @@ def _mutmut(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+class MutmutFailed(Exception):
+    def __init__(self, process: subprocess.CompletedProcess[str]) -> None:
+        self.output = process.stdout + process.stderr
+        self.returncode = process.returncode
+        super().__init__(self.output)
+
+
+def _run_mutants(names: Sequence[str], max_children: int | None) -> str:
+    """Run ``mutmut run`` on the named mutants, and return its output."""
+    options = ["--max-children", str(max_children)] if max_children is not None else []
+    run = _mutmut("run", *options, *names)
+    output = run.stdout + run.stderr
+    if run.returncode != 0 and NOTHING_MATCHES not in output:
+        raise MutmutFailed(run)
+    return output
+
+
+def _statuses() -> dict[str, str]:
+    results = _mutmut("results", "--all", "true")
+    if results.returncode != 0:
+        raise MutmutFailed(results)
+    return parse_results(results.stdout)
+
+
+def _test(changes: Changes, *, max_children: int | None, retest: bool) -> dict[str, str]:
+    """Test the changed functions' mutants that need it, and return every mutant's status."""
+    print("Updating the mutants and the test stats...", flush=True)
+    warning = CHANGED_FILES.search(_run_mutants([NO_MUTANT], max_children))
+    if warning:
+        print(warning.group(1))
+    statuses = _statuses()
+    selection = select(changes, statuses, retest=retest)
+    kept = (
+        f" ({selection.reused} keep an earlier result; --retest tests them again)"
+        if selection.reused
+        else ""
+    )
+    print(
+        f"Testing {selection.testing} mutants in {_functions(len(changes.functions))}{kept}...",
+        flush=True,
+    )
+    if not selection.names:
+        return statuses
+    _run_mutants(selection.names, max_children)
+    return _statuses()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     parser.add_argument("--base", default="origin/main", help="what the branch is compared to")
     parser.add_argument("--max-children", type=int, help="mutmut's worker count")
+    parser.add_argument(
+        "--retest", action="store_true", help="test mutants that already have a result again"
+    )
     args = parser.parse_args(argv)
     base: str = args.base
     max_children: int | None = args.max_children
+    retest: bool = args.retest
 
     try:
         # The prefixes override diff.noprefix and diff.mnemonicPrefix, which changed_lines
@@ -263,20 +356,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(render(report(changes, {})))
         return 0
 
-    print(f"Running mutmut on {_functions(len(changes.functions))}...", flush=True)
-    options = ["--max-children", str(max_children)] if max_children is not None else []
-    run = _mutmut("run", *options, *(f.pattern for f in changes.functions))
-    output = run.stdout + run.stderr
-    if run.returncode != 0 and NOTHING_MATCHES not in output:
-        print(output, file=sys.stderr)
-        if BAD_TEST_RUN in output:
+    try:
+        statuses = _test(changes, max_children=max_children, retest=retest)
+    except MutmutFailed as error:
+        print(error.output, file=sys.stderr)
+        if BAD_TEST_RUN in error.output:
             print(STALE_CACHE_HINT, file=sys.stderr)
-        return run.returncode
-    results = _mutmut("results", "--all", "true")
-    if results.returncode != 0:
-        print(results.stdout + results.stderr, file=sys.stderr)
-        return results.returncode
-    print(render(report(changes, parse_results(results.stdout))))
+        return error.returncode
+    print(render(report(changes, statuses)))
     return 0
 
 

@@ -1,6 +1,8 @@
 """The helper that runs mutmut on the functions a branch changed (``scripts/mutmut_changed.py``)."""
 
+import fnmatch
 import subprocess
+import sys
 from pathlib import Path
 
 import mutmut_changed as mc
@@ -202,6 +204,46 @@ def test_report_lists_changed_functions_mutmut_made_no_mutants_for() -> None:
     assert result.outside == outside
 
 
+F = mc.Function("orrery.a.x_f", PATH, 1)
+G = mc.Function("orrery.a.x_g", PATH, 9)
+STATUSES = {
+    "orrery.a.x_f__mutmut_1": "killed",
+    "orrery.a.x_f__mutmut_2": "not checked",
+    "orrery.a.x_f__mutmut_3": "check was interrupted by user",
+    "orrery.a.x_f__mutmut_4": "survived",
+    "orrery.a.x_f__mutmut_5": "timeout",
+    "orrery.a.x_f__mutmut_6": "no tests",
+    "orrery.a.x_g__mutmut_1": "not checked",
+    "orrery.a.x_g__mutmut_2": "not checked",
+    "orrery.a.x_unchanged__mutmut_1": "not checked",
+}
+
+
+def test_select_takes_only_the_changed_functions_mutants_without_a_result() -> None:
+    assert mc.select(mc.Changes((F, G), ()), STATUSES, retest=False) == mc.Selection(
+        names=(
+            "orrery.a.x_f__mutmut_2",
+            "orrery.a.x_f__mutmut_3",
+            "orrery.a.x_g__mutmut_*",  # all of g's mutants, as one pattern
+        ),
+        testing=4,
+        reused=4,
+    )
+
+
+def test_select_takes_every_mutant_of_the_changed_functions_to_retest() -> None:
+    assert mc.select(mc.Changes((F, G), ()), STATUSES, retest=True) == mc.Selection(
+        names=("orrery.a.x_f__mutmut_*", "orrery.a.x_g__mutmut_*"), testing=8, reused=0
+    )
+
+
+def test_select_names_nothing_for_a_function_without_mutants() -> None:
+    bare = mc.Function("orrery.a.x_bare", PATH, 20)
+    for retest in (False, True):
+        selection = mc.select(mc.Changes((bare,), ()), STATUSES, retest=retest)
+        assert selection == mc.Selection((), 0, 0)
+
+
 def test_render_lists_survivors_and_what_to_check_by_hand() -> None:
     result = mc.Report(
         tested=2,
@@ -336,38 +378,156 @@ def _completed(code: int, out: str = "", err: str = "") -> subprocess.CompletedP
 
 
 class FakeMutmut:
-    """Stands in for mutmut: records each call and answers from a script of results."""
+    """Stands in for mutmut: records each call, and keeps a status for each mutant.
 
-    def __init__(self, run: subprocess.CompletedProcess[str], results: str = "") -> None:
+    ``mutmut run`` gives each mutant its arguments match the status in ``verdicts``. With no
+    match it fails the way mutmut does. ``failures`` are the answers to calls that fail.
+    """
+
+    def __init__(
+        self,
+        statuses: dict[str, str] | None = None,
+        verdicts: dict[str, str] | None = None,
+        failures: dict[tuple[str, ...], subprocess.CompletedProcess[str]] | None = None,
+    ) -> None:
         self.calls: list[tuple[str, ...]] = []
-        self.answers = {"run": run, "results": _completed(0, results)}
+        self.statuses = dict(statuses or {})
+        self.verdicts = verdicts or {}
+        self.failures = failures or {}
 
     def __call__(self, *args: str) -> subprocess.CompletedProcess[str]:
         self.calls.append(args)
-        return self.answers[args[0]]
+        if args in self.failures:
+            return self.failures[args]
+        if args[0] == "results":
+            return _completed(0, "".join(f"    {k}: {v}\n" for k, v in self.statuses.items()))
+        matched = [k for k in self.statuses if any(fnmatch.fnmatchcase(k, a) for a in args[1:])]
+        for key in matched:
+            self.statuses[key] = self.verdicts[key]
+        if not matched:
+            return _completed(1, "", f"AssertionError: {mc.NOTHING_MATCHES}\n\nFilter: {args[1:]}")
+        return _completed(0)
 
 
-def test_main_runs_only_the_changed_functions_and_reports_survivors(
+REFRESH = ("run", mc.NO_MUTANT)
+RESULTS = ("results", "--all", "true")
+ALL_OF_F = "orrery.mod.x_f__mutmut_*"
+F1, F2 = "orrery.mod.x_f__mutmut_1", "orrery.mod.x_f__mutmut_2"
+OTHER = "orrery.other.x_g__mutmut_1"
+
+
+def test_main_tests_the_changed_functions_and_reports_survivors(
     changed_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    results = (
-        "    orrery.mod.x_f__mutmut_1: killed\n"
-        "    orrery.mod.x_f__mutmut_2: survived\n"
-        "    orrery.other.x_g__mutmut_1: survived\n"
+    fake = FakeMutmut(
+        {F1: "not checked", F2: "not checked", OTHER: "survived"},
+        {F1: "killed", F2: "survived"},
     )
-    fake = FakeMutmut(_completed(0), results)
     monkeypatch.setattr(mc, "_mutmut", fake)
     assert mc.main(["--base", "main", "--max-children", "3"]) == 0
     assert fake.calls == [
-        ("run", "--max-children", "3", "orrery.mod.x_f__mutmut_*"),
-        ("results", "--all", "true"),
+        ("run", "--max-children", "3", mc.NO_MUTANT),
+        RESULTS,
+        ("run", "--max-children", "3", ALL_OF_F),
+        RESULTS,
     ]
     assert capsys.readouterr().out == (
-        "Running mutmut on 1 changed function...\n"
+        "Updating the mutants and the test stats...\n"
+        "Testing 2 mutants in 1 changed function...\n"
         "Not killed in the changed functions (1):\n"
         "  orrery.mod.x_f__mutmut_2: survived\n"
         "Show one with: uv run mutmut show <mutant>\n"
     )
+
+
+def test_main_tests_nothing_when_every_mutant_has_a_result(
+    changed_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeMutmut({F1: "killed", F2: "survived"})
+    monkeypatch.setattr(mc, "_mutmut", fake)
+    assert mc.main(["--base", "main"]) == 0
+    assert fake.calls == [REFRESH, RESULTS]
+    assert capsys.readouterr().out == (
+        "Updating the mutants and the test stats...\n"
+        "Testing 0 mutants in 1 changed function"
+        " (2 keep an earlier result; --retest tests them again)...\n"
+        "Not killed in the changed functions (1):\n"
+        "  orrery.mod.x_f__mutmut_2: survived\n"
+        "Show one with: uv run mutmut show <mutant>\n"
+    )
+
+
+def test_main_retests_mutants_that_have_a_result_when_asked(
+    changed_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeMutmut({F1: "killed", F2: "survived"}, {F1: "killed", F2: "killed"})
+    monkeypatch.setattr(mc, "_mutmut", fake)
+    assert mc.main(["--base", "main", "--retest"]) == 0
+    assert fake.calls == [REFRESH, RESULTS, ("run", ALL_OF_F), RESULTS]
+    assert "Every mutant in the 1 changed function was killed." in capsys.readouterr().out
+
+
+def test_main_passes_on_mutmuts_warning_about_changed_files(
+    changed_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    warning = "Warning: 1 dependency file(s) changed since the last full run: uv.lock"
+    refreshed = _completed(1, f"    done\n    {warning}\n    More.\n", mc.NOTHING_MATCHES)
+    fake = FakeMutmut({F1: "killed"}, failures={REFRESH: refreshed})
+    monkeypatch.setattr(mc, "_mutmut", fake)
+    assert mc.main(["--base", "main"]) == 0
+    assert capsys.readouterr().out.splitlines()[:3] == [
+        "Updating the mutants and the test stats...",
+        warning,
+        "Testing 0 mutants in 1 changed function"
+        " (1 keep an earlier result; --retest tests them again)...",
+    ]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="mutation testing runs on Linux only")
+def test_a_second_run_with_the_real_mutmut_tests_only_what_changed(
+    changed_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # An outer mutmut run sets this for its own mutants.
+    monkeypatch.delenv("MUTANT_UNDER_TEST", raising=False)
+    # Without it, `orrery` would be the installed package.
+    (changed_repo / "src" / "orrery" / "__init__.py").touch()
+    (changed_repo / "pyproject.toml").write_text(
+        '[tool.mutmut]\nsource_paths = ["src/"]\npytest_add_cli_args_test_selection = ["tests/"]\n',
+        encoding="utf-8",
+    )
+    _git(changed_repo, "add", "pyproject.toml")
+    _git(changed_repo, "commit", "-q", "-m", "configure mutmut")
+    test_file = changed_repo / "tests" / "test_mod.py"
+    test_file.parent.mkdir()
+    header = "from orrery.mod import f\n\n\ndef test_f() -> None:\n"
+    test_file.write_text(f"{header}    f(1)\n", encoding="utf-8")
+
+    def run(*options: str) -> str:
+        assert mc.main(["--base", "main", "--max-children", "2", *options]) == 0
+        return capsys.readouterr().out
+
+    first = run()
+    assert "Testing 2 mutants in 1 changed function...\n" in first
+    assert "Not killed in the changed functions (2):" in first
+
+    second = run()
+    assert "Testing 0 mutants in 1 changed function (2 keep an earlier result;" in second
+    assert "Not killed in the changed functions (2):" in second
+    assert "dependency file(s) changed" not in second
+
+    (changed_repo / "tests" / "data.yaml").write_text("a: 1\n", encoding="utf-8")
+    retested = run("--retest")
+    assert "Testing 2 mutants in 1 changed function...\n" in retested
+    assert "dependency file(s) changed since the last full run: tests/data.yaml\n" in retested
+
+    test_file.write_text(f"{header}    assert f(1) == 3\n", encoding="utf-8")
+    edited_test = run()
+    assert "Testing 2 mutants in 1 changed function...\n" in edited_test
+    assert "Every mutant in the 1 changed function was killed." in edited_test
+
+    module = changed_repo / "src" / "orrery" / "mod.py"
+    module.write_text(FUNCTION_V2.replace("x + 2", "2 + x"), encoding="utf-8")
+    assert "Testing 2 mutants in 1 changed function...\n" in run()
 
 
 def test_main_reads_the_diff_whatever_the_git_prefix_settings(
@@ -375,39 +535,44 @@ def test_main_reads_the_diff_whatever_the_git_prefix_settings(
 ) -> None:
     _git(changed_repo, "config", "diff.noprefix", "true")
     _git(changed_repo, "config", "diff.mnemonicPrefix", "true")
-    fake = FakeMutmut(_completed(0))
+    fake = FakeMutmut({F1: "not checked"}, {F1: "killed"})
     monkeypatch.setattr(mc, "_mutmut", fake)
     assert mc.main(["--base", "main"]) == 0
-    assert fake.calls[0] == ("run", "orrery.mod.x_f__mutmut_*")
+    assert ("run", ALL_OF_F) in fake.calls
 
 
 def test_main_reports_a_mutmut_failure_with_its_output(
     changed_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    fake = FakeMutmut(_completed(2, "collecting\n", "failed to collect stats"))
+    failure = _completed(2, "collecting\n", "failed to collect stats")
+    fake = FakeMutmut(failures={REFRESH: failure})
     monkeypatch.setattr(mc, "_mutmut", fake)
     assert mc.main(["--base", "main"]) == 2
-    assert [c[0] for c in fake.calls] == ["run"]
-    assert "failed to collect stats" in capsys.readouterr().err
+    assert fake.calls == [REFRESH]
+    assert capsys.readouterr().err == "collecting\nfailed to collect stats\n"
+
+
+def test_main_reports_a_failure_while_testing_the_mutants(
+    changed_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    failure = _completed(1, "Failed to run clean test\n")
+    fake = FakeMutmut({F1: "not checked"}, failures={("run", ALL_OF_F): failure})
+    monkeypatch.setattr(mc, "_mutmut", fake)
+    assert mc.main(["--base", "main"]) == 1
+    captured = capsys.readouterr()
+    assert "Failed to run clean test" in captured.err
+    assert "killed" not in captured.out
 
 
 def test_main_goes_on_when_no_changed_function_has_mutants(
     changed_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    fake = FakeMutmut(
-        _completed(
-            1,
-            "",
-            (
-                "AssertionError: Filtered for specific mutants, but nothing matches\n\n"
-                "Filter: ('orrery.mod.x_f__mutmut_*',)"
-            ),
-        )
-    )
+    fake = FakeMutmut({OTHER: "not checked"})
     monkeypatch.setattr(mc, "_mutmut", fake)
     assert mc.main(["--base", "main"]) == 0
     assert capsys.readouterr().out == (
-        "Running mutmut on 1 changed function...\n"
+        "Updating the mutants and the test stats...\n"
+        "Testing 0 mutants in 1 changed function...\n"
         "No changed function has mutants.\n"
         "Changed, but mutmut made no mutants (check by hand):\n"
         "  src/orrery/mod.py:1 orrery.mod.x_f\n"
@@ -417,8 +582,7 @@ def test_main_goes_on_when_no_changed_function_has_mutants(
 def test_main_reports_a_results_failure(
     changed_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    fake = FakeMutmut(_completed(0))
-    fake.answers["results"] = _completed(3, "", "no mutants directory")
+    fake = FakeMutmut(failures={RESULTS: _completed(3, "", "no mutants directory")})
     monkeypatch.setattr(mc, "_mutmut", fake)
     assert mc.main(["--base", "main"]) == 3
     assert "no mutants directory" in capsys.readouterr().err
@@ -427,7 +591,7 @@ def test_main_reports_a_results_failure(
 def test_main_shows_gits_error_for_a_bad_base(
     changed_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(mc, "_mutmut", FakeMutmut(_completed(0)))
+    monkeypatch.setattr(mc, "_mutmut", FakeMutmut())
     assert mc.main(["--base", "no-such-branch"]) != 0
     assert "no-such-branch" in capsys.readouterr().err
 
@@ -439,25 +603,23 @@ def test_main_reads_a_non_ascii_path(changed_repo: Path, monkeypatch: pytest.Mon
     _git(changed_repo, "tag", "base", "HEAD")
     (changed_repo / "src" / "orrery" / "mod.py").write_text(FUNCTION_V1, encoding="utf-8")
     other.write_text(FUNCTION_V2, encoding="utf-8")
-    fake = FakeMutmut(_completed(0))
+    cafe = "orrery.caf\u00e9.x_f__mutmut_1"
+    fake = FakeMutmut({cafe: "not checked", F1: "not checked"}, {cafe: "killed", F1: "killed"})
     monkeypatch.setattr(mc, "_mutmut", fake)
     assert mc.main(["--base", "base"]) == 0
-    assert fake.calls[0] == ("run", "orrery.caf\u00e9.x_f__mutmut_*", "orrery.mod.x_f__mutmut_*")
+    assert ("run", "orrery.caf\u00e9.x_f__mutmut_*", ALL_OF_F) in fake.calls
 
 
 def test_main_suggests_clearing_the_cache_when_mutmut_cannot_run_the_tests(
     changed_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    fake = FakeMutmut(
-        _completed(
-            1,
-            "",
-            (
-                "mutmut.runners.harness.BadTestExecutionCommandsException: "
-                "Failed to run pytest with args: ['--rootdir=.', '-x']"
-            ),
-        )
+    failure = _completed(
+        1,
+        "",
+        "mutmut.runners.harness.BadTestExecutionCommandsException: "
+        "Failed to run pytest with args: ['--rootdir=.', '-x']",
     )
+    fake = FakeMutmut(failures={REFRESH: failure})
     monkeypatch.setattr(mc, "_mutmut", fake)
     assert mc.main(["--base", "main"]) == 1
     assert mc.STALE_CACHE_HINT in capsys.readouterr().err
@@ -466,6 +628,7 @@ def test_main_suggests_clearing_the_cache_when_mutmut_cannot_run_the_tests(
 def test_main_gives_no_cache_hint_for_other_failures(
     changed_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(mc, "_mutmut", FakeMutmut(_completed(2, "", "failed to collect stats")))
+    failure = _completed(2, "", "failed to collect stats")
+    monkeypatch.setattr(mc, "_mutmut", FakeMutmut(failures={REFRESH: failure}))
     assert mc.main(["--base", "main"]) == 2
     assert mc.STALE_CACHE_HINT not in capsys.readouterr().err
