@@ -6,7 +6,7 @@ This page explains how the code is divided and how the parts talk to each other.
 
 ## What exists today
 
-Orrery is at an early stage. The shared package, `orrery.common`, is implemented and tested: the core types, the interfaces between the parts, a working fake of each part that others call, and the checks a real implementation must pass. Of the six packages built on it, `catalog`, `perf` and `execution` export stand-ins, so the packages above them can already be written against their public APIs. `results` has an experiment tracker that writes to files, and `render`, which summarizes a finished lab as text and JSON. `lab` and `interfaces` are empty: each has a docstring saying what it is for, and no code. There is no command line yet.
+Orrery is at an early stage. The shared package, `orrery.common`, is implemented and tested: the core types, the interfaces between the parts, a working fake of each part that others call, and the checks a real implementation must pass. Of the six packages built on it, `catalog`, `perf` and `execution` export stand-ins, so the packages above them can already be written against their public APIs. `results` has an experiment tracker that writes to files, and `render`, which summarizes a finished lab as text and JSON. `interfaces` can read a [batch script](#batch-scripts) into a request, but nothing public uses that yet: there is no command line. `lab` is empty: it has a docstring saying what it is for, and no code.
 
 So you can already run a job through a simulated lab, but every part behind it that produces numbers is a fake that returns plausible, made-up numbers. [Try it](#try-it) shows how.
 
@@ -42,7 +42,7 @@ The code is divided into **boxes**, one package each under `src/orrery/`. The si
 | 3 | `execution` | Trains, evaluates and serves proxy models for real on the host | PyTorch training stacks, vLLM, eval harnesses | Stand-in: `FakeRunner` |
 | 4 | `lab` | Completes requests, and runs the simulated lab over virtual time | Slurm, cluster operations, release management | Empty |
 | 5 | `results` | Metrics, experiment tracking, the model registry, analysis and reports | Prometheus, Weights & Biases, MLflow | Experiment tracking and a basic report |
-| 6 | `interfaces` | The command line and Python SDK | `sbatch`, `squeue`, `vllm serve` | Empty |
+| 6 | `interfaces` | The command line and Python SDK | `sbatch`, `squeue`, `vllm serve` | Reads batch scripts; no commands yet |
 
 ### Which box may import which
 
@@ -139,6 +139,20 @@ Eval and serving requests are resolved, confirmed and queued the same way, but t
 
 - An **eval** is stepped like a training job. It saves no checkpoints, so after a failure it starts again from the beginning, and it ends with an `EvalResult`.
 - A **serving** job has no steps and no end. The `ServingHandle` its `Runner` returns answers requests through `submit_request` until it is stopped; `LabAPI` has no call for sending it one yet.
+
+## Batch scripts
+
+`interfaces` has a private reader (`batch_script.py`) that turns a Slurm-style script into a `TrainingJobRequest`:
+
+```sh
+#!/bin/bash
+#SBATCH --nodes=16
+#SBATCH --gpus-per-node=8
+#SBATCH --time=2-00:00:00
+orrery job request.yaml
+```
+
+The script is parsed, not run by a shell. It holds one command, `orrery job <request.yaml>`, whose relative path starts from the current directory, as it would under `sbatch`. The three directives (also `-N` and `-t`) set the target's `nodes`, `accelerators_per_node` and `time_limit`; they are read as `sbatch` reads them, up to the command, with every `--time` format. Anything else, such as another directive or a shell variable, is refused with the script's name and line. So is a directive that gives a different value from the request file.
 
 ## On disk
 
