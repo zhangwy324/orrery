@@ -19,6 +19,7 @@ from orrery.common import (
     FailureCause,
     FakeLab,
     FakeRunner,
+    FakeServingHandle,
     FakeTrainingHandle,
     FrozenMap,
     Infeasible,
@@ -59,6 +60,7 @@ from orrery.common import (
     RunRecord,
     ScriptedFailure,
     ScriptedGate,
+    ServingJob,
     SnapshotRef,
     Stage,
     Tracker,
@@ -428,6 +430,32 @@ def test_a_serving_job_runs_until_cancelled(tmp_path: Path) -> None:
     lab.cancel(job)
     (record,) = lab.accounting()
     assert (record.state, record.elapsed) == (JobState.CANCELLED, 1e9)
+
+
+def test_a_serving_jobs_proxy_is_alive_until_the_job_is_cancelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _trained_checkpoint(LabDir(tmp_path))
+    runner = FakeRunner(LabDir(tmp_path))
+    launch = runner.launch
+    launched: list[FakeServingHandle] = []
+
+    def recorded(job: ServingJob) -> FakeServingHandle:
+        handle = launch(job)
+        launched.append(handle)
+        return handle
+
+    monkeypatch.setattr(runner, "launch", recorded)
+    cluster = fixtures.multi_rack_cluster()
+    lab = FakeLab(cluster, LabDir(tmp_path), runner=runner, tracker=InMemoryTracker())
+    confirmed = _confirmed(lab, fixtures.serving_job_request())
+    job = lab.submit(confirmed)
+    lab.run_until(VirtualTime(3600))
+    (handle,) = launched
+    assert handle.job == confirmed.resolved.proxy
+    assert handle.alive
+    lab.cancel(job)
+    assert not handle.alive
 
 
 def test_a_resolution_never_submitted_leaves_its_run_id_unused(tmp_path: Path) -> None:
