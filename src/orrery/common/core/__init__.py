@@ -7,6 +7,7 @@ from orrery.common.core.frozenmap import FrozenMap
 from orrery.common.core.ids import IdMinter, IdsIssued, JobId, RunId
 from orrery.common.core.labdir import LabDir, RunDir
 from orrery.common.core.rng import Rng
+from orrery.common.core.shortvalue import TimeValue, TokensValue, short_form
 from orrery.common.core.units import Dimension, Unit, UnitError, convert
 from orrery.common.core.value import MAX_DERIVATION_DEPTH, Derivation, Provenance, Value
 from orrery.common.core.virtualtime import VirtualTime
@@ -28,6 +29,8 @@ __all__ = [
     "Rng",
     "RunDir",
     "RunId",
+    "TimeValue",
+    "TokensValue",
     "Unit",
     "UnitError",
     "Value",
@@ -36,5 +39,6 @@ __all__ = [
     "escape_json_line_breaks",
     "freeze_json",
     "load_config",
+    "short_form",
     "thaw_json",
 ]

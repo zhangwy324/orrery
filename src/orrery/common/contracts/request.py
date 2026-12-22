@@ -10,6 +10,9 @@ why. A request that cannot be completed resolves to an ``Infeasible``, with the
 reason and the nearest request that can. Confirming a resolved job is the lab's
 business, not these types'.
 
+A request's times and token counts may be given in short, as ``24 h`` or ``1.5e13 tokens``
+(``TimeValue``, ``TokensValue``); they are held as ``Value``s marked Assumed.
+
 A resolved job carries what its derived values rest on: each side's parameter
 count, run estimate and memory report, as box 2 predicts them on that side's hardware.
 A proxy's predicted host time never passes its time budget, which is a limit, not a
@@ -40,6 +43,8 @@ from orrery.common.core import (
     NonBlank,
     Provenance,
     RunId,
+    TimeValue,
+    TokensValue,
     Unit,
     Value,
     convert,
@@ -116,11 +121,11 @@ class TrainingTargetRequest(Contract):
     model: ModelSpec | None = None
     cluster: ClusterSpec | None = None
     plan: ParallelPlan | None = None
-    training_tokens: Value | None = None
+    training_tokens: TokensValue | None = None
     tokens_per_parameter: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     nodes: int | None = Field(default=None, ge=1)
     accelerators_per_node: int | None = Field(default=None, ge=1)
-    time_limit: Value | None = None
+    time_limit: TimeValue | None = None
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
@@ -151,9 +156,9 @@ class TrainingProxyRequest(Contract):
 
     model: ModelSpec | None = None
     plan: ParallelPlan | None = None
-    training_tokens: Value | None = None
+    training_tokens: TokensValue | None = None
     tokens_per_parameter: float | None = Field(default=None, gt=0, allow_inf_nan=False)
-    time_budget: Value | None = None
+    time_budget: TimeValue | None = None
     dataset: DatasetSource | None = None
     tokenizer: HfModelId | None = None
     hyperparameters: Hyperparameters | None = None
