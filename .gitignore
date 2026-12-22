@@ -13,3 +13,6 @@ dist/
 
 # Mutation testing (mutmut)
 mutants/
+
+# Folders `orrery sbatch` makes when run here
+/lab-[0-9]*/

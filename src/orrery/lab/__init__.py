@@ -6,6 +6,6 @@ lab of its own, with ``run_job``. The lab itself is still a stand-in, the shared
 """
 
 from orrery.lab.resolver import PresetResolver
-from orrery.lab.run import FIRST_RUN_ID, run_job
+from orrery.lab.run import FIRST_RUN_ID, check_lab_directory, run_job
 
-__all__ = ["FIRST_RUN_ID", "PresetResolver", "run_job"]
+__all__ = ["FIRST_RUN_ID", "PresetResolver", "check_lab_directory", "run_job"]

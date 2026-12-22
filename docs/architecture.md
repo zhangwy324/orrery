@@ -6,7 +6,7 @@ This page explains how the code is divided and how the parts talk to each other.
 
 ## What exists today
 
-Orrery is at an early stage. The shared package, `orrery.common`, is implemented and tested: the core types, the interfaces between the parts, a working fake of each part that others call, and the checks a real implementation must pass. Of the six packages built on it, `catalog`, `perf` and `execution` export stand-ins, so the packages above them can already be written against their public APIs. `lab` has a first resolver, which completes requests that name a preset, and can [run one such job](#running-one-job) to its end in a simulated lab. `results` has an experiment tracker that writes to files, and `render`, which summarizes a finished lab as text and JSON. `interfaces` has the `orrery` command, whose one subcommand is [`plan`](#the-command-line). It can also read a [batch script](#batch-scripts) into a request, but no command uses that yet.
+Orrery is at an early stage. The shared package, `orrery.common`, is implemented and tested: the core types, the interfaces between the parts, a working fake of each part that others call, and the checks a real implementation must pass. Of the six packages built on it, `catalog`, `perf` and `execution` export stand-ins, so the packages above them can already be written against their public APIs. `lab` has a first resolver, which completes requests that name a preset, and can [run one such job](#running-one-job) to its end in a simulated lab. `results` has an experiment tracker that writes to files, and `render`, which summarizes a finished lab as text and JSON. `interfaces` has the [`orrery` command](#the-command-line): `plan` completes a request, `sbatch --wait` runs a [batch script](#batch-scripts)'s job, and `report` says what happened.
 
 So you can already run a job through a simulated lab, but every part behind it that produces numbers is a fake that returns plausible, made-up numbers. [Try it](#try-it) shows how.
 
@@ -42,7 +42,7 @@ The code is divided into **boxes**, one package each under `src/orrery/`. The si
 | 3 | `execution` | Trains, evaluates and serves proxy models for real on the host | PyTorch training stacks, vLLM, eval harnesses | Stand-in: `FakeRunner` |
 | 4 | `lab` | Completes requests, and runs the simulated lab over virtual time | Slurm, cluster operations, release management | First resolver: `PresetResolver`; `run_job` runs one job on the fake lab |
 | 5 | `results` | Metrics, experiment tracking, the model registry, analysis and reports | Prometheus, Weights & Biases, MLflow | Experiment tracking and a basic report |
-| 6 | `interfaces` | The command line and Python SDK | `sbatch`, `squeue`, `vllm serve` | `orrery plan`; reads batch scripts, for a command to come |
+| 6 | `interfaces` | The command line and Python SDK | `sbatch`, `squeue`, `vllm serve` | `orrery plan`, `orrery sbatch --wait` and `orrery report`; no SDK yet |
 
 ### Which box may import which
 
@@ -155,7 +155,7 @@ job = ConfirmedJob(resolved=resolved, accept_defaults=True, accept_conflicts=Tru
 accounting = run_job(job, Path("lab-1"))
 ```
 
-`run_job` resolves the request again. The resolver gives the same answer for the same request and run ID; if the answer still differs from what was accepted, the job is refused. So is a directory that isn't empty, since a second lab would start at `run-1` again and write over the first one's files. Every refusal is a `ValueError` that comes before anything is written. A missing directory is created.
+`run_job` resolves the request again. The resolver gives the same answer for the same request and run ID; if the answer still differs from what was accepted, the job is refused. So is a directory that isn't empty, since a second lab would start at `run-1` again and write over the first one's files. Every refusal is a `ValueError` that comes before anything is written. A missing directory is created. `check_lab_directory(directory)` makes the checks on the directory alone and creates nothing, so that a user can be told before they are asked to accept the job.
 
 A run that is interrupted leaves its folder with the run's record, checkpoints and tracking so far, but without complete events and accounting, which are written at the end.
 
@@ -165,7 +165,27 @@ A run that is interrupted leaves its folder with the run's record, checkpoints a
 
 `orrery plan <request.yaml>` reads a `TrainingJobRequest`, completes it with `lab`'s `PresetResolver`, and prints the result. It runs nothing. The output has every resolved value with its origin, the provenance of every `Value`, the estimates for target and proxy, the rules applied and the conflicts. A request that cannot be met gives the reason and the nearest one that can, as a request file. The exit code is 0 for a plan, 1 for a request that cannot be met, and 2 for an error, which goes to standard error: wrong usage, a file that cannot be read, or a request the resolver cannot complete yet.
 
-The text comes from `plan_text` and `infeasible_text` in `plan_text.py`, apart from the command, so that another command can show it before it asks the user to accept a job. Orrery's own words in it are ASCII; a character the output's encoding lacks is written as an escape.
+`orrery sbatch --wait <job.sh>` reads a [batch script](#batch-scripts), completes its request the same way, and runs the job with [`run_job`](#running-one-job). The whole lab lives and ends in that one process, so without `--wait` the command is refused. In order, it:
+
+1. says why, if the request cannot be met, as `plan` does;
+2. checks that the lab's folder can be used: the one `--lab-dir` names, which must be empty or missing, or else a new one in the current directory, the first free of `lab-1`, `lab-2` and so on;
+3. prints the same preview as `plan`;
+4. asks the user to accept the defaults, if the job uses any, and the conflicts, if a rule was relaxed. `--accept-defaults` and `--accept-conflicts` each answer one question in advance, and are harmless if the job doesn't need them. If a question is left and standard input or output is not a terminal, it stops and names the missing flags. Anything but `y` or `yes`, the end of the input and Ctrl-C included, means no, and leaves no folder;
+5. creates the folder, prints its name, runs the job, and prints its ID and how it ended.
+
+`orrery report <folder>` reads only the files in that folder, with [`render`](#on-disk). It prints the summary and writes `report.json` beside them.
+
+| Exit code | `plan` | `sbatch --wait` | `report` |
+|---|---|---|---|
+| 0 | The request can be met | The job completed | The report was made, however the jobs ended |
+| 1 | It cannot be met | It cannot be met, or the job ended any other way, such as `TIMEOUT` | |
+| 2 | An error | An error | An error |
+| 3 | | The user did not accept the job | |
+| 130 | Ctrl-C | Ctrl-C while the job ran | Ctrl-C |
+
+Everything the user asked for goes to standard output, `sbatch`'s preview and questions included. Errors go to standard error, one of them being output that cannot be written.
+
+The text comes from `plan_text` and `infeasible_text` in `plan_text.py`, apart from the commands. Orrery's own words are ASCII; a character the output's encoding lacks is written as an escape.
 
 ## Batch scripts
 
@@ -199,40 +219,28 @@ A result directory has the same layout plus `events.jsonl` (one event per line) 
 
 ## Try it
 
-This submits a training job to the fake lab, runs 130 simulated days in about a second, and prints what happened:
+In a clone of the repository, with [uv](https://docs.astral.sh/uv/) installed, save this as `request.yaml`:
 
-```python
-import tempfile
-from pathlib import Path
-
-from orrery.common import (
-    FakeLab,
-    FakeRunner,
-    Infeasible,
-    InMemoryTracker,
-    LabDir,
-    VirtualTime,
-    fixtures,
-)
-
-folder = LabDir(Path(tempfile.mkdtemp()))
-lab = FakeLab(
-    fixtures.multi_rack_cluster(),
-    folder,
-    runner=FakeRunner(folder),
-    tracker=InMemoryTracker(),
-)
-
-resolved = lab.resolve(fixtures.proxied_training_request())
-assert not isinstance(resolved, Infeasible)
-lab.submit(lab.confirm(resolved, accept_defaults=True, accept_conflicts=True))
-lab.run_until(VirtualTime(130 * 24 * 3600))
-
-for event in lab.events():
-    print(f"day {event.t / 86400:5.1f}  {event.kind}")
+```yaml
+target:
+  preset: large-dense-multi-rack
 ```
 
-Save it to a file and run it with `uv run python <file>`.
+and this as `job.sh`:
+
+```sh
+#!/bin/bash
+orrery job request.yaml
+```
+
+Then run a training job of 1,342 simulated days, which takes a few seconds, and see what happened:
+
+```sh
+uv run orrery sbatch --wait --accept-defaults --accept-conflicts --lab-dir my-lab job.sh
+uv run orrery report my-lab
+```
+
+`my-lab/events.jsonl` has everything that happened to the job, in order. Leave the two `--accept` flags out to be asked instead.
 
 ## Adding to a box
 

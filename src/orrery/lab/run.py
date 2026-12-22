@@ -4,6 +4,7 @@
 and box 5's tracker, on the virtual clock.
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -37,11 +38,11 @@ def run_job(job: ConfirmedJob, directory: Path) -> JobAccounting:
     that ran out of time or failed is a result, not an error.
 
     ``ValueError``, with nothing written, refuses a job that is not a training job, one that
-    resolves differently now, and a ``directory`` that is not empty or not a directory: a
-    second lab would write over the first one's files. ``OSError`` is raised for files that
-    cannot be written. If that, or an interrupt, stops a run part way, ``directory`` keeps what
-    the run had written, without a whole ``events.jsonl`` and ``accounting.json``, which are
-    written last; not being empty, it cannot be used for another run.
+    resolves differently now, and a ``directory`` that ``check_lab_directory`` refuses: a second
+    lab would write over the first one's files. ``OSError`` is raised for files that cannot be
+    written. If that, or an interrupt, stops a run part way, ``directory`` keeps what the run had
+    written, without a whole ``events.jsonl`` and ``accounting.json``, which are written last;
+    not being empty, it cannot be used for another run.
     """
     resolved = job.resolved
     if resolved.kind != "training":
@@ -52,7 +53,10 @@ def run_job(job: ConfirmedJob, directory: Path) -> JobAccounting:
             "a new lab would not resolve the job as it was accepted: resolve it again, "
             f"as {FIRST_RUN_ID}"
         )
-    _claim(directory)
+    check_lab_directory(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    # Again, now that it exists: ``new/../lab-1`` is lab-1 only once ``new`` has been made.
+    check_lab_directory(directory)
     result = ResultDir(directory)
     lab = FakeLab(
         resolved.target.cluster,
@@ -72,13 +76,20 @@ def run_job(job: ConfirmedJob, directory: Path) -> JobAccounting:
     return accounting
 
 
-def _claim(directory: Path) -> None:
-    """Create ``directory``, or check that it is empty."""
-    try:
-        directory.mkdir(parents=True, exist_ok=True)
-    except (FileExistsError, NotADirectoryError) as error:
-        raise ValueError(
-            f"cannot make a lab in {directory}: it, or a folder above it, is not a directory"
-        ) from error
-    if any(directory.iterdir()):
-        raise ValueError(f"cannot make a lab in {directory}: it is not empty")
+def check_lab_directory(directory: Path) -> None:
+    """Refuse a directory that ``run_job`` would refuse, and create nothing.
+
+    It lets a user know before they are asked to accept a job. ``ValueError``, whose text is
+    written for the user, if ``directory`` is not empty, if it or a folder above it is not a
+    directory, or if this user may not write there.
+    """
+    problem = f"cannot make a lab in {directory}: "
+    place = directory.absolute()
+    # ``lexists``, so that a link to nowhere counts as something in the way.
+    found = next((path for path in (place, *place.parents) if os.path.lexists(path)), place)
+    if not found.is_dir():
+        raise ValueError(f"{problem}it, or a folder above it, is not a directory")
+    if not os.access(found, os.W_OK | os.X_OK):
+        raise ValueError(f"{problem}no permission to write in {found}")
+    if found == place and any(place.iterdir()):
+        raise ValueError(f"{problem}it is not empty")

@@ -1,5 +1,7 @@
 """Running one job in a lab of its own: how it ends, what it leaves, and what is refused."""
 
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -24,7 +26,7 @@ from orrery.common import (
     fixtures,
 )
 from orrery.common import Provenance as P
-from orrery.lab import FIRST_RUN_ID, PresetResolver, run_job
+from orrery.lab import FIRST_RUN_ID, PresetResolver, check_lab_directory, run_job
 from orrery.results import read_tracked_runs, render
 
 DAY = 86400.0
@@ -167,6 +169,17 @@ def test_a_second_run_in_the_same_directory_is_refused_and_changes_nothing(tmp_p
     assert _files(tmp_path) == before
 
 
+def test_a_used_directory_named_through_a_missing_one_is_refused(tmp_path: Path) -> None:
+    used = tmp_path / "used"
+    used.mkdir()
+    (used / "notes.txt").write_text("mine", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="it is not empty"):
+        run_job(_previewed(_preset()), tmp_path / "new" / ".." / "used")
+
+    assert [path.name for path in used.iterdir()] == ["notes.txt"]
+
+
 @pytest.mark.parametrize("name", [".hidden", "notes.txt"])
 def test_a_directory_holding_anything_is_refused_before_writing(tmp_path: Path, name: str) -> None:
     (tmp_path / name).write_text("mine", encoding="utf-8")
@@ -186,6 +199,61 @@ def test_a_path_at_or_under_a_file_is_refused(tmp_path: Path, below: str) -> Non
         run_job(_previewed(_preset()), file / below)
 
     assert file.read_text(encoding="utf-8") == "mine"
+
+
+@pytest.mark.parametrize("name", [".", "empty", "new", "deep/new"])
+def test_checking_a_usable_directory_passes_and_creates_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    here = tmp_path / "here"
+    (here / "empty").mkdir(parents=True)
+    if name == ".":
+        (here / "empty").rmdir()
+    monkeypatch.chdir(here)
+    before = list(here.rglob("*"))
+    check_lab_directory(Path(name))
+    check_lab_directory(here / name)
+    assert list(here.rglob("*")) == before
+
+
+@pytest.mark.parametrize(
+    ("name", "problem"),
+    [
+        ("used", "it is not empty"),
+        ("used/file", "is not a directory"),
+        ("used/file/lab", "is not a directory"),
+    ],
+)
+def test_checking_an_unusable_directory_says_what_is_wrong(
+    tmp_path: Path, name: str, problem: str
+) -> None:
+    (tmp_path / "used").mkdir()
+    (tmp_path / "used" / "file").touch()
+    with pytest.raises(ValueError, match=problem) as caught:
+        check_lab_directory(tmp_path / name)
+    assert str(caught.value).startswith(f"cannot make a lab in {tmp_path / name}: ")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows needs a privilege to make a link")
+@pytest.mark.parametrize("below", ["", "lab"])
+def test_a_link_to_nowhere_is_refused(tmp_path: Path, below: str) -> None:
+    (tmp_path / "link").symlink_to(tmp_path / "nowhere")
+    with pytest.raises(ValueError, match="is not a directory"):
+        check_lab_directory(tmp_path / "link" / below)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0, reason="needs permissions that hold for this user"
+)
+@pytest.mark.parametrize("mode", [0o500, 0o600])
+@pytest.mark.parametrize("name", ["", "lab", "deep/lab"])
+def test_a_directory_without_permission_to_write_is_refused(
+    tmp_path: Path, mode: int, name: str
+) -> None:
+    locked = tmp_path / "locked"
+    locked.mkdir(mode=mode)
+    with pytest.raises(ValueError, match="no permission to write in "):
+        check_lab_directory(locked / name)
 
 
 # The job
