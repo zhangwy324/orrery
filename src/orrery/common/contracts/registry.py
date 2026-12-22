@@ -3,9 +3,9 @@
 It mirrors the MLflow and Weights & Biases model registries: a model name has
 versions numbered 1, 2, ... in the order they were registered, each pointing to a run and
 one of its checkpoints. A version starts as a candidate and moves between stages by
-recorded changes, each with who, when and why and the gate results it was
-promoted on. The registry lives in box 5; box 4's release module runs
-the gates and calls it, and box 6 reads it.
+recorded changes, each with who, when and why, and the gate results it was promoted on.
+The registry lives in box 5; box 4's release module runs the gates and calls it, and box 6
+reads it.
 
 Every refusal by a registry is a ``ValueError`` that changes nothing.
 """

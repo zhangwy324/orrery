@@ -764,8 +764,8 @@ def serving_request() -> ServingRequest:
     )
 
 
-# Requests and their resolutions. The fake
-# resolver returns these; box 4's resolver must keep the same rules on the same requests.
+# Requests and their resolutions. The fake resolver returns these; box 4's resolver must
+# keep the same rules on the same requests.
 # Box 2's numbers are the fake performance model's; the resolver's own defaults (a 1-hour
 # host time budget, the proxy's model, plan, data, tokenizer, seed and hyperparameters)
 # are illustrative.
