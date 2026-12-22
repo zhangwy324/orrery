@@ -1,10 +1,10 @@
-"""What happened in the lab: job and node events, and each job's accounting (GAP-1).
+"""What happened in the lab: job and node events, and each job's accounting.
 
 Box 4 records an event for every change to a job or a node of its one cluster (a lab
 has one, so a node is its number), on the virtual clock, and
-keeps a ``JobAccounting`` record per job in Slurm's ``sacct`` terms (FR-SCH-3). Both go
+keeps a ``JobAccounting`` record per job in Slurm's ``sacct`` terms. Both go
 into a scenario's result directory (``ResultDir``), which box 5 renders. Job states use
-Slurm's names (FR-IF-1). Serving, autoscaler and rollout events come with their epics.
+Slurm's names. There are no serving, autoscaler or rollout events yet.
 """
 
 import itertools
@@ -46,8 +46,8 @@ class JobState(StrEnum):
 
 
 class FailureCause(StrEnum):
-    """Why a node, and any job on it, failed: drawn from the fleet's MTBFs, or injected
-    (FR-RL-1). A real job failing on its own has its ``JobFailure`` reason instead (T57-D1).
+    """Why a node, and any job on it, failed: drawn from the fleet's MTBFs, or injected.
+    A real job failing on its own has its ``JobFailure`` reason instead.
     """
 
     MTBF = "mtbf"
@@ -92,12 +92,12 @@ class JobCheckpointed(_JobEvent):
 
 
 class JobFailed(_JobEvent):
-    """A job failed (FR-RL-2): its cause, the failing component and node, and the work lost.
+    """A job failed: its cause, the failing component and node, and the work lost.
 
     ``cause`` is a ``FailureCause``, or a real job's ``JobFailure`` reason (``oom``,
-    ``crash``) when it failed on its own (T57-D1); such a failure names no component or
-    node (T57-D2). ``lost_work`` is the accelerator time since the job's last checkpoint,
-    which the restart repeats (FR-RL-3, T57-D4); ``node`` is none for a failure no node
+    ``crash``) when it failed on its own; such a failure names no component or
+    node. ``lost_work`` is the accelerator time since the job's last checkpoint,
+    which the restart repeats; ``node`` is none for a failure no node
     caused.
     """
 
@@ -133,12 +133,12 @@ class JobRestarted(_JobEvent):
 
 
 class JobEnded(_JobEvent):
-    """A job ended in ``state``, with what it leaves for the registry and gates (T13-D4).
+    """A job ended in ``state``, with what it leaves for the registry and gates.
 
     ``checkpoint`` is its last saved one, ``data`` the ``DataRecord``s it read, whatever
-    its state (T59-D1), and ``eval_result`` an eval job's result: none for a job that left
+    its state, and ``eval_result`` an eval job's result: none for a job that left
     none, so none at all for a job that never started. A job given up on after failing on
-    its own ends ``FAILED``, whatever its reason (T57-D3).
+    its own ends ``FAILED``, whatever its reason.
     """
 
     kind: Literal["job_ended"] = "job_ended"
@@ -290,7 +290,7 @@ def _check_story(job_id: JobId, story: list[JobEvent]) -> None:
 
 
 class JobAccounting(Contract):
-    """One job's accounting, as ``sacct`` reports it (FR-SCH-3, T13-D6).
+    """One job's accounting, as ``sacct`` reports it.
 
     ``submit``, ``start`` and ``end`` are virtual times: no start for a job that never
     ran, no end for one not done; a pending job has neither (unless it failed and waits to

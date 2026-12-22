@@ -1,4 +1,4 @@
-"""A stand-in for box 3's runner, for box 4's tests before real execution exists (T11-D13).
+"""A stand-in for box 3's runner, for box 4's tests before real execution exists.
 
 ``FakeRunner(lab)`` runs no model: each step's loss follows a seeded curve, the same for a
 step whatever came before it, so a relaunched job measures what the first run did. Its
@@ -6,7 +6,7 @@ checkpoints are small JSON files in the lab directory, under the run's ID, holdi
 job that saved them, so a relaunch or an eval finds and checks them as box 3's would. An
 eval scores each task on the same curve at the checkpoint's step; an engine counts words
 as tokens and caches prompts' common starts. ``fail`` makes a live job fail on its own
-at its next working call, as an OOM or a crash would (T47-D4). It passes
+at its next working call, as an OOM or a crash would. It passes
 ``check_runner``.
 """
 

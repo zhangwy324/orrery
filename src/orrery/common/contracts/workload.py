@@ -34,7 +34,7 @@ _FACTORY = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*:[A-Za-z_]\w*", re.ASCII)
 
 class FactoryRef(str):
     """Where a model factory lives, ``"package.module:build"``: parsed here, imported only
-    by the boxes that build models (FR-TR-1)."""
+    by the boxes that build models."""
 
     __slots__ = ()
 
@@ -57,7 +57,7 @@ class FactoryRef(str):
 
 
 class KnobRole(StrEnum):
-    """What a scaling knob changes when a model is resized (PRD §5.1)."""
+    """What a scaling knob changes when a model is resized."""
 
     WIDTH = "width"
     DEPTH = "depth"
@@ -136,8 +136,7 @@ class HuggingFaceModel(Contract):
     """A model as Hugging Face describes it: a hub id, or the contents of its ``config.json``.
 
     Exactly one of ``model_id`` and ``config`` is given. Common does not read the config;
-    the boxes that build or trace the model do. The config is frozen JSON, its keys sorted
-    (T32-D1).
+    the boxes that build or trace the model do. The config is frozen JSON, its keys sorted.
     """
 
     kind: Literal["huggingface"] = "huggingface"
@@ -157,7 +156,7 @@ class FactoryModel(Contract):
     """User PyTorch code: ``build(config) -> nn.Module``, with its config and scaling knobs.
 
     Each knob names a top-level config key holding a positive integer; a role appears at
-    most once. The config is frozen JSON, its keys sorted (T32-D1); a factory that needs
+    most once. The config is frozen JSON, its keys sorted; a factory that needs
     plain dicts and lists gets them from ``thaw_json``.
     """
 
@@ -196,7 +195,6 @@ def max_context(model: ModelSpec) -> int | None:
             value = config.get(keys[0]) if keys else None
         case _:
             value = None
-    # Only an integer states a maximum: a float or a bool is not parsed as one (P9).
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
@@ -208,7 +206,7 @@ class Recompute(StrEnum):
 
 
 class ParallelPlan(Contract):
-    """How a training job is split across devices, in Megatron-LM's vocabulary (FR-IF-1).
+    """How a training job is split across devices, in Megatron-LM's vocabulary.
 
     The world size is tensor * pipeline * context * data parallel sizes; expert
     parallelism is carved out of data * context. A virtual pipeline size of 1 means no
@@ -290,7 +288,7 @@ class ParallelPlan(Contract):
 
 
 class ServingLayout(Contract):
-    """How one serving replica is split across devices and stored (FR-SV-4).
+    """How one serving replica is split across devices and stored.
 
     Tensor and pipeline parallel sizes are named as vLLM's engine arguments name them. A
     replica runs on tensor * pipeline parallel accelerators. Expert parallelism shards a
@@ -340,7 +338,7 @@ class SequenceState(Contract):
 
 
 class BatchState(Contract):
-    """The sequences a serving replica runs in one iteration, one entry each (T9-D9)."""
+    """The sequences a serving replica runs in one iteration, one entry each."""
 
     sequences: tuple[SequenceState, ...] = Field(min_length=1)
 

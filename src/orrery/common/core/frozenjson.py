@@ -55,7 +55,7 @@ def freeze_json(data: object) -> "FrozenJson":
 
     Raises ``ValueError`` for anything else (see ``FrozenJson``), naming where it is. A
     ``Contract`` field typed ``FrozenJson`` does this itself; call it where pyright wants
-    the frozen form, such as a constructor given a ``dict`` literal (T32-D4).
+    the frozen form, such as a constructor given a ``dict`` literal.
     """
     return _freeze(data, (), set())
 
@@ -70,7 +70,7 @@ def thaw_json(data: _Frozen) -> JsonValue:
 
 
 class _FrozenJsonSchema:
-    """Parses JSON data into its frozen form and writes it back as JSON (T32-D2)."""
+    """Parses JSON data into its frozen form and writes it back as JSON."""
 
     @classmethod
     def __get_pydantic_core_schema__(
@@ -90,13 +90,13 @@ FrozenJson = Annotated[_Frozen, _FrozenJsonSchema]
 """A JSON payload, such as a model's config, that cannot change and hashes.
 
 Arrays are tuples and objects are ``FrozenMap``s, so object keys are kept sorted: payloads
-with the same values serialize to the same bytes whatever order their keys were given in
-(T32-D1). Equality and hashing are Python's, so ``True``, ``1`` and ``1.0`` compare (and
+with the same values serialize to the same bytes whatever order their keys were given in.
+Equality and hashing are Python's, so ``True``, ``1`` and ``1.0`` compare (and
 hash) equal though they serialize apart, and a NaN is not equal to itself.
 As a ``Contract`` field it takes plain JSON data in Python (``dict``, ``list``, ``str``,
 ``int``, ``float``, ``bool``, ``None``, nested) or its frozen form, and parses it into the
-frozen form (T32-D2); pyright, seeing only the frozen form, wants ``freeze_json`` around
-a ``dict`` or ``list`` (T32-D4). Nothing else is accepted, not even a subclass of a JSON scalar
+frozen form; pyright, seeing only the frozen form, wants ``freeze_json`` around
+a ``dict`` or ``list``. Nothing else is accepted, not even a subclass of a JSON scalar
 (``True`` stays a bool, an enum member is refused), and mapping keys must be strings. In
 JSON it is any JSON value, written back as one; NaN and the infinities are kept, as
 ``Contract`` writes them.

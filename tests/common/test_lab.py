@@ -107,7 +107,7 @@ def test_the_fake_lab_satisfies_the_protocol(tmp_path: Path) -> None:
     assert lab.now() == 0
 
 
-# Confirmation (PRD §4.7, T13-D9).
+# Confirmation.
 
 
 def test_a_job_using_defaults_is_confirmed_only_by_accepting_them() -> None:
@@ -177,7 +177,7 @@ def test_a_node_is_allocated_exactly_when_it_has_a_job() -> None:
     assert NodeState("drain") is NodeState.DRAINED
 
 
-# The fake lab's own rules (T13-D11).
+# The fake lab's own rules.
 
 
 def _confirmed(lab: FakeLab, request: JobRequest) -> ConfirmedJob:
@@ -797,7 +797,7 @@ class _LogsLostStepsAgain(FakeLab):
 
 
 # Labs that break one part of a guard, and nothing else the check looks at: each case fails
-# with DID NOT RAISE if that part of its guard is deleted (T66-D3).
+# with DID NOT RAISE if that part of its guard is deleted.
 
 
 class _StartsTheClockLate(FakeLab):
@@ -1244,7 +1244,7 @@ def test_an_ended_event_is_what_the_lab_reports(tmp_path: Path) -> None:
     assert ended.state is JobState.CANCELLED
 
 
-# Registering a run and promoting its version (T13-D4).
+# Registering a run and promoting its version.
 
 
 def _trained(lab: FakeLab) -> RunId:
@@ -1324,7 +1324,7 @@ def test_a_stage_with_no_gates_takes_a_version_without_any(tmp_path: Path) -> No
     assert archived.history[-1].gates == ()
 
 
-# Asynchronous promotion (T58-D1 to T58-D5).
+# Asynchronous promotion.
 
 
 def _timed(tmp_path: Path, *gates: ScriptedGate, promotion_time: float = 600.0) -> FakeLab:
@@ -1429,7 +1429,7 @@ def test_the_fake_lab_passes_conformance_with_promotions_that_take_time() -> Non
     _check(script=LabScript(promotion_time=600))
 
 
-# The Promotion contract (T58-D2).
+# The Promotion contract.
 
 
 def _promotion_of(tmp_path: Path) -> tuple[Promotion, Promotion]:
@@ -2142,7 +2142,7 @@ def test_a_promotion_to_its_own_stage_is_refused_before_any_gate_runs(tmp_path: 
     assert lab.queue()[0].run_id == "run-2"
 
 
-# A Real job failing on its own (T63-D1, T63-D2).
+# A Real job failing on its own.
 
 
 def _failing_lab(tmp_path: Path, retries: int = 0) -> tuple[FakeLab, FakeRunner]:

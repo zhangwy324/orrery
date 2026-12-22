@@ -1,19 +1,19 @@
 """Requests: what a user asks for, and the complete job box 4's resolver makes of it.
 
 A ``JobRequest`` may set any subset of a job's target and proxy values, dimension by
-dimension (PRD §4.7, T12-D2). Box 4's resolver completes it into a ``ResolvedJob`` in which
+dimension. Box 4's resolver completes it into a ``ResolvedJob`` in which
 both sides are whole: the target as box 2 prices it, and the proxy as the ``RealJob`` box 3
-runs (T12-D3). Each value is marked with where it came from: the user, the named preset,
-a proxy-map rule or a documented default (T12-D4). The ``ProxyPlan`` lists the rules that
+runs. Each value is marked with where it came from: the user, the named preset,
+a proxy-map rule or a documented default. The ``ProxyPlan`` lists the rules that
 set the derived values, and the conflicts list each rule the resolver had to relax, and
-why (T12-D5). A request that cannot be completed resolves to an ``Infeasible``, with the
-reason and the nearest request that can (T12-D6). Confirming a resolved job is the lab's
-business, not these types' (T12-D10).
+why. A request that cannot be completed resolves to an ``Infeasible``, with the
+reason and the nearest request that can. Confirming a resolved job is the lab's
+business, not these types'.
 
-A resolved job carries what its derived values rest on (T12-D7): each side's parameter
+A resolved job carries what its derived values rest on: each side's parameter
 count, run estimate and memory report, as box 2 predicts them on that side's hardware.
 A proxy's predicted host time never passes its time budget, which is a limit, not a
-duration to fill (PRD §4.7).
+duration to fill.
 """
 
 import math
@@ -46,7 +46,7 @@ from orrery.common.core import (
 )
 
 DEFAULT_TOKENS_PER_PARAMETER = 20.0
-"""Training tokens per parameter when a request sets none and names no preset (PRD §4.7)."""
+"""Training tokens per parameter when a request sets none and names no preset."""
 
 RATIO_TOLERANCE = 0.01
 """How far a resolved tokens-per-parameter ratio may be from the one it keeps, relatively:
@@ -54,7 +54,7 @@ the proxy trains whole steps, so its tokens round up to a step's."""
 
 
 class Origin(StrEnum):
-    """Where a resolved value came from (PRD §4.7), in the order they are applied."""
+    """Where a resolved value came from, in the order they are applied."""
 
     USER = "user"
     """Set in the request; never changed."""
@@ -67,7 +67,7 @@ class Origin(StrEnum):
 
 
 class Fidelity(StrEnum):
-    """How a job runs (PRD §4.3)."""
+    """How a job runs."""
 
     REAL = "real"
     """Its proxy runs for real on the host."""
@@ -78,21 +78,21 @@ class Fidelity(StrEnum):
 
 
 class ProxyRule(StrEnum):
-    """A proxy-map rule the resolver applies to derive a value (PRD §5)."""
+    """A proxy-map rule the resolver applies to derive a value."""
 
     SAME_AS_TARGET = "same_as_target"
     """A dimension set on one side only is the same on the other: with no target, the
-    target is the proxy's value (PRD §4.7); a dimension the host can hold keeps the
+    target is the proxy's value; a dimension the host can hold keeps the
     target's value on the proxy (the tokenizer, the dataset)."""
     FIT_HOST = "fit_host"
-    """The proxy model is shrunk by its scaling knobs to fit the host's memory (PRD §5.1)."""
+    """The proxy model is shrunk by its scaling knobs to fit the host's memory."""
     TOKENS_PER_PARAMETER = "tokens_per_parameter"
-    """The proxy trains on as many tokens per parameter as the target (PRD §5.1)."""
+    """The proxy trains on as many tokens per parameter as the target."""
     TIME_BUDGET = "time_budget"
     """The proxy's tokens are capped so its predicted host time is within its budget."""
     SCALE_BATCH = "scale_batch"
     """The proxy's batch, context and schedule are scaled to its size and the host, keeping
-    the schedule's shape (PRD §5.1)."""
+    the schedule's shape."""
     FROM_CHECKPOINT = "from_checkpoint"
     """An eval or serving job runs the model and tokenizer its checkpoint was trained with,
     up to that model's context."""
@@ -146,7 +146,7 @@ class TrainingProxyRequest(Contract):
 
     The proxy runs on the host's one device, so a plan given here has a world size of 1.
     ``time_budget`` is the most host time the proxy may take: a limit, not a duration to
-    fill (PRD §4.7). Training tokens are given as a count or per parameter, not both.
+    fill. Training tokens are given as a count or per parameter, not both.
     """
 
     model: ModelSpec | None = None
@@ -180,7 +180,7 @@ def _check_tokens(tokens: Value | None, per_parameter: float | None) -> None:
 
 
 class TrainingJobRequest(Contract):
-    """A request to train a model: target and proxy values, any subset (T12-D1, T12-D2).
+    """A request to train a model: target and proxy values, any subset.
 
     ``fidelity`` and ``seed``, when set, are the job's; a request for a Modeled job, which
     has no proxy, sets nothing on the proxy.
@@ -200,10 +200,10 @@ class TrainingJobRequest(Contract):
 
 
 class EvalJobRequest(Contract):
-    """A request to evaluate a saved checkpoint (T12-D1): the checkpoint, and any of the rest.
+    """A request to evaluate a saved checkpoint: the checkpoint, and any of the rest.
 
     Its fields are an ``EvalJob``'s, named the same, but its run ID, model and tokenizer,
-    which are always the checkpoint's run's (T12-D23): what the request leaves out the
+    which are always the checkpoint's run's: what the request leaves out the
     resolver fills in. An eval runs for real, on the host's one device, so it has no
     fidelity to choose.
     """
@@ -228,13 +228,13 @@ class EvalJobRequest(Contract):
 
 
 class ServingJobRequest(Contract):
-    """A request to serve a saved checkpoint on the host's engine (T12-D1).
+    """A request to serve a saved checkpoint on the host's engine.
 
     Its fields are a ``ServingJob``'s, named the same, but its run ID, model and tokenizer,
-    which are always the checkpoint's run's (T12-D23): what the request leaves out the
+    which are always the checkpoint's run's: what the request leaves out the
     resolver fills in. A layout given here is for one device. A ``max_model_len`` past the
     checkpoint's model's context resolves to no ``ServingJob``, so the resolver gives it
-    ``Infeasible`` (T12-D23). Serving fleets and their traffic are box 4's.
+    ``Infeasible``. Serving fleets and their traffic are box 4's.
     """
 
     kind: Literal["serving"] = "serving"
@@ -259,7 +259,7 @@ def _check_one_device(plan: ParallelPlan | None) -> None:
 JobRequest = Annotated[
     TrainingJobRequest | EvalJobRequest | ServingJobRequest, Field(discriminator="kind")
 ]
-"""Any request for a job, told apart by ``kind`` (T12-D1)."""
+"""Any request for a job, told apart by ``kind``."""
 
 
 class Resources(Contract):
@@ -287,7 +287,7 @@ class Resources(Contract):
 
 
 class TrainingTarget(Contract):
-    """The target of a resolved training job: what box 2 prices at full scale (T12-D3)."""
+    """The target of a resolved training job: what box 2 prices at full scale."""
 
     model: ModelSpec
     cluster: ClusterSpec
@@ -306,7 +306,7 @@ class TrainingTarget(Contract):
 
 
 class Estimate(Contract):
-    """What box 2 predicts for one side of a job on that side's hardware (T12-D7).
+    """What box 2 predicts for one side of a job on that side's hardware.
 
     ``parameters`` is the model's parameter count, a Modeled Value in ``Unit.ONE``, traced
     by box 2. ``run`` is the whole run, failure-free, and ``memory`` the plan's memory per
@@ -329,7 +329,7 @@ class Estimate(Contract):
 
 class RuleApplication(Contract):
     """One proxy-map rule the resolver applied: the target and proxy values it links, and
-    the resolved fields it set (T12-D5).
+    the resolved fields it set.
 
     ``target`` and ``proxy`` are the dimension's value on each side where it is a number
     (parameters, tokens per parameter, tokens per step), in the same dimension; a rule over
@@ -360,7 +360,7 @@ class RuleApplication(Contract):
 class Conflict(Contract):
     """A rule the resolver relaxed: what the rule would give, what it used, and why.
 
-    The user's values, or another rule, forced the change (PRD §4.7): a fixed proxy size
+    The user's values, or another rule, forced the change: a fixed proxy size
     and time budget force a lower tokens-per-parameter ratio. ``default`` and ``used``
     differ, in the same dimension.
     """
@@ -403,14 +403,14 @@ def _check_marked(
 
 
 def _check_user_marks(origins: FrozenMap[Origin], given: dict[str, object]) -> None:
-    """A user mark only on a path whose value in ``given`` the request sets (T12-D18)."""
+    """A user mark only on a path whose value in ``given`` the request sets."""
     for path, origin in origins.items():
         if origin is Origin.USER and given.get(path) is None:
             raise ValueError(f"{path!r} is marked user, but the request does not set it")
 
 
 def _check_kept(origins: FrozenMap[Origin], path: str, given: object, resolved: object) -> None:
-    """A value the request sets is kept and marked user (PRD §4.7)."""
+    """A value the request sets is kept and marked user."""
     if given is None:
         return
     if resolved != given or origins[path] is not Origin.USER:
@@ -441,7 +441,7 @@ def _seconds(value: Value) -> float:
 
 
 class ResolvedTrainingJob(Contract):
-    """A training request completed: both sides whole, each value marked (T12-D3, T12-D4).
+    """A training request completed: both sides whole, each value marked.
 
     ``request`` is the request as given. ``target`` is what box 2 prices; ``proxy`` the
     ``RealJob`` box 3 runs, absent only for a Modeled job. ``origins`` marks every field,
@@ -633,7 +633,7 @@ def _check_checkpoint_job(
 
 
 class ResolvedEvalJob(Contract):
-    """An eval request completed: the ``EvalJob`` box 3 runs, each field marked (T12-D1).
+    """An eval request completed: the ``EvalJob`` box 3 runs, each field marked.
 
     An eval runs for real on the host and has no target. ``origins`` marks each field of
     the job but its kind and run ID, as ``proxy.<field>``; ``proxy_plan`` lists the rules
@@ -657,7 +657,7 @@ class ResolvedEvalJob(Contract):
 
 
 class ResolvedServingJob(Contract):
-    """A serving request completed: the ``ServingJob`` box 3 runs, each field marked (T12-D1).
+    """A serving request completed: the ``ServingJob`` box 3 runs, each field marked.
 
     As a resolved eval: no target, ``origins`` over the job's fields but its kind and run
     ID, and ``proxy_plan`` for the derived ones.
@@ -682,11 +682,11 @@ class ResolvedServingJob(Contract):
 ResolvedJob = Annotated[
     ResolvedTrainingJob | ResolvedEvalJob | ResolvedServingJob, Field(discriminator="kind")
 ]
-"""Any resolved job, told apart by ``kind`` (T12-D1)."""
+"""Any resolved job, told apart by ``kind``."""
 
 
 class Infeasible(Contract):
-    """A request that cannot be completed: why, and the nearest one that can (T12-D6).
+    """A request that cannot be completed: why, and the nearest one that can.
 
     ``nearest`` differs from ``request``; resolving it gives a ``ResolvedJob``.
     """
@@ -705,12 +705,12 @@ class Infeasible(Contract):
 
 
 class Resolver(Protocol):
-    """Completes requests (P2): box 4's resolver, and ``FakeResolver`` until it exists.
+    """Completes requests: box 4's resolver, and ``FakeResolver`` until it exists.
 
     ``resolve`` needs no running lab. ``run_id`` is the ID the caller minted for the
     proxy's run, a new one: it is the proxy job's, so never the run of the checkpoint an
     eval or serving job reads. Resolving the same request with the same ID
-    gives the same result (NFR-1).
+    gives the same result.
     """
 
     def resolve(self, request: JobRequest, run_id: RunId) -> ResolvedJob | Infeasible:

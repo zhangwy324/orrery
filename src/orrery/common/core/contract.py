@@ -26,7 +26,7 @@ from orrery.common.core.frozenmap import FrozenMap
 # keywords, never from model_config, so it took Contracts as mutable and unhashable. This
 # metaclass, seen only by pyright, tells it every Contract subclass is frozen: instances
 # hash, and reassigning a field is a type error. At runtime Contract keeps pydantic's own
-# metaclass, which gives each subclass a hash over its own fields (T21-D1).
+# metaclass, which gives each subclass a hash over its own fields.
 if typing.TYPE_CHECKING:
     _PydanticMeta = type(BaseModel)
 
@@ -59,8 +59,8 @@ too: only a ``str`` is accepted (not ``bytes``). The field's type is still ``str
 class Contract(BaseModel, metaclass=_ContractMeta):
     """A frozen, strictly parsed record that round-trips through JSON.
 
-    Subclasses declare fields with type annotations. Construction parses them strictly
-    (ARCHITECTURE P9): nothing is coerced, so ``"8"`` is not 8, ``True`` is not 1 and
+    Subclasses declare fields with type annotations. Construction parses them strictly:
+    nothing is coerced, so ``"8"`` is not 8, ``True`` is not 1 and
     ``5.0`` is not 5 (an int is still a float). In Python, enums must be given as members
     and ``FrozenMap`` fields as a ``FrozenMap``; a nested contract may be given as an
     instance or as a dict, which is parsed by the same strict rules (pyright accepts only
@@ -75,20 +75,20 @@ class Contract(BaseModel, metaclass=_ContractMeta):
     to an equal one. Infinities and NaN are written as ``Infinity`` and ``NaN``, which
     Python and pydantic read back but strict JSON parsers do not (NaN, as always, is not
     equal to itself). U+0085, U+2028 and U+2029 are written as ``\\u`` escapes, never raw,
-    so the JSON also loads through ``load_config`` (T38-D1). ``model_copy(update=...)`` and
+    so the JSON also loads through ``load_config``. ``model_copy(update=...)`` and
     ``model_construct()`` skip parsing, so none of this holds for what they build: use the
     constructor instead.
 
     Fields have immutable types, checked when a subclass is defined: tuples rather than
     lists, so an instance cannot change in place and stays hashable; no sets, whose JSON
     order varies between processes, so the same contract would not serialize to the same
-    bytes (NFR-1); a ``FrozenMap`` rather than a ``dict``. A field typed ``list``, ``set``,
+    bytes; a ``FrozenMap`` rather than a ``dict``. A field typed ``list``, ``set``,
     ``frozenset``, ``dict``, any other mapping, an iterator, any other iterable but a tuple,
     ``str``, ``bytes`` or ``FrozenMap``, a pydantic model that is not a Contract, or
     ``JsonValue`` raises ``TypeError`` at import. A contract whose fields pass this check
     hashes (a field typed ``Any`` or ``object`` is not checked).
 
-    A JSON payload, such as a model's config, is a ``FrozenJson`` field (T32-D2).
+    A JSON payload, such as a model's config, is a ``FrozenJson`` field.
 
     The check runs at definition and again once pydantic completes the model (for forward
     references). When it fails on completion, the ``TypeError`` is raised on first use;
@@ -129,7 +129,7 @@ class Contract(BaseModel, metaclass=_ContractMeta):
     if not typing.TYPE_CHECKING:  # pyright keeps BaseModel's signature
 
         def model_dump_json(self, *args, **kwargs):
-            """Pydantic's JSON, with U+0085, U+2028 and U+2029 escaped (T38-D1)."""
+            """Pydantic's JSON, with U+0085, U+2028 and U+2029 escaped."""
             return escape_json_line_breaks(super().model_dump_json(*args, **kwargs))
 
     @classmethod
@@ -147,8 +147,8 @@ class Contract(BaseModel, metaclass=_ContractMeta):
 _JSON: TypeAdapter[FrozenJson] = TypeAdapter(FrozenJson)
 
 # YAML 1.1 line breaks, which PyYAML reads as breaks even inside a quoted string, so
-# load_config refuses them raw (T23-D1). JSON holds them raw only inside strings, where
-# the escape means the same character (T38-D1).
+# load_config refuses them raw. JSON holds them raw only inside strings, where
+# the escape means the same character.
 _LINE_BREAK_ESCAPES = str.maketrans({"\x85": "\\u0085", "\u2028": "\\u2028", "\u2029": "\\u2029"})
 
 
@@ -157,7 +157,7 @@ def escape_json_line_breaks(text: str) -> str:
 
     The JSON means the same, and reads back through ``load_config``; JSON without them is
     returned unchanged. ``Contract.model_dump_json()`` applies it; JSON written another way,
-    such as a ``TypeAdapter``'s ``dump_json``, must apply it too (T38-D2).
+    such as a ``TypeAdapter``'s ``dump_json``, must apply it too.
     """
     return text.translate(_LINE_BREAK_ESCAPES)
 

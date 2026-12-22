@@ -1,4 +1,4 @@
-"""What every result records so it can be reproduced: seed, software, host and config (NFR-1)."""
+"""What every result records so it can be reproduced: seed, software, host and config."""
 
 import importlib.metadata
 import platform
@@ -52,9 +52,9 @@ class RunRecord(Contract):
 
     ``seed`` is the root seed of the run's ``Rng``. ``config`` is the full config the run
     was given, the host profile the host it ran on, and the resolved request the job it
-    ran (T12-D9). A record cannot change and hashes. The config is frozen JSON with its
+    ran. A record cannot change and hashes. The config is frozen JSON with its
     keys sorted, so the same inputs serialize to the same bytes whatever order the config's
-    keys were given in (T32-D1).
+    keys were given in.
     """
 
     run_id: RunId

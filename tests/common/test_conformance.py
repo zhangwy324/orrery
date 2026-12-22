@@ -96,7 +96,7 @@ def test_a_contract_that_loads_differently_through_load_config_fails() -> None:
 
 
 def test_a_contract_that_does_not_load_through_load_config_fails() -> None:
-    # Infinity reads back from JSON (T7-D14) but is not a YAML 1.2 number.
+    # Infinity reads back from JSON but is not a YAML 1.2 number.
     with pytest.raises(AssertionError, match="does not load through load_config"):
         check_round_trip(_Ok(name="x", scale=math.inf))
 

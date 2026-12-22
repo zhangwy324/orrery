@@ -1,4 +1,4 @@
-"""Named, seeded random streams: all of Orrery's randomness comes from here (P7, NFR-1)."""
+"""Named, seeded random streams: all of Orrery's randomness comes from here."""
 
 import hashlib
 import json

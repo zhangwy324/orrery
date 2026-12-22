@@ -80,7 +80,6 @@ def test_contract_json_writes_yaml_1_1_line_breaks_as_escapes(indent: int | None
 
 
 def test_contract_json_without_yaml_1_1_line_breaks_is_pydantics_own() -> None:
-    # Other non-ASCII text, and escapes already in the text, are written as before (NFR-1).
     sample = Sample(name='café ✓ \\u2028 \n\t"', layers=(Layer(width=1),), tags=("日本",))
     assert sample.model_dump_json() == BaseModel.model_dump_json(sample)
     assert "café ✓" in sample.model_dump_json()

@@ -117,7 +117,7 @@ The fakes take shortcuts. `FakeResolver` answers only the request fixtures, `Fak
 | Released models | `ModelVersion`, `Lineage`, `GateResult` | `registry.py` |
 | Files a scenario leaves | `ResultDir` | `resultdir.py` |
 
-The modules are under [`src/orrery/common/contracts/`](../src/orrery/common/contracts/); their docstrings define each type in full. (Some docstrings cite IDs or section numbers of design notes that are not in this repository and are not sections of this page; the text around them stands on its own.) Names follow the tools lab engineers already use: Megatron-LM for parallelism, vLLM for serving, Slurm for job states and Prometheus for metrics.
+The modules are under [`src/orrery/common/contracts/`](../src/orrery/common/contracts/); their docstrings define each type in full. Names follow the tools lab engineers already use: Megatron-LM for parallelism, vLLM for serving, Slurm for job states and Prometheus for metrics.
 
 ## How a request flows
 

@@ -1,4 +1,4 @@
-"""A stand-in performance model: plausible, deterministic, and simple (T9-D10).
+"""A stand-in performance model: plausible, deterministic, and simple.
 
 It sizes a model from its config, prices a step at about 6 FLOP per active parameter per
 token at a fixed fraction of peak, and adds communication, bubble and optimizer time by
@@ -50,7 +50,7 @@ from orrery.common.core import (
 FAKE_EFFICIENCY = 0.5
 """The fraction of peak compute, and of memory bandwidth, the fake's work runs at."""
 FAKE_BAND = 0.2
-"""The fake's band: every Value it returns spans ±20% (PRD §6's training target)."""
+"""The fake's band: every Value it returns spans ±20%."""
 _SOURCE = "fake performance model (orrery.common.FakePerformanceModel)"
 _COLLECTIVE_SHARE = 0.05
 """Exposed communication per parallel dimension in use, as a share of compute."""
@@ -219,7 +219,7 @@ def fake_parameter_count(model: ModelSpec) -> Value:
 
     Every weight matrix, experts included and norms left out, with an output head apart
     from the embedding even when the config sets ``tie_word_embeddings``. Box 2 traces it
-    for real; the resolver's fixtures take it from here (T12-D7).
+    for real; the resolver's fixtures take it from here.
     """
     return _modeled(_size(model).parameters, Unit.ONE, "parameters from the config", exact=True)
 

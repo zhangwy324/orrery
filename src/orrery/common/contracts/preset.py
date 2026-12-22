@@ -10,7 +10,7 @@ from orrery.common.core import Contract, Dimension, NonBlank, Provenance, Value
 
 
 class Preset(Contract):
-    """A whole training setup, self-contained so a consumer needs nothing else (T8-D10).
+    """A whole training setup, self-contained so a consumer needs nothing else.
 
     Each part names where it came from: ``model_source``, ``cluster_source`` and
     ``plan_source``, and ``training_tokens`` through its own derivation; the tokens come

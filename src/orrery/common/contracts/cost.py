@@ -1,8 +1,8 @@
 """What work costs at target scale: the performance model's outputs, and its interface.
 
-Every Value a cost output holds is Modeled (T9-D5). A breakdown's parts are exposed time,
-so they add up to its ``total`` (T9-D3); finer detail, such as communication split by
-collective, lives in each Value's derivation rather than in fields (T9-D4).
+Every Value a cost output holds is Modeled. A breakdown's parts are exposed time,
+so they add up to its ``total``; finer detail, such as communication split by
+collective, lives in each Value's derivation rather than in fields.
 """
 
 import math
@@ -48,7 +48,7 @@ def check_fraction(value: Value, what: str) -> None:
 
 
 class StepCost(Contract):
-    """One optimizer step of a training job on its placement (ARCHITECTURE §5.2).
+    """One optimizer step of a training job on its placement.
 
     ``compute``, ``communication`` (the part not overlapped with compute), ``bubble``
     (pipeline idle time) and ``optimizer`` are times that add up to ``total``. ``mfu`` is
@@ -78,7 +78,7 @@ class StepCost(Contract):
 
 
 class RunEstimate(Contract):
-    """A whole training run, failure-free: ``steps`` steps of ``step`` (T9-D6).
+    """A whole training run, failure-free: ``steps`` steps of ``step``.
 
     No checkpoint stalls, failures or queueing; the lab adds those as goodput. ``time`` is
     ``steps`` times the step's total; ``accelerator_time`` is accelerator time (GPU-s or GPU-h);
@@ -112,7 +112,7 @@ class RunEstimate(Contract):
 
 
 class StageMemory(Contract):
-    """What one accelerator of one pipeline stage holds at its peak (T9-D7).
+    """What one accelerator of one pipeline stage holds at its peak.
 
     ``parameters``, ``gradients``, ``optimizer_state``, ``activations`` and ``workspace``
     are amounts of data that add up to ``total``. Stages count from 0, the first.
@@ -181,7 +181,7 @@ class MemoryReport(Contract):
 
 
 class CheckpointCost(Contract):
-    """Writing one training checkpoint to the cluster's storage, and reading it back (T9-D8).
+    """Writing one training checkpoint to the cluster's storage, and reading it back.
 
     ``size`` is the whole checkpoint, every rank's share together; ``save`` is the time
     training stalls while it is written; ``load`` the time a restart from it spends reading it.
@@ -201,7 +201,7 @@ class CheckpointCost(Contract):
 
 
 class ServingIterationCost(Contract):
-    """The time one serving iteration takes: a forward pass over a batch (T9-D25).
+    """The time one serving iteration takes: a forward pass over a batch.
 
     ``compute`` is the forward pass on the replica's accelerators, bound by whichever of
     math or memory traffic is slower (the derivation says which); ``communication`` the
@@ -235,7 +235,7 @@ class ServingMemory(Contract):
     less the runtime's reserve. ``kv_tokens`` is how many tokens' keys and values the
     replica can cache at once, a whole count that may be 0. The weights and those tokens
     must fit within ``capacity``; a model may keep more aside, such as activation
-    workspace (T43-D2).
+    workspace.
     """
 
     weights: Value
@@ -265,9 +265,9 @@ class ServingMemory(Contract):
 
 
 class PerformanceModel(Protocol):
-    """What the lab asks of the performance model (T9-D1): box 2 and the fake provide it.
+    """What the lab asks of the performance model: box 2 and the fake provide it.
 
-    Every method is pure: equal inputs give equal outputs (ARCHITECTURE P6).
+    Every method is pure: equal inputs give equal outputs.
     """
 
     def training_step(

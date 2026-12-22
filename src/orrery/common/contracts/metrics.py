@@ -3,8 +3,8 @@
 Metrics follow Prometheus: a metric has a name, a kind and a fixed set of label names; a
 series is one metric with one set of label values; a sample is one reading of a series at
 a virtual time. Unlike Prometheus, a sample's reading is a ``Value``, so its provenance,
-band and derivation travel with it (T10-D1). Every metric is declared by a ``MetricSpec``
-(T10-D2); a sink takes only the metrics it was built with.
+band and derivation travel with it. Every metric is declared by a ``MetricSpec``;
+a sink takes only the metrics it was built with.
 """
 
 import re
@@ -126,7 +126,7 @@ class MetricSpec(Contract):
 
     ``labels`` names every label each of its samples carries, each once. The unit is exact:
     a sample in another unit, even of the same dimension, is refused, so every reader gets
-    one unit per metric (T10-D10).
+    one unit per metric.
     """
 
     name: MetricName
@@ -162,7 +162,7 @@ class MetricSpec(Contract):
 
 
 class MetricSink(Protocol):
-    """Where every box sends metric samples, and where box 4's readers read them (T10-D6).
+    """Where every box sends metric samples, and where box 4's readers read them.
 
     Box 5 provides it, built from the ``MetricSpec``s it accepts; ``InMemoryMetricSink`` is
     the fake. Checked by ``check_metric_sink``.
@@ -173,7 +173,7 @@ class MetricSink(Protocol):
 
         Raises ``ValueError``, storing nothing, if its metric is not declared, if it does
         not fit its ``MetricSpec``, or if it is earlier than the latest sample of its series
-        (samples at the same time are kept in the order emitted) (T10-D11).
+        (samples at the same time are kept in the order emitted).
         """
         ...
 

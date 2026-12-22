@@ -61,6 +61,6 @@ markers = [
 source_paths = ["src/"]
 also_copy = ["scripts/"]
 pytest_add_cli_args_test_selection = ["tests/"]
-# Noise off (T62-D3): string mutants, error-message lines and lone string lines.
+# Noise off: string mutants, error-message lines and lone string lines.
 disable_mutation_types = ["string.wrap", "string.upper", "string.lower"]
 do_not_mutate_patterns = ['raise \w+Error\(', '^\s*f?"[^"]*"\s*,?\s*$']

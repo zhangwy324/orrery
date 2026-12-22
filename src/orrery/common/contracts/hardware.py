@@ -19,7 +19,7 @@ def check_measure(value: Value, dimension: Dimension, what: str) -> None:
 
 
 class PeakCompute(Contract):
-    """An accelerator's dense (not sparse) peak throughput at one precision (PRD §6.2).
+    """An accelerator's dense (not sparse) peak throughput at one precision.
 
     An integer precision's rate is integer operations per second (``TOP/s``); a
     floating-point one's is FLOP per second.
@@ -98,7 +98,7 @@ class NodeSpec(Contract):
 
 
 class NetworkTier(Contract):
-    """One level of the network above the node (T8-D5).
+    """One level of the network above the node.
 
     The first tier joins ``group_size`` nodes (a rack, say); each later tier joins
     ``group_size`` groups of the tier below. ``oversubscription`` is the taper at this
@@ -129,7 +129,7 @@ class StorageSpec(Contract):
 
 
 class Component(StrEnum):
-    """A part of the fleet that fails on its own (PRD §5.2)."""
+    """A part of the fleet that fails on its own."""
 
     ACCELERATOR = "accelerator"
     NODE = "node"
@@ -162,7 +162,7 @@ class FailureSpec(Contract):
 
 
 class ClusterSpec(Contract):
-    """A cluster of identical nodes (T8-D6) on a tiered network, with storage and failures.
+    """A cluster of identical nodes on a tiered network, with storage and failures.
 
     Nodes are numbered from 0, filling the first tier's groups in order. The tiers must
     hold every node, and each must be needed: the product of the group sizes is at least
