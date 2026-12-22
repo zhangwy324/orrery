@@ -183,6 +183,14 @@ def test_a_request_built_in_python_takes_the_short_form_too() -> None:
         TrainingTargetRequest.model_validate({"time_limit": 24})
 
 
+def test_a_full_form_given_in_python_is_parsed_as_strictly_as_any_value() -> None:
+    full = {"magnitude": 24, "unit": Unit.H, "provenance": Provenance.ASSUMED}
+    target = TrainingTargetRequest.model_validate({"time_limit": full})
+    assert target.time_limit == _value(24, Unit.H)
+    with pytest.raises(ValidationError, match="instance of Unit"):
+        TrainingTargetRequest.model_validate({"time_limit": {**full, "unit": "h"}})
+
+
 @pytest.mark.parametrize("field", ["time_limit", "training_tokens"])
 def test_the_json_schema_of_a_request_allows_the_short_form(field: str) -> None:
     schema: dict[str, Any] = TrainingTargetRequest.model_json_schema()
@@ -194,7 +202,8 @@ def test_the_json_schema_of_a_request_allows_the_short_form(field: str) -> None:
     [
         (_value(24, Unit.H), "24 h"),
         (_value(1.5, Unit.D), "1.5 d"),
-        (_value(1e-7, Unit.D), "1e-07 d"),
+        (_value(1e-7, Unit.D), "1e-7 d"),
+        (_value(1e-10, Unit.D), "1e-10 d"),
         (_value(1234567, Unit.S), "1234567 s"),
         (_value(0.1 + 0.2, Unit.S), "0.30000000000000004 s"),
         (_value(1.5e13, Unit.TOKENS), "1.5e13 tokens"),

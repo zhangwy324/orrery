@@ -71,4 +71,5 @@ def short_form(value: Value) -> str | None:
     number = f"{value.magnitude:g}"
     if float(number) != value.magnitude:  # it takes more than %g's six digits
         number = str(value.magnitude).removesuffix(".0")
-    return f"{number.replace('e+', 'e')} {value.unit}"
+    number = re.sub(r"e\+?(-?)0*", r"e\1", number)  # 1e6, not Python's 1e+06
+    return f"{number} {value.unit}"

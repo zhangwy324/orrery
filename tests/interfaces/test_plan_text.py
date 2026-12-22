@@ -472,7 +472,8 @@ def test_nearest_request_gives_quantities_in_short_unless_that_loses_something()
             training_tokens=_value(1.5e13, Unit.TOKENS), time_limit=_value(24, Unit.H)
         ),
         proxy=TrainingProxyRequest(
-            time_budget=Value(magnitude=2, unit=Unit.H, provenance=Provenance.MODELED)
+            training_tokens=_value(2e6, Unit.TOKENS),
+            time_budget=Value(magnitude=2, unit=Unit.H, provenance=Provenance.MODELED),
         ),
     )
     answer = Infeasible(request=TrainingJobRequest(seed=99), reason="a test", nearest=nearest)
@@ -482,6 +483,7 @@ def test_nearest_request_gives_quantities_in_short_unless_that_loses_something()
         "  training_tokens: 1.5e13 tokens\n"
         "  time_limit: 24 h\n"
         "proxy:\n"
+        "  training_tokens: 2e6 tokens\n"
         "  time_budget:\n"
         "    magnitude: 2.0\n"
         "    unit: h\n"
