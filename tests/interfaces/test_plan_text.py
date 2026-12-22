@@ -406,9 +406,9 @@ def test_plan_names_every_source_of_an_estimate_or_says_there_is_none() -> None:
 
 
 def test_plan_escapes_characters_that_could_drive_a_terminal_and_keeps_other_scripts() -> None:
-    model = HuggingFaceModel(config=freeze_json({"name": "a\x1b[2Jb\nc \u6a21\u578b"}))
+    model = HuggingFaceModel(config=freeze_json({"name": "a\x1b[2Jb\nc ~ \u6a21\u578b"}))
     text = plan_text(_with_target(fixtures.modeled_training_resolution(), model=model))
-    assert _shown(text, "model") == "Hugging Face config: name a\\x1b[2Jb\\nc \u6a21\u578b"
+    assert _shown(text, "model") == "Hugging Face config: name a\\x1b[2Jb\\nc ~ \u6a21\u578b"
 
 
 @pytest.mark.parametrize("job", TRAINING)
