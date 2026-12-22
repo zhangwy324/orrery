@@ -477,7 +477,7 @@ def test_a_result_file_that_is_not_utf_8_is_refused(tmp_path: Path) -> None:
     ("old", "new", "problems"),
     [
         ('"failures": 1', '"failures": "1"', ["0.failures: Input should be a valid integer"]),
-        ('"restarts": 1,', "", ["0.restarts: Field required"]),
+        ('"job_id": 1,', "", ["0.job_id: Field required"]),
         ('"job_id": 1', '"job_id": 0', ["0.job_id: not a job ID: 0"]),
     ],
 )
