@@ -6,9 +6,9 @@ This page explains how the code is divided and how the parts talk to each other.
 
 ## What exists today
 
-Orrery is at an early stage. The shared package, `orrery.common`, is implemented and tested: the core types, the interfaces between the parts, a working fake of each part that others call, and the checks a real implementation must pass. Of the six packages built on it, `catalog`, `perf` and `execution` export stand-ins, so the packages above them can already be written against their public APIs. `lab` has a first resolver, which completes requests that name a preset. `results` and `interfaces` are empty: each has a docstring saying what it is for, and no code. There is no command line yet.
+Orrery is at an early stage. The shared package, `orrery.common`, is implemented and tested: the core types, the interfaces between the parts, a working fake of each part that others call, and the checks a real implementation must pass. Of the six packages built on it, `catalog`, `perf` and `execution` export stand-ins, so the packages above them can already be written against their public APIs. `lab` has a first resolver, which completes requests that name a preset. `results` has an experiment tracker that writes to files. `interfaces` can read a [batch script](#batch-scripts) into a request, but nothing public uses that yet: there is no command line.
 
-So you can already run a job through a simulated lab, but almost every part behind it is a fake that returns plausible, made-up numbers. [Try it](#try-it) shows how.
+So you can already run a job through a simulated lab, but every part behind it that produces numbers is a fake that returns plausible, made-up numbers. [Try it](#try-it) shows how.
 
 ## The central idea: target and proxy
 
@@ -41,8 +41,8 @@ The code is divided into **boxes**, one package each under `src/orrery/`. The si
 | 2 | `perf` | How long work takes and how much memory it needs, at target scale | The physics of the fleet; a performance engineer's estimates | Stand-in: `FakePerformanceModel` |
 | 3 | `execution` | Trains, evaluates and serves proxy models for real on the host | PyTorch training stacks, vLLM, eval harnesses | Stand-in: `FakeRunner` |
 | 4 | `lab` | Completes requests, and runs the simulated lab over virtual time | Slurm, cluster operations, release management | First resolver: `PresetResolver`; no lab yet |
-| 5 | `results` | Metrics, experiment tracking, the model registry, analysis and reports | Prometheus, Weights & Biases, MLflow | Empty |
-| 6 | `interfaces` | The command line and Python SDK | `sbatch`, `squeue`, `vllm serve` | Empty |
+| 5 | `results` | Metrics, experiment tracking, the model registry, analysis and reports | Prometheus, Weights & Biases, MLflow | Experiment tracking only |
+| 6 | `interfaces` | The command line and Python SDK | `sbatch`, `squeue`, `vllm serve` | Reads batch scripts; no commands yet |
 
 ### Which box may import which
 
@@ -95,7 +95,7 @@ Data crosses a boundary as a `Contract`. Behaviour crosses it as a `Protocol`, a
 | `Tracker` | `results` | Experiment tracking in the style of Weights & Biases | `InMemoryTracker` | `check_tracker` |
 | `ModelRegistry` | `results` | Model versions, lineage, stages and promotion history | `InMemoryRegistry` | `check_registry` |
 
-The fakes let each box be built and tested before the boxes it depends on exist. The checks keep the fakes honest: a fake and the real implementation must pass the same one. Today only the fakes and `PresetResolver` exist to pass them. Smaller protocols, such as the handles a `Runner` returns, are covered by the check of the protocol that returns them.
+The fakes let each box be built and tested before the boxes it depends on exist. The checks keep the fakes honest: a fake and the real implementation must pass the same one. Beside the fakes, `results`' `FileTracker` and `lab`'s `PresetResolver` pass theirs so far; the other checks have only the fakes to pass them. Smaller protocols, such as the handles a `Runner` returns, are covered by the check of the protocol that returns them.
 
 There is no protocol for `catalog` yet. Its stand-in is a `Catalog` class of its own, built from `orrery.common.fixtures`, which has examples of the types a catalogue produces, along with canonical instances of most other contracts. `Catalog().preset(name)` gives a `Preset`, and `calibration(accelerator)` the efficiency curves of the accelerator with that name; it holds one of each, `large-dense-multi-rack` and `H100-SXM5`. Any other name raises a `ValueError` that lists the known ones.
 
@@ -142,6 +142,20 @@ Eval and serving requests are resolved, confirmed and queued the same way, but t
 - An **eval** is stepped like a training job. It saves no checkpoints, so after a failure it starts again from the beginning, and it ends with an `EvalResult`.
 - A **serving** job has no steps and no end. The `ServingHandle` its `Runner` returns answers requests through `submit_request` until it is stopped; `LabAPI` has no call for sending it one yet.
 
+## Batch scripts
+
+`interfaces` has a private reader (`batch_script.py`) that turns a Slurm-style script into a `TrainingJobRequest`:
+
+```sh
+#!/bin/bash
+#SBATCH --nodes=16
+#SBATCH --gpus-per-node=8
+#SBATCH --time=2-00:00:00
+orrery job request.yaml
+```
+
+The script is parsed, not run by a shell. It holds one command, `orrery job <request.yaml>`, whose relative path starts from the current directory, as it would under `sbatch`. The three directives (also `-N` and `-t`) set the target's `nodes`, `accelerators_per_node` and `time_limit`; they are read as `sbatch` reads them, up to the command, with every `--time` format. Anything else, such as another directive or a shell variable, is refused with the script's name and line. So is a directive that gives a different value from the request file.
+
 ## On disk
 
 ```
@@ -152,7 +166,9 @@ Eval and serving requests are resolved, confirmed and queued the same way, but t
     artifacts/
 ```
 
-A result directory has the same layout plus `events.jsonl` (one event per line) and `accounting.json`. It also reserves `scenario.yaml` for the config of an unattended run (a scenario), and `metrics/` and `tracking/` for the `results` box; nothing writes those yet. `LabDir`, `ResultDir` and `CheckpointRef` compute these paths.
+A result directory has the same layout plus `events.jsonl` (one event per line) and `accounting.json`. Its `tracking/` folder is where the `results` box's tracker belongs. It also reserves `scenario.yaml` for the config of an unattended run (a scenario), and `metrics/` for the `results` box; nothing writes those yet. `LabDir`, `ResultDir` and `CheckpointRef` compute these paths.
+
+`FileTracker(result.tracking)` writes each tracked run to `tracking/<run_id>.jsonl`, one line per call as it is made, starting with the project and the run's `RunRecord`. `read_tracked_runs(result.tracking)` gives the runs back, in another process too, and refuses a malformed file with a `ConfigError` naming the file and line. Both are exported by `orrery.results`.
 
 ## Try it
 
