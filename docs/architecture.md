@@ -6,7 +6,7 @@ This page explains how the code is divided and how the parts talk to each other.
 
 ## What exists today
 
-Orrery is at an early stage. The shared package, `orrery.common`, is implemented and tested: the core types, the interfaces between the parts, a working fake of each part that others call, and the checks a real implementation must pass. Of the six packages built on it, `catalog`, `perf` and `execution` export stand-ins, so the packages above them can already be written against their public APIs. `lab` has a first resolver, which completes requests that name a preset. `results` has an experiment tracker that writes to files, and `render`, which summarizes a finished lab as text and JSON. `interfaces` can read a [batch script](#batch-scripts) into a request, but nothing public uses that yet: there is no command line.
+Orrery is at an early stage. The shared package, `orrery.common`, is implemented and tested: the core types, the interfaces between the parts, a working fake of each part that others call, and the checks a real implementation must pass. Of the six packages built on it, `catalog`, `perf` and `execution` export stand-ins, so the packages above them can already be written against their public APIs. `lab` has a first resolver, which completes requests that name a preset, and can [run one such job](#running-one-job) to its end in a simulated lab. `results` has an experiment tracker that writes to files, and `render`, which summarizes a finished lab as text and JSON. `interfaces` can read a [batch script](#batch-scripts) into a request, but nothing public uses that yet: there is no command line.
 
 So you can already run a job through a simulated lab, but every part behind it that produces numbers is a fake that returns plausible, made-up numbers. [Try it](#try-it) shows how.
 
@@ -40,7 +40,7 @@ The code is divided into **boxes**, one package each under `src/orrery/`. The si
 | 1 | `catalog` | What exists: accelerators, clusters, model presets, and a profile of the host | Datasheets, burn-in tests, published recipes | Stand-in: `Catalog` |
 | 2 | `perf` | How long work takes and how much memory it needs, at target scale | The physics of the fleet; a performance engineer's estimates | Stand-in: `FakePerformanceModel` |
 | 3 | `execution` | Trains, evaluates and serves proxy models for real on the host | PyTorch training stacks, vLLM, eval harnesses | Stand-in: `FakeRunner` |
-| 4 | `lab` | Completes requests, and runs the simulated lab over virtual time | Slurm, cluster operations, release management | First resolver: `PresetResolver`; no lab yet |
+| 4 | `lab` | Completes requests, and runs the simulated lab over virtual time | Slurm, cluster operations, release management | First resolver: `PresetResolver`; `run_job` runs one job on the fake lab |
 | 5 | `results` | Metrics, experiment tracking, the model registry, analysis and reports | Prometheus, Weights & Biases, MLflow | Experiment tracking and a basic report |
 | 6 | `interfaces` | The command line and Python SDK | `sbatch`, `squeue`, `vllm serve` | Reads batch scripts; no commands yet |
 
@@ -141,6 +141,23 @@ Eval and serving requests are resolved, confirmed and queued the same way, but t
 
 - An **eval** is stepped like a training job. It saves no checkpoints, so after a failure it starts again from the beginning, and it ends with an `EvalResult`.
 - A **serving** job has no steps and no end. The `ServingHandle` its `Runner` returns answers requests through `submit_request` until it is stopped; `LabAPI` has no call for sending it one yet.
+
+## Running one job
+
+`lab`'s `run_job(job, directory)` creates a lab in `directory`, submits one training job, runs the virtual clock until the job ends, writes the result directory, ready for [`render`](#on-disk), and returns the job's `JobAccounting`: its ID, how it ended and what it used. The lab is `FakeLab` for now, wired to `PresetResolver`, `execution`'s runner and `results`' `FileTracker`, on the cluster of the job's target.
+
+A user has to see and accept a job before anything is written, but a lab runs only jobs it resolved itself. So the caller resolves the request without a lab, under the run ID a new lab gives its first job, and confirms it:
+
+```python
+resolved = PresetResolver().resolve(request, FIRST_RUN_ID)
+# show it, and stop here if it is Infeasible or the user says no
+job = ConfirmedJob(resolved=resolved, accept_defaults=True, accept_conflicts=True)
+accounting = run_job(job, Path("lab-1"))
+```
+
+`run_job` resolves the request again. The resolver gives the same answer for the same request and run ID; if the answer still differs from what was accepted, the job is refused. So is a directory that isn't empty, since a second lab would start at `run-1` again and write over the first one's files. Every refusal is a `ValueError` that comes before anything is written. A missing directory is created.
+
+A run that is interrupted leaves its folder with the run's record, checkpoints and tracking so far, but without complete events and accounting, which are written at the end.
 
 ## Batch scripts
 
