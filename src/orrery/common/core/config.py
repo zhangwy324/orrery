@@ -169,9 +169,9 @@ def load_config[S: BaseModel](path: str | Path, schema: type[S]) -> S:
     ``\\P`` instead; each is listed in file order, up to ten, then the rest are counted),
     invalid YAML or an unsupported tag, a repeated or unhashable key, an integer of more than
     4300 decimal digits (Python's default limit), nesting deeper than about 200 levels, a
-    document that is not a mapping, data JSON cannot hold (a non-string key, an explicitly tagged date, binary or
-    set, a value that contains itself), or fields that fail the schema (each given by its
-    dotted location).
+    document that is not a mapping, data JSON cannot hold (a non-string key, an explicitly
+    tagged date, binary or set, a value that contains itself), or fields that fail the schema
+    (each given by its dotted location).
     """
     path = Path(path)
     try:

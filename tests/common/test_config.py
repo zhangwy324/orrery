@@ -418,7 +418,11 @@ def test_load_config_reads_line_break_characters_written_as_escapes(
     )
 
 
-@pytest.mark.parametrize("number", ["9" * 4301, "-" + "9" * 4301, "9" * 5000, "0x" + "f" * 5000])
+@pytest.mark.parametrize(
+    "number",
+    ["9" * 4301, "-" + "9" * 4301, "9" * 5000, "0x" + "f" * 5000],
+    ids=["4301-digits", "negative", "5000-digits", "hex"],
+)
 def test_load_config_names_the_file_and_line_of_an_integer_that_is_too_long(
     tmp_path: Path, number: str
 ) -> None:
@@ -430,7 +434,7 @@ def test_load_config_names_the_file_and_line_of_an_integer_that_is_too_long(
     assert "line 2, column 8" in message
 
 
-@pytest.mark.parametrize("number", ["9" * 4300, "0x" + "f" * 3500])
+@pytest.mark.parametrize("number", ["9" * 4300, "0x" + "f" * 3500], ids=["decimal", "hex"])
 def test_load_config_reads_an_integer_within_the_length_limit(tmp_path: Path, number: str) -> None:
     assert load_config(_write(tmp_path, f"count: {number}\n"), Knobs).count == int(number, 0)
 
