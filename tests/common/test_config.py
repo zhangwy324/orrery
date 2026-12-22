@@ -268,7 +268,7 @@ def test_load_config_rejects_a_key_that_is_not_a_string(tmp_path: Path) -> None:
         load_config(_write(tmp_path, "1: x\n"), Knobs)
 
 
-@pytest.mark.parametrize("value", ["!!timestamp 2026-12-20", "!!binary aGk=", "!!set {a}"])
+@pytest.mark.parametrize("value", ["!!binary aGk=", "!!set {a}"])
 def test_load_config_rejects_tagged_values_json_cannot_hold(tmp_path: Path, value: str) -> None:
     with pytest.raises(ConfigError, match=r"label: a \w+ value has no JSON form"):
         load_config(_write(tmp_path, f"label: {value}\n"), Knobs)
@@ -278,6 +278,71 @@ def test_load_config_rejects_tagged_values_json_cannot_hold(tmp_path: Path, valu
 def test_load_config_rejects_yaml_1_1_lists_of_pairs(tmp_path: Path, tag: str) -> None:
     with pytest.raises(ConfigError, match=rf"invalid YAML: .*:{tag[2:]}'"):
         load_config(_write(tmp_path, f"label: {tag} [a: 1]\n"), Knobs)
+
+
+@pytest.mark.parametrize("value", ["2026-12-20", "2026-13-45", "abc"])
+def test_load_config_refuses_a_timestamp_tag_whatever_its_value(tmp_path: Path, value: str) -> None:
+    path = _write(tmp_path, f"count: 1\nlabel: !!timestamp {value}\n")
+    with pytest.raises(ConfigError) as caught:
+        load_config(path, Knobs)
+    message = str(caught.value)
+    assert message.startswith(f"{path}: invalid YAML: ")
+    assert "the tag 'tag:yaml.org,2002:timestamp'" in message
+    assert "line 2, column 8" in message
+
+
+@pytest.mark.parametrize(("value", "found"), [("abc", "scalar"), ("[a, b]", "sequence")])
+def test_load_config_names_the_file_and_place_of_a_map_tag_on_something_else(
+    tmp_path: Path, value: str, found: str
+) -> None:
+    path = _write(tmp_path, f"count: 1\nlabel: !!map {value}\n")
+    with pytest.raises(ConfigError) as caught:
+        load_config(path, Knobs)
+    message = str(caught.value)
+    assert message.startswith(f"{path}: invalid YAML: expected a mapping node, but found {found}\n")
+    assert "line 2, column 8" in message
+
+
+@pytest.mark.parametrize("code", ["00110000", "FFFFFFFF"])
+def test_load_config_names_the_file_and_place_of_an_escape_code_for_no_character(
+    tmp_path: Path, code: str
+) -> None:
+    path = _write(tmp_path, f'count: 1\nlabel: "a\\U{code}b"\n')
+    with pytest.raises(ConfigError) as caught:
+        load_config(path, Knobs)
+    message = str(caught.value)
+    assert message.startswith(f"{path}: invalid YAML: while scanning a double-quoted scalar\n")
+    assert "line 2, column 8" in message  # the string
+    assert f"escape code {code} is not a character (the last one is 0010FFFF)\n" in message
+    assert "line 2, column 12" in message  # the code
+
+
+def test_load_config_reads_the_escape_code_of_the_last_character(tmp_path: Path) -> None:
+    path = _write(tmp_path, 'label: "\\U0010FFFF"\n')
+    assert load_config(path, Knobs) == Knobs(label="\U0010ffff")
+
+
+@pytest.mark.parametrize(
+    ("version", "column"),
+    [("1." + "1" * 5000, 9), ("1" * 5000 + ".1", 7)],
+    ids=["minor", "major"],
+)
+def test_load_config_names_the_file_of_a_yaml_version_that_is_too_long(
+    tmp_path: Path, version: str, column: int
+) -> None:
+    path = _write(tmp_path, f"%YAML {version}\n---\nlabel: a\n")
+    with pytest.raises(ConfigError) as caught:
+        load_config(path, Knobs)
+    message = str(caught.value)
+    assert message.startswith(f"{path}: invalid YAML: while scanning a directive\n")
+    assert "line 1, column 1:" in message
+    assert "found a YAML version number that is too long\n" in message
+    assert f"line 1, column {column}:" in message
+
+
+def test_load_config_accepts_a_yaml_version_directive(tmp_path: Path) -> None:
+    path = _write(tmp_path, "%YAML 1.2\n---\nlabel: a\n")
+    assert load_config(path, Knobs) == Knobs(label="a")
 
 
 @pytest.mark.parametrize(

@@ -11,6 +11,7 @@ from typing import Any, NoReturn, cast
 import yaml
 from pydantic import BaseModel, ValidationError
 from pydantic_core import ErrorDetails
+from yaml.scanner import ScannerError
 
 from orrery.common.core.frozenjson import NotJsonError, freeze_json
 
@@ -40,13 +41,39 @@ class _UniqueKeyLoader(yaml.SafeLoader):
 
     yaml_implicit_resolvers: dict[Any, Any] = {}  # noqa: RUF012  (PyYAML's own class table)
 
+    # PyYAML's scanner lets int() and chr() raise a bare ValueError in these two methods.
+
+    def scan_yaml_directive_number(self, start_mark: yaml.Mark) -> int:
+        try:
+            return super().scan_yaml_directive_number(start_mark)  # pyright: ignore[reportUnknownMemberType]
+        except ValueError as e:
+            raise ScannerError(
+                "while scanning a directive",
+                start_mark,
+                "found a YAML version number that is too long",
+                self.get_mark(),
+            ) from e
+
+    def scan_flow_scalar_non_spaces(self, double: bool, start_mark: yaml.Mark) -> list[str]:
+        try:
+            return super().scan_flow_scalar_non_spaces(double, start_mark)  # pyright: ignore[reportUnknownMemberType]
+        except ValueError as e:
+            code = str(self.prefix(8))  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+            raise ScannerError(
+                "while scanning a double-quoted scalar",
+                start_mark,
+                f"escape code {code} is not a character (the last one is 0010FFFF)",
+                self.get_mark(),
+            ) from e
+
 
 _MERGE_TAG = "tag:yaml.org,2002:merge"
 
 
-def _construct_unique_mapping(loader: yaml.SafeLoader, node: yaml.MappingNode) -> dict[Any, Any]:
-    _check_keys(loader, node, set())
-    return loader.construct_mapping(node)
+def _construct_unique_mapping(loader: yaml.SafeLoader, node: yaml.Node) -> dict[Any, Any]:
+    if isinstance(node, yaml.MappingNode):  # construct_mapping refuses a !!map tag on another node
+        _check_keys(loader, node, set())
+    return loader.construct_mapping(node)  # pyright: ignore[reportArgumentType]
 
 
 def _check_keys(loader: yaml.SafeLoader, node: yaml.MappingNode, visited: set[int]) -> None:
@@ -147,9 +174,10 @@ def _yaml12_scalar(kind: str) -> Any:
 for _kind in ("bool", "int", "float", "null"):
     _UniqueKeyLoader.add_constructor(f"tag:yaml.org,2002:{_kind}", _yaml12_scalar(_kind))
 
-# PyYAML builds these YAML 1.1 types as lists of tuples, which freeze_json would take for lists
-# of lists. Neither is in the YAML 1.2 core schema, so they are refused like any unknown tag.
-for _kind in ("omap", "pairs"):
+# These YAML 1.1 types are not in the YAML 1.2 core schema, so they are refused like any unknown
+# tag. PyYAML builds the first two as lists of tuples, which freeze_json would take for lists of
+# lists, and fails with a bare ValueError or AttributeError on a timestamp that is not a date.
+for _kind in ("omap", "pairs", "timestamp"):
     _UniqueKeyLoader.add_constructor(
         f"tag:yaml.org,2002:{_kind}",
         yaml.SafeLoader.construct_undefined,  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
@@ -167,11 +195,11 @@ def load_config[S: BaseModel](path: str | Path, schema: type[S]) -> S:
     text that is not UTF-8, a raw U+0085, U+2028 or U+2029 (YAML 1.1 line breaks, which
     PyYAML would read as breaks even inside a quoted string; write ``\\N``, ``\\L`` or
     ``\\P`` instead; each is listed in file order, up to ten, then the rest are counted),
-    invalid YAML or an unsupported tag, a repeated or unhashable key, an integer of more than
-    4300 decimal digits (Python's default limit), nesting deeper than about 200 levels, a
-    document that is not a mapping, data JSON cannot hold (a non-string key, an explicitly
-    tagged date, binary or set, a value that contains itself), or fields that fail the schema
-    (each given by its dotted location).
+    invalid YAML or an unsupported tag (``!!timestamp`` included), a repeated or unhashable
+    key, an integer of more than 4300 decimal digits (Python's default limit), nesting deeper
+    than about 200 levels, a document that is not a mapping, data JSON cannot hold (a
+    non-string key, an explicitly tagged binary or set, a value that contains itself), or
+    fields that fail the schema (each given by its dotted location).
     """
     path = Path(path)
     try:
