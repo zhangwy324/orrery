@@ -10,6 +10,7 @@ import pytest
 from orrery.common import (
     CheckpointRef,
     ConfigError,
+    Derivation,
     EvalResult,
     EventLog,
     FakeLab,
@@ -180,11 +181,13 @@ def test_the_summary_reads_as_expected(tmp_path: Path) -> None:
         "Job 1 (run-1): COMPLETED\n"
         "  Simulated time: submitted at 0 s, started 0 s later, ended 3.0 h after that\n"
         "  Accelerator time: 20 GPU-h (modeled)\n"
+        "    from: fixture\n"
         "  Accelerators: 8\n"
         "  Failures: 1, restarts: 1\n"
         "  Tracked metrics:\n"
         "    loss: 250 % (assumed) at step 1 -> 2.346 (measured) at step 1,235\n"
-        "    speed: 54,322 tokens/s (extrapolated, 5 to 60,000) at step 1,235"
+        "    speed: 54,322 tokens/s (extrapolated, 5 to 60,000) at step 1,235\n"
+        "  Metrics from: not stated"
     )
 
 
@@ -302,6 +305,84 @@ def test_an_empty_lab_has_a_report(tmp_path: Path) -> None:
     assert report["jobs"] == []
     assert report["states"] == {}
     assert report["accelerator_time"]["magnitude"] == 0
+
+
+# Where the numbers come from.
+
+_FAKE_RUNNER = "fake runner (orrery.common.FakeRunner), which trains nothing"
+_FAKE_HOURS = (
+    "fake lab (orrery.common.FakeLab), with run times from "
+    "fake performance model (orrery.common.FakePerformanceModel)"
+)
+
+
+def _loss(source: str | None) -> Value:
+    return Value(
+        magnitude=2,
+        unit=Unit.ONE,
+        provenance=Provenance.MEASURED,
+        derivation=Derivation(formula="mean", source=source),
+    )
+
+
+def _sources(text: str) -> list[str]:
+    """The text's lines from the one that introduces the metrics' sources."""
+    lines = text.splitlines()
+    return lines[next(n for n, line in enumerate(lines) if line.startswith("  Metrics from:")) :]
+
+
+def test_a_report_says_that_a_stand_ins_numbers_are_one(finished: ResultDir) -> None:
+    text = render(finished, finished.root)
+
+    assert _sources(text) == [f"  Metrics from: {_FAKE_RUNNER}"]
+    lines = text.splitlines()
+    hours = next(n for n, line in enumerate(lines) if line.startswith("  Accelerator time:"))
+    assert lines[hours + 1] == f"    from: {_FAKE_HOURS}"
+    (job,) = _json(finished.root)["jobs"]
+    assert job["accelerator_time"]["derivation"]["source"] == _FAKE_HOURS
+    for metric in job["tracked"]["metrics"].values():
+        for end in ("first", "last"):
+            assert metric[end]["value"]["derivation"]["source"] == _FAKE_RUNNER
+
+
+def test_a_report_of_real_numbers_mentions_no_stand_in(tmp_path: Path) -> None:
+    result = ResultDir(tmp_path)
+    hours = Value(
+        magnitude=8,
+        unit=Unit.GPU_H,
+        provenance=Provenance.MODELED,
+        derivation=Derivation(formula="f", source="the lab"),
+    )
+    _running(result, hours)
+    _track(result, {"loss": _loss("trainer on the host"), "eval": _loss("trainer on the host")})
+
+    text = render(result, tmp_path)
+
+    assert "  Accelerator time: 8 GPU-h (modeled)\n    from: the lab\n" in text
+    assert _sources(text) == ["  Metrics from: trainer on the host"]
+    assert "fake" not in text
+    assert "fake" not in (tmp_path / "report.json").read_text(encoding="utf-8")
+
+
+def test_a_report_says_which_metric_came_from_which_source(tmp_path: Path) -> None:
+    result = ResultDir(tmp_path)
+    _running(result, _hours(1))
+    first = {"a\n": _loss("trainer"), "b": _loss(_FAKE_RUNNER), "c": _loss(None)}
+    _track(result, first, {"b": _loss("trainer")}, {"a\n": _loss("trainer")})
+
+    assert _sources(render(result, tmp_path)) == [
+        "  Metrics from:",
+        "    'a\\n': trainer",
+        f"    b: {_FAKE_RUNNER} -> trainer",
+        "    c: not stated",
+    ]
+
+
+def test_a_source_cannot_break_the_text(tmp_path: Path) -> None:
+    result = ResultDir(tmp_path)
+    _running(result, _hours(1))
+    _track(result, {"loss": _loss("a\n\x1b[31m")})
+    assert _sources(render(result, tmp_path)) == ["  Metrics from: 'a\\n\\x1b[31m'"]
 
 
 # GPU-hours.
