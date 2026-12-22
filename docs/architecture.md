@@ -6,7 +6,7 @@ This page explains how the code is divided and how the parts talk to each other.
 
 ## What exists today
 
-Orrery is at an early stage. The shared package, `orrery.common`, is implemented and tested: the core types, the interfaces between the parts, a working fake of each part that others call, and the checks a real implementation must pass. Of the six packages built on it, `catalog`, `perf` and `execution` export stand-ins, so the packages above them can already be written against their public APIs. `lab` has a first resolver, which completes requests that name a preset, and can [run one such job](#running-one-job) to its end in a simulated lab. `results` has an experiment tracker that writes to files, and `render`, which summarizes a finished lab as text and JSON. `interfaces` can read a [batch script](#batch-scripts) into a request, but nothing public uses that yet: there is no command line.
+Orrery is at an early stage. The shared package, `orrery.common`, is implemented and tested: the core types, the interfaces between the parts, a working fake of each part that others call, and the checks a real implementation must pass. Of the six packages built on it, `catalog`, `perf` and `execution` export stand-ins, so the packages above them can already be written against their public APIs. `lab` has a first resolver, which completes requests that name a preset, and can [run one such job](#running-one-job) to its end in a simulated lab. `results` has an experiment tracker that writes to files, and `render`, which summarizes a finished lab as text and JSON. `interfaces` has the `orrery` command, whose one subcommand is [`plan`](#the-command-line). It can also read a [batch script](#batch-scripts) into a request, but no command uses that yet.
 
 So you can already run a job through a simulated lab, but every part behind it that produces numbers is a fake that returns plausible, made-up numbers. [Try it](#try-it) shows how.
 
@@ -42,7 +42,7 @@ The code is divided into **boxes**, one package each under `src/orrery/`. The si
 | 3 | `execution` | Trains, evaluates and serves proxy models for real on the host | PyTorch training stacks, vLLM, eval harnesses | Stand-in: `FakeRunner` |
 | 4 | `lab` | Completes requests, and runs the simulated lab over virtual time | Slurm, cluster operations, release management | First resolver: `PresetResolver`; `run_job` runs one job on the fake lab |
 | 5 | `results` | Metrics, experiment tracking, the model registry, analysis and reports | Prometheus, Weights & Biases, MLflow | Experiment tracking and a basic report |
-| 6 | `interfaces` | The command line and Python SDK | `sbatch`, `squeue`, `vllm serve` | Reads batch scripts; no commands yet |
+| 6 | `interfaces` | The command line and Python SDK | `sbatch`, `squeue`, `vllm serve` | `orrery plan`; reads batch scripts, for a command to come |
 
 ### Which box may import which
 
@@ -158,6 +158,14 @@ accounting = run_job(job, Path("lab-1"))
 `run_job` resolves the request again. The resolver gives the same answer for the same request and run ID; if the answer still differs from what was accepted, the job is refused. So is a directory that isn't empty, since a second lab would start at `run-1` again and write over the first one's files. Every refusal is a `ValueError` that comes before anything is written. A missing directory is created.
 
 A run that is interrupted leaves its folder with the run's record, checkpoints and tracking so far, but without complete events and accounting, which are written at the end.
+
+## The command line
+
+`orrery` is installed with the package and runs `main` in `orrery.interfaces`. `cli.py` holds it: an argparse parser with a subparser for each command, each naming the function that runs it and returns its exit code.
+
+`orrery plan <request.yaml>` reads a `TrainingJobRequest`, completes it with `lab`'s `PresetResolver`, and prints the result. It runs nothing. The output has every resolved value with its origin, the provenance of every `Value`, the estimates for target and proxy, the rules applied and the conflicts. A request that cannot be met gives the reason and the nearest one that can, as a request file. The exit code is 0 for a plan, 1 for a request that cannot be met, and 2 for an error, which goes to standard error: wrong usage, a file that cannot be read, or a request the resolver cannot complete yet.
+
+The text comes from `plan_text` and `infeasible_text` in `plan_text.py`, apart from the command, so that another command can show it before it asks the user to accept a job. Orrery's own words in it are ASCII; a character the output's encoding lacks is written as an escape.
 
 ## Batch scripts
 

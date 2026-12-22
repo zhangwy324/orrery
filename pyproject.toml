@@ -12,6 +12,9 @@ dependencies = [
   "typing-extensions>=4.12",
 ]
 
+[project.scripts]
+orrery = "orrery.interfaces:main"
+
 [dependency-groups]
 dev = [
   "mutmut==3.10.0",
