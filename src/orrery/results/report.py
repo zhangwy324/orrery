@@ -148,7 +148,7 @@ def _told(story: list[LabEvent]) -> tuple[object, ...]:
             run, state, submit = event.run_id, JobState.PENDING, event.t
         elif isinstance(event, JobStarted):
             state, start = JobState.RUNNING, event.t
-            accelerators = len(event.placement.nodes) * event.placement.accelerators_per_node
+            accelerators = event.placement.accelerator_count
         elif isinstance(event, JobFailed):
             state = JobState.PENDING  # until it restarts
             failures += 1
