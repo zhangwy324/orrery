@@ -438,7 +438,9 @@ class FakeLab:
             lineage = Lineage(
                 model=proxy.model,
                 data=ended.data,
-                record=RunRecord.model_validate_json(self.lab.run(run_id).record.read_text()),
+                record=RunRecord.model_validate_json(
+                    self.lab.run(run_id).record.read_text(encoding="utf-8")
+                ),
                 parent=parent,
             )
         except ValidationError as error:
@@ -740,7 +742,9 @@ class FakeLab:
         else:
             job.serving = self._runner.launch(proxy)
         if job.tracked is None and job.resolved.kind != "serving":
-            record = RunRecord.model_validate_json(self.lab.run(job.run_id).record.read_text())
+            record = RunRecord.model_validate_json(
+                self.lab.run(job.run_id).record.read_text(encoding="utf-8")
+            )
             job.tracked = self._tracker.init(record, PROJECT)
 
     def _release(self, job: _Job) -> None:
