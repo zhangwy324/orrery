@@ -131,7 +131,7 @@ _NOT_NAMES = {
 _BLANKS = ["", " ", "\t\n", "\u00a0", "\u3000", "\u0085", "\u2028 \u2029"]
 
 
-@pytest.mark.parametrize("blank", _BLANKS, ids=ascii)
+@pytest.mark.parametrize("blank", _BLANKS)
 @pytest.mark.parametrize(
     ("contract", "field"), _CASES, ids=[f"{type(c).__name__}.{f}" for c, f in _CASES]
 )
@@ -219,7 +219,7 @@ def _located_messages(error: ValidationError) -> list[tuple[tuple[int | str, ...
     return [(e["loc"], e["msg"]) for e in error.errors()]
 
 
-@pytest.mark.parametrize("blank", _BLANKS, ids=ascii)
+@pytest.mark.parametrize("blank", _BLANKS)
 def test_a_derivation_refuses_a_blank_input_name_at_its_key(blank: str) -> None:
     with pytest.raises(ValidationError) as caught:
         Derivation(formula="x", inputs=FrozenMap({"x": _ONE, blank: _ONE}))
@@ -228,7 +228,7 @@ def test_a_derivation_refuses_a_blank_input_name_at_its_key(blank: str) -> None:
     ]
 
 
-@pytest.mark.parametrize("blank", _BLANKS, ids=ascii)
+@pytest.mark.parametrize("blank", _BLANKS)
 def test_a_derivation_refuses_a_blank_input_name_at_its_key_when_read(blank: str) -> None:
     one: JsonValue = _ONE.model_dump(mode="json")
     Derivation.from_json_data({"formula": "x", "inputs": {"x": one}})  # valid as it stands
